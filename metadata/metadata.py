@@ -10,6 +10,7 @@ import re
 from zoneinfo import ZoneInfo
 import requests
 from collections import defaultdict
+from urllib.parse import urlencode
 import iso8601
 
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -32,6 +33,8 @@ _tmdb_not_found: set = set()
 
 def get_tmdb_metadata(tmdb_id: str, media_type: str) -> Optional[Dict[str, Any]]:
     """Fetch metadata directly from TMDB API."""
+    from utilities.tmdb_cache import get_tmdb_json
+
     tmdb_api_key = get_setting('TMDB', 'api_key')
     if not tmdb_api_key:
         logging.debug("No TMDB API key configured, skipping TMDB metadata fetch")
@@ -46,13 +49,8 @@ def get_tmdb_metadata(tmdb_id: str, media_type: str) -> Optional[Dict[str, Any]]
     endpoint = f"/{'movie' if media_type.lower() == 'movie' else 'tv'}/{tmdb_id}"
 
     try:
-        response = requests.get(
-            f"{base_url}{endpoint}",
-            params={'api_key': tmdb_api_key},
-            timeout=10
-        )
-        response.raise_for_status()
-        data = response.json()
+        query = urlencode({'api_key': tmdb_api_key, 'language': 'en-US'})
+        data = get_tmdb_json(f"{base_url}{endpoint}?{query}")
 
         # Extract relevant fields
         metadata = {
@@ -82,6 +80,16 @@ def get_tmdb_metadata(tmdb_id: str, media_type: str) -> Optional[Dict[str, Any]]
         logging.error(f"Error fetching TMDB metadata for ID {tmdb_id}: {str(e)}")
         return None
 
+def _merge_movie_titles(metadata: Dict[str, Any], tmdb_title: Optional[str], prefer_tmdb_title: bool) -> None:
+    if not isinstance(tmdb_title, str) or not tmdb_title.strip():
+        return
+    battery_title = metadata.get('title')
+    if isinstance(battery_title, str) and battery_title and battery_title.casefold() != tmdb_title.casefold():
+        metadata['title_aliases'] = [battery_title if prefer_tmdb_title else tmdb_title]
+    if prefer_tmdb_title:
+        metadata['title'] = tmdb_title
+
+
 def get_metadata(imdb_id: Optional[str] = None, tmdb_id: Optional[int] = None, item_media_type: Optional[str] = None, original_item: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
 
     if not imdb_id and not tmdb_id:
@@ -93,6 +101,7 @@ def get_metadata(imdb_id: Optional[str] = None, tmdb_id: Optional[int] = None, i
         logging.debug(f"Original item details for call: title='{original_item.get('title')}', source='{original_item.get('content_source_detail')}'")
 
     # Try to get TMDB metadata first if we have a TMDB ID
+    prefer_tmdb_title = bool(tmdb_id and not imdb_id)
     tmdb_metadata = None
     if tmdb_id:
         tmdb_metadata = get_tmdb_metadata(str(tmdb_id), item_media_type or 'movie')
@@ -239,6 +248,7 @@ def get_metadata(imdb_id: Optional[str] = None, tmdb_id: Optional[int] = None, i
         logging.debug(f"Processed metadata: {processed_metadata}")
 
         if media_type == 'movie':
+            _merge_movie_titles(processed_metadata, (tmdb_metadata or {}).get('title'), prefer_tmdb_title)
             processed_metadata['release_date'] = get_release_date(metadata, imdb_id)
         elif media_type == 'tv':
             processed_metadata['first_aired'] = parse_date(metadata.get('first_aired'))
@@ -885,6 +895,13 @@ def process_metadata(media_items: List[Dict[str, Any]]) -> Dict[str, List[Dict[s
                     current_item_metadata['versions'] = item_from_input_list.get('versions', {})
 
                     if item_media_type_lower == 'movie':
+                        selected_tmdb_title = item_from_input_list.get('prefer_tmdb_title')
+                        if current_item_metadata['tmdb_id'] and (selected_tmdb_title or not item_from_input_list.get('imdb_id')):
+                            tmdb_title = item_from_input_list.get('title') if selected_tmdb_title else None
+                            if not tmdb_title:
+                                tmdb_data = get_tmdb_metadata(str(current_item_metadata['tmdb_id']), 'movie')
+                                tmdb_title = (tmdb_data or {}).get('title')
+                            _merge_movie_titles(current_item_metadata, tmdb_title, prefer_tmdb_title=True)
                         shared_release_dates = fetch_movie_release_dates_bundle(imdb_id)
 
                         physical_release_date = get_physical_release_date(imdb_id, release_dates=shared_release_dates)

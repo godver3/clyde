@@ -356,7 +356,8 @@ def _request_filmography_item(item, versions, source_detail):
 
     tmdb_id = str(item.get('id') or '')
     media_type = (item.get('media_type') or item.get('mediaType') or '').lower()
-    title = item.get('title') or item.get('name') or 'Unknown'
+    selected_title = item.get('title') or item.get('name')
+    title = selected_title or 'Unknown'
     if media_type == 'show':
         media_type = 'tv'
     if not tmdb_id or media_type not in ('movie', 'tv'):
@@ -374,9 +375,10 @@ def _request_filmography_item(item, versions, source_detail):
         'imdb_id': imdb_id,
         'tmdb_id': tmdb_id,
         'media_type': media_type,
-        'title': title,
+        'title': selected_title,
         'year': (item.get('release_date') or item.get('first_air_date') or item.get('year') or '')[:4],
         'versions': versions,
+        'prefer_tmdb_title': True,
     }
     if media_type == 'tv':
         try:
