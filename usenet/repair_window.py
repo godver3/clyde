@@ -17,7 +17,7 @@ def _in_window(current, start, end):
     return current >= start or current < end
 
 
-def _outside_window(now):
+def _configured_window():
     global _invalid_warning_logged
 
     from utilities.settings import get_setting
@@ -40,6 +40,19 @@ def _outside_window(now):
     if start == end:
         return None
 
+    return time.fromisoformat(start), time.fromisoformat(end)
+
+
+def repair_window_configured() -> bool:
+    return _configured_window() is not None
+
+
+def _outside_window(now):
+    window = _configured_window()
+    if window is None:
+        return None
+    start, end = window
+
     from metadata.metadata import _get_local_timezone
 
     tz = _get_local_timezone()
@@ -49,7 +62,6 @@ def _outside_window(now):
         now = now.replace(tzinfo=tz)
     else:
         now = now.astimezone(tz)
-    start, end = time.fromisoformat(start), time.fromisoformat(end)
     if not _in_window(now.time(), start, end):
         return start, end, now
     return None

@@ -958,8 +958,8 @@ class CliMountClient:
         return r.status_code, body
 
     def list_repair_health(self, timeout: int = 60, status: str = '') -> Optional[list]:
-        """Health records (both protocols; optionally only ``status``), or None when the call fails."""
-        params = {'status': status} if status else None
+        """Health records for both protocols. The rolling inventory uses status='all'."""
+        params = {'status': status} if status and status != 'all' else None
         status, body = self._call('get', '/api/repair/health', params=params, timeout=timeout)
         if status != 200 or body is None:
             if status is not None:

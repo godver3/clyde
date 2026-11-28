@@ -36,7 +36,7 @@ import logging
 import os
 import re
 import time
-from typing import Optional, Tuple
+from typing import NamedTuple, Optional, Tuple
 
 import requests
 
@@ -205,6 +205,155 @@ def fetch_broken_items(annotate_mount: bool = False) -> list:
             entry['mount_status'] = 'unknown'
 
     return items
+
+
+def _health_check_active(entry):
+    return bool(entry.get('active_run_id')) or entry.get('status') in ('checking', 'repairing')
+
+
+def _scan_health_snapshot(client):
+    entries = client.list_repair_health(timeout=5, status='all')
+    if entries is None:
+        return None
+    return {
+        ((entry.get('protocol') or '').lower(), _entry_name(entry)): entry
+        for entry in entries if _entry_name(entry)
+    }
+
+
+class _PendingHealthCheck(NamedTuple):
+    client: object
+    protocol: str
+    name: str
+    previous_check: Optional[str]
+    retry_after: Optional[float]
+
+
+class RollingRepairScan:
+    """Check one mount entry at a time across both repair protocols."""
+
+    def __init__(self):
+        self._pending = None
+
+    def _finish_check(self, repairs, listings, window_open):
+        from database.repair_scan import record_repair_scan_check
+
+        check = self._pending
+        entries = _scan_health_snapshot(check.client)
+        if entries is None or not window_open():
+            return False
+        listings[check.client] = entries
+        entry = entries.get((check.protocol, check.name)) or entries.get(('', check.name))
+        if entry is not None:
+            if _health_check_active(entry):
+                return False
+            # cli_mount can return the old terminal status just after the POST.
+            # Both adapters expose the provider's completion timestamp.
+            checked = entry.get('last_checked_at')
+            if not checked or checked == check.previous_check:
+                # A dispatched request may have failed before the provider received it.
+                if check.retry_after is not None and time.monotonic() >= check.retry_after:
+                    self._pending = None
+                    logger.warning('[RepairScan] No fresh health result for %r', check.name)
+                return False
+            repair = repairs.get(check.protocol)
+            if entry.get('status') == 'broken' and repair and not repair(entry, window_open):
+                return False
+            record_repair_scan_check(check.protocol, check.name)
+        self._pending = None
+        return True
+
+    def _wait_for_check(self, repairs, listings, window_open):
+        while self._pending and window_open():
+            if self._finish_check(repairs, listings, window_open):
+                return True
+            if window_open():
+                time.sleep(1)
+        return False
+
+    def run(self, sources, window_open):
+        """Scan until the window closes or the mount has no work available."""
+        from database.repair_scan import load_repair_scan_checks
+
+        repairs = {protocol: repair for protocol, (_, repair) in sources.items()}
+        while window_open():
+            listings = {}
+            self._wait_for_check(repairs, listings, window_open)
+            candidates = []
+            for protocol, (client, _) in sources.items():
+                if not window_open():
+                    return
+                if client not in listings:
+                    listings[client] = _scan_health_snapshot(client)
+                entries = listings[client]
+                if entries is None:
+                    continue
+                # In-progress cli_mount probes temporarily clear their protocol.
+                names = {name for kind, name in entries if kind in ('', protocol)}
+                checks = load_repair_scan_checks(protocol, names)
+                if any(entry.get('status') == 'checking'
+                       or (entry.get('active_run_id') or '').startswith('recheck-')
+                       for entry in entries.values()):
+                    # A single-entry probe can survive a Clyde restart.
+                    return
+                candidates.extend(
+                    (checks.get(name, float('-inf')), protocol, name)
+                    for name in names if (protocol, name) in entries
+                )
+
+            completed = False
+            previous_client = None
+            for _, protocol, name in sorted(candidates):
+                if not window_open():
+                    return
+                client = sources[protocol][0]
+                if previous_client is not None and previous_client is not client:
+                    listings[client] = _scan_health_snapshot(client)
+                previous_client = client
+                entry = (listings[client] or {}).get((protocol, name))
+                if not entry or _health_check_active(entry):
+                    continue
+                if not window_open():
+                    return
+                status = client.recheck_entry_health(name, timeout=5)
+                if status is not None and status < 500 and not 200 <= status < 300:
+                    logger.warning('[RepairScan] Recheck failed for %r (HTTP %s)', name, status)
+                    continue
+                # A failed transport can still leave a probe running on the mount.
+                retry_after = time.monotonic() + 60 if status is None or status >= 500 else None
+                self._pending = _PendingHealthCheck(
+                    client, protocol, name, entry.get('last_checked_at'), retry_after,
+                )
+                if self._wait_for_check(repairs, listings, window_open):
+                    completed = True
+                if not window_open():
+                    return
+            if not completed:
+                return
+            # A small library can finish a pass very quickly.
+            time.sleep(1)
+
+
+def repair_rolling_broken_entry(entry, window_open):
+    """Feed one confirmed broken mount entry into the existing NZB repair."""
+    if not _repair_lock.acquire(blocking=False):
+        return False
+    try:
+        entries = []
+        for broken_file in entry.get('broken_files') or ():
+            info_hash = broken_file.get('info_hash') or entry.get('info_hash') or ''
+            entries.append({
+                **entry, 'file_name': broken_file.get('file_name', ''), 'info_hash': info_hash,
+                'cli_debrid_id': broken_file.get('cli_debrid_id'),
+                'failure_reason': broken_file.get('reason') or entry.get('failure_reason', ''),
+                'hash_is_authoritative': bool(info_hash),
+            })
+        summary = _run_repair_inner(
+            broken_entries=entries or [entry], can_repair=window_open,
+        )
+        return not summary.get('window_closed')
+    finally:
+        _repair_lock.release()
 
 
 def trigger_health_scan(full: bool = False, wait: bool = False, timeout: int = 300) -> bool:
@@ -1948,7 +2097,8 @@ def run_repair(triggered_by: str = 'scheduled', version_override: str = None) ->
         _repair_lock.release()
 
 
-def _run_repair_inner(triggered_by: str = 'scheduled', version_override: str = None) -> dict:
+def _run_repair_inner(triggered_by: str = 'scheduled', version_override: str = None,
+                      *, broken_entries=None, can_repair=None) -> dict:
     """Inner repair logic — called only when _repair_lock is held."""
     if version_override is None:
         saved = get_repair_version()
@@ -1969,7 +2119,8 @@ def _run_repair_inner(triggered_by: str = 'scheduled', version_override: str = N
         'errors': 0,
     }
 
-    broken_entries = fetch_broken_items()
+    if broken_entries is None:
+        broken_entries = fetch_broken_items()
     summary['broken_found'] = len(broken_entries)
 
     if not broken_entries:
@@ -1979,6 +2130,9 @@ def _run_repair_inner(triggered_by: str = 'scheduled', version_override: str = N
     logger.info(f'[NZBRepair] Processing {len(broken_entries)} broken entries')
 
     for entry in broken_entries:
+        if can_repair is not None and not can_repair():
+            summary['window_closed'] = True
+            break
         entry_name = _entry_name(entry)
         info_hash = entry.get('info_hash') or entry.get('hash') or ''
         nzb_url = entry.get('nzb_url') or entry.get('url') or ''

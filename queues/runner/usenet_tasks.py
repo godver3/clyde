@@ -7,11 +7,16 @@ import json
 import logging
 import os
 from pathlib import Path
+from threading import Lock
 
-from usenet.repair_window import is_within_repair_window, next_repair_window_opening
+from usenet.repair_window import (
+    is_within_repair_window, next_repair_window_opening, repair_window_configured,
+)
 
 
 class UsenetTasks:
+    _rolling_repair_scan_lock = Lock()
+
     def _retry_inconclusive_nzb_job(
         self,
         adding_queue,
@@ -1577,6 +1582,48 @@ class UsenetTasks:
                 self._save_task_schedule(task_name, next_run.timestamp())
         return True
 
+    def task_rolling_repair_scan(self):
+        """Run the windowed scan for the enabled repair protocols."""
+        if not repair_window_configured() or not is_within_repair_window():
+            return
+
+        from usenet.base import REPAIR_API, supports
+        from usenet.debrid_repair_engine import _client as debrid_client
+        from usenet.debrid_repair_engine import repair_rolling_broken_entry as repair_debrid
+        from usenet.repair_engine import RollingRepairScan, _client as nzb_client
+        from usenet.repair_engine import repair_rolling_broken_entry as repair_nzb
+
+        task_name = 'task_rolling_repair_scan'
+        scheduler = self.scheduler
+        repair_tasks = {
+            'nzb': ('task_repair_broken_nzbs', nzb_client, repair_nzb),
+            'torrent': ('task_repair_broken_debrids', debrid_client, repair_debrid),
+        }
+        repair_task_names = {task for task, _, _ in repair_tasks.values()}
+        enabled = self.enabled_tasks & repair_task_names
+
+        def window_open():
+            return (not self._stopping and scheduler.running
+                    and task_name in self.enabled_tasks
+                    and task_name not in self.paused_jobs_by_queue
+                    and enabled == self.enabled_tasks & repair_task_names
+                    and repair_window_configured() and is_within_repair_window())
+
+        sources = {}
+        for protocol, (task, get_client, repair) in repair_tasks.items():
+            if task in enabled:
+                client = get_client()
+                if supports(client, REPAIR_API) and client.is_enabled():
+                    sources[protocol] = client, repair
+
+        if sources and self._rolling_repair_scan_lock.acquire(blocking=False):
+            try:
+                if not hasattr(self, '_rolling_repair_scan'):
+                    self._rolling_repair_scan = RollingRepairScan()
+                self._rolling_repair_scan.run(sources, window_open)
+            finally:
+                self._rolling_repair_scan_lock.release()
+
     def task_repair_broken_nzbs(self, triggered_by: str = 'scheduled'):
         """Scheduled repair scan: re-check every usenet file, then repair the broken ones.
 
@@ -1586,8 +1633,9 @@ class UsenetTasks:
         provider after the 5-minute wait; files it marks broken later are picked up by
         task_nzb_health_check.
         """
-        if triggered_by == 'scheduled' and self._defer_scheduled_repair('task_repair_broken_nzbs', 'NZBRepair'):
-            return
+        if triggered_by == 'scheduled':
+            if self._defer_scheduled_repair('task_repair_broken_nzbs', 'NZBRepair') or repair_window_configured():
+                return
         logging.info('[NZBRepair] Starting scheduled repair scan')
         try:
             try:
@@ -1612,8 +1660,9 @@ class UsenetTasks:
 
     def task_repair_broken_debrids(self, triggered_by: str = 'scheduled'):
         """Scan cli_mount for broken torrent entries and attempt to repair them via CLI re-insertion."""
-        if triggered_by == 'scheduled' and self._defer_scheduled_repair('task_repair_broken_debrids', 'DebridRepair'):
-            return
+        if triggered_by == 'scheduled':
+            if self._defer_scheduled_repair('task_repair_broken_debrids', 'DebridRepair') or repair_window_configured():
+                return
         logging.info('[DebridRepair] Starting broken debrid repair task')
         try:
             # Clean ghost health records first so repair doesn't waste time on them

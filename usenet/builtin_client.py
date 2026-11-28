@@ -442,19 +442,14 @@ class BuiltinClient(UnsupportedFeaturesMixin):
         code, body = self._call('GET', '/health', params={'status': 'broken'})
         if code != 200 or not isinstance(body, list):
             return []
-        out = []
-        for j in body:
-            health = j.get('health') or {}
-            h = self._hash(j)
-            files = [{'file_name': b.get('file_name', ''), 'info_hash': h,
-                      'cli_debrid_id': (j.get('cli_ids') or {}).get(b.get('file_name', '')),
-                      'reason': b.get('reason', '')} for b in health.get('broken_files') or []]
-            out.append({'entry_name': _folder(j) or j.get('name', ''), 'name': _folder(j) or j.get('name', ''),
-                        'info_hash': h, 'job_id': j.get('id', ''), 'protocol': self._protocol(j), 'status': 'broken',
-                        'failure_reason': files[0]['reason'] if files else '', 'broken_files': files})
-        return out
+        return [self._repair_scan_entry(j) for j in body]
 
     def list_repair_health(self, timeout: int = 60, status: str = '') -> Optional[list]:
+        if status == 'all':
+            code, body = self._call('GET', '/jobs', timeout=timeout)
+            if code != 200 or not isinstance(body, list):
+                return None
+            return [self._repair_scan_entry(j) for j in body if j.get('status') == 'ready' or j.get('health')]
         code, body = self._call('GET', '/health', timeout=timeout, params={'status': status} if status else None)
         if code != 200 or not isinstance(body, list):
             return None
@@ -463,6 +458,23 @@ class BuiltinClient(UnsupportedFeaturesMixin):
         return [{'entry_name': _folder(j) or j.get('name', ''), 'info_hash': self._hash(j), 'job_id': j.get('id', ''),
                  'protocol': self._protocol(j), 'status': (j.get('health') or {}).get('status', 'unknown')}
                 for j in body]
+
+    def _repair_scan_entry(self, job: dict) -> dict:
+        health = job.get('health') or {}
+        name = _folder(job) or job.get('name', '')
+        info_hash = self._hash(job)
+        files = [
+            {'file_name': f.get('file_name', ''), 'info_hash': info_hash,
+             'cli_debrid_id': (job.get('cli_ids') or {}).get(f.get('file_name', '')),
+             'reason': f.get('reason', '')}
+            for f in health.get('broken_files') or []
+        ]
+        return {
+            'entry_name': name, 'name': name, 'info_hash': info_hash, 'job_id': job.get('id', ''),
+            'protocol': self._protocol(job), 'status': health.get('status', 'unknown'),
+            'last_checked_at': health.get('checked_at'),
+            'failure_reason': files[0]['reason'] if files else '', 'broken_files': files,
+        }
 
     def fetch_broken_items(self) -> list:
         """One item per broken file, like CliMountClient.fetch_broken_items."""
