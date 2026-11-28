@@ -128,6 +128,16 @@ class FetchAllPagesTests(unittest.TestCase):
         ns = load_trakt(fetch_items_from_trakt=lambda ep, h=None, **kw: [])
         self.assertEqual(ns['fetch_all_pages_from_trakt']('/w'), [])
 
+    def test_non_list_payload_on_later_page_is_a_failure(self):
+        for bad in ({}, False, {'error': 'x'}):
+            pages = {1: [1, 2], 2: bad}
+            ns = load_trakt(fetch_items_from_trakt=lambda ep, h=None, **kw: pages[int(re.search(r'page=(\d+)', ep).group(1))])
+            self.assertIsNone(ns['fetch_all_pages_from_trakt']('/w', limit=2), bad)
+
+    def test_safety_cap_is_treated_as_incomplete(self):
+        ns = load_trakt(fetch_items_from_trakt=lambda ep, h=None, **kw: [1, 2])
+        self.assertIsNone(ns['fetch_all_pages_from_trakt']('/w', limit=2, max_pages=3))
+
 
 class WatchlistFallbackTests(unittest.TestCase):
     def _ns(self, fetched, cache, **extra):
@@ -188,6 +198,13 @@ class WatchlistFallbackTests(unittest.TestCase):
         ns, saved = self._ns([], cache)
         self.assertEqual(ns['get_wanted_from_trakt_watchlist']({'v': True}), [([], {'v': True})])
         saved.assert_called_once()
+
+    def test_cached_empty_watchlist_still_uses_activity_check(self):
+        fetch = mock.Mock(return_value=['tt1'])
+        ns, _ = self._ns(None, {'processed_items': [], 'paginated': True},
+                         check_for_updates=lambda **kw: False, fetch_all_pages_from_trakt=fetch)
+        self.assertEqual(ns['get_wanted_from_trakt_watchlist']({'v': True}), [([], {'v': True})])
+        fetch.assert_not_called()
 
 
 class FriendWatchlistFallbackTests(unittest.TestCase):
@@ -331,6 +348,20 @@ class IdHandlingTests(unittest.TestCase):
             {'tmdb_id': '20', 'media_type': 'movie'},
         ])
         self.assertTrue(any('TVDB' in m and 'C' in m for m in cm.output), cm.output)
+
+    def test_tmdb_only_movie_and_show_with_same_id_are_both_kept(self):
+        items = [
+            {'movie': {'title': 'M', 'ids': {'tmdb': 42}}},
+            {'show': {'title': 'S', 'ids': {'tmdb': 42}}},
+            {'movie': {'title': 'M dup', 'ids': {'tmdb': 42}}},
+        ]
+        result, conn, _ = self._process(items)
+        self.assertEqual(result, [
+            {'tmdb_id': '42', 'media_type': 'movie'},
+            {'tmdb_id': '42', 'media_type': 'tv'},
+        ])
+        params = [c.args[1] for c in conn.cursor.return_value.execute.call_args_list]
+        self.assertEqual(params, [('42', 'movie'), ('42', 'episode')])
 
     def test_get_imdb_id_stays_compatible_for_removal_matching(self):
         ns = load_trakt()

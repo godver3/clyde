@@ -819,7 +819,7 @@ def fetch_all_pages_from_trakt(
     all_items: List[Dict[str, Any]] = []
     for page in range(1, max_pages + 1):
         batch = fetch_items_from_trakt(f"{endpoint}{sep}page={page}&limit={limit}", headers, return_none_on_error=True)
-        if batch is None or (batch and not isinstance(batch, list)):
+        if batch is None or not isinstance(batch, list):
             logging.error(f"[Trakt] {endpoint}: page {page} failed; discarding partial result ({len(all_items)} items)")
             return None
         if not batch:
@@ -829,7 +829,9 @@ def fetch_all_pages_from_trakt(
             break
         sleep(PAGINATION_DELAY)
     else:
-        logging.warning(f"[Trakt] {endpoint}: stopped after {max_pages} pages ({len(all_items)} items)")
+        # Hit the safety cap with pages still coming: treat as incomplete so it is never cached as the whole list
+        logging.error(f"[Trakt] {endpoint}: stopped after {max_pages} pages ({len(all_items)} items); treating as incomplete")
+        return None
     logging.debug(f"[Trakt] {endpoint}: fetched {len(all_items)} items")
     return all_items
 
@@ -917,8 +919,9 @@ def process_trakt_items(items: List[Dict[str, Any]], unblacklist: bool = False) 
         ids = _get_item_ids(item, media_type)
         imdb_id = ids.get('imdb', '')
         tmdb_id = ids.get('tmdb', '') if not imdb_id else ''
-        # Dedupe/lookup key. A numeric TMDB id must never travel in the imdb_id field.
-        key_id = imdb_id or tmdb_id
+        # Dedupe/lookup key. A numeric TMDB id must never travel in the imdb_id field, and TMDB ids are only
+        # unique per media type (movie 42 and show 42 are different titles).
+        key_id = imdb_id or (f"tmdb:{media_type}:{tmdb_id}" if tmdb_id else '')
         if not key_id:
             title = (item.get('movie') or item.get('show') or item).get('title', 'Unknown Title')
             if ids.get('tvdb'):
@@ -947,8 +950,8 @@ def process_trakt_items(items: List[Dict[str, Any]], unblacklist: bool = False) 
                 )
             else:
                 cursor.execute(
-                    "SELECT title, state, ghostlisted FROM media_items WHERE tmdb_id = ? LIMIT 1",
-                    (tmdb_id,)
+                    "SELECT title, state, ghostlisted FROM media_items WHERE tmdb_id = ? AND type = ? LIMIT 1",
+                    (tmdb_id, 'movie' if media_type == 'movie' else 'episode')
                 )
             row = cursor.fetchone()
 
@@ -1307,7 +1310,7 @@ def get_wanted_from_trakt_watchlist(versions: Dict[str, bool], unblacklist: bool
             # (removal needs fresh items to check which are collected)
             # Caches written before pagination held at most one page (100 items); ignore them.
             cached_processed = cache.get('processed_items') if isinstance(cache, dict) and cache.get('paginated') and not cache.get('refetch_pending') else None
-            if not should_remove and cached_processed and not check_for_updates(cache_ttl_minutes=30):
+            if not should_remove and cached_processed is not None and not check_for_updates(cache_ttl_minutes=30):
                 logging.debug("Trakt watchlist unchanged (check_for_updates=False), using cached items")
                 processed_items = cached_processed
                 all_wanted_items.append((processed_items, versions))
@@ -1722,7 +1725,8 @@ def get_wanted_from_special_trakt_lists(source_config: Dict[str, Any], versions_
                     continue
 
             for item_detail in processed_batch:
-                detail_key = item_detail.get('imdb_id') or item_detail.get('tmdb_id')
+                detail_key = item_detail.get('imdb_id') or (
+                    f"tmdb:{item_detail.get('media_type')}:{item_detail['tmdb_id']}" if item_detail.get('tmdb_id') else None)
                 if detail_key and detail_key not in seen_imdb_ids_for_this_source:
                     all_items_for_this_source.append(item_detail)
                     seen_imdb_ids_for_this_source.add(detail_key)
