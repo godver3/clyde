@@ -89,6 +89,22 @@ def test_next_opening_in_repeated_hour(settings):
     assert opening.timestamp() == datetime(2026, 11, 1, 1, 15, tzinfo=tz, fold=1).timestamp()
 
 
+@pytest.mark.parametrize(('start', 'end', 'now', 'opening', 'closing'), [
+    ('22:00', '06:00', (2026, 11, 28, 2, 0), (2026, 11, 27, 22, 0), (2026, 11, 28, 6, 0)),
+    ('02:30', '04:00', (2026, 3, 8, 3, 15), (2026, 3, 8, 3, 0), (2026, 3, 8, 4, 0)),
+    ('01:15', '01:30', (2026, 11, 1, 1, 20), (2026, 11, 1, 1, 15), (2026, 11, 1, 1, 30)),
+])
+def test_active_window_bounds(settings, start, end, now, opening, closing):
+    set_window(settings, start, end)
+    tz = ZoneInfo('America/Toronto')
+    for fold in (0, 1):
+        assert repair_window.current_repair_window_bounds(datetime(*now, tzinfo=tz, fold=fold)) == (
+            datetime(*opening, tzinfo=tz, fold=fold).timestamp(),
+            datetime(*closing, tzinfo=tz, fold=fold).timestamp(),
+        )
+    assert repair_window.current_repair_window_bounds(datetime(*closing, tzinfo=tz)) is None
+
+
 @pytest.mark.parametrize(('task', 'engine'), [
     ('task_repair_broken_nzbs', 'usenet.repair_engine'),
     ('task_repair_broken_debrids', 'usenet.debrid_repair_engine'),

@@ -36,6 +36,7 @@ import logging
 import os
 import re
 import time
+from time import time as wall_time
 from typing import NamedTuple, Optional, Tuple
 
 import requests
@@ -256,10 +257,11 @@ class RollingRepairScan:
                     self._pending = None
                     logger.warning('[RepairScan] No fresh health result for %r', check.name)
                 return False
+            checked_at = wall_time()
             repair = repairs.get(check.protocol)
             if entry.get('status') == 'broken' and repair and not repair(entry, window_open):
                 return False
-            record_repair_scan_check(check.protocol, check.name)
+            record_repair_scan_check(check.protocol, check.name, checked_at=checked_at)
         self._pending = None
         return True
 
@@ -271,67 +273,71 @@ class RollingRepairScan:
                 time.sleep(1)
         return False
 
-    def run(self, sources, window_open):
-        """Scan until the window closes or the mount has no work available."""
+    def run(self, sources, window_open, *, window_start):
+        """Check the entries that still need a check in this window."""
         from database.repair_scan import load_repair_scan_checks
 
         repairs = {protocol: repair for protocol, (_, repair) in sources.items()}
-        while window_open():
-            listings = {}
-            self._wait_for_check(repairs, listings, window_open)
-            candidates = []
-            for protocol, (client, _) in sources.items():
-                if not window_open():
-                    return
-                if client not in listings:
-                    listings[client] = _scan_health_snapshot(client)
-                entries = listings[client]
-                if entries is None:
-                    continue
-                # In-progress cli_mount probes temporarily clear their protocol.
-                names = {name for kind, name in entries if kind in ('', protocol)}
-                checks = load_repair_scan_checks(protocol, names)
-                if any(entry.get('status') == 'checking'
-                       or (entry.get('active_run_id') or '').startswith('recheck-')
-                       for entry in entries.values()):
-                    # A single-entry probe can survive a Clyde restart.
-                    return
-                candidates.extend(
-                    (checks.get(name, float('-inf')), protocol, name)
-                    for name in names if (protocol, name) in entries
-                )
+        listings = {}
+        self._wait_for_check(repairs, listings, window_open)
+        candidates = []
+        complete = True
+        for protocol, (client, _) in sources.items():
+            if not window_open():
+                return False
+            if client not in listings:
+                listings[client] = _scan_health_snapshot(client)
+            entries = listings[client]
+            if entries is None:
+                complete = False
+                continue
+            # In-progress cli_mount probes temporarily clear their protocol.
+            names = {name for kind, name in entries if kind in ('', protocol)}
+            checks = load_repair_scan_checks(protocol, names)
+            if any(entry.get('status') == 'checking'
+                   or (entry.get('active_run_id') or '').startswith('recheck-')
+                   for entry in entries.values()):
+                # A single-entry probe can survive a Clyde restart.
+                return False
+            for kind, name in entries:
+                if kind == protocol:
+                    checked_at = checks.get(name, float('-inf'))
+                    if checked_at < window_start:
+                        candidates.append((checked_at, protocol, name))
 
-            completed = False
-            previous_client = None
-            for _, protocol, name in sorted(candidates):
-                if not window_open():
-                    return
-                client = sources[protocol][0]
-                if previous_client is not None and previous_client is not client:
-                    listings[client] = _scan_health_snapshot(client)
-                previous_client = client
-                entry = (listings[client] or {}).get((protocol, name))
-                if not entry or _health_check_active(entry):
-                    continue
-                if not window_open():
-                    return
-                status = client.recheck_entry_health(name, timeout=5)
-                if status is not None and status < 500 and not 200 <= status < 300:
-                    logger.warning('[RepairScan] Recheck failed for %r (HTTP %s)', name, status)
-                    continue
-                # A failed transport can still leave a probe running on the mount.
-                retry_after = time.monotonic() + 60 if status is None or status >= 500 else None
-                self._pending = _PendingHealthCheck(
-                    client, protocol, name, entry.get('last_checked_at'), retry_after,
-                )
-                if self._wait_for_check(repairs, listings, window_open):
-                    completed = True
-                if not window_open():
-                    return
-            if not completed:
-                return
-            # A small library can finish a pass very quickly.
-            time.sleep(1)
+        previous_client = None
+        for _, protocol, name in sorted(candidates):
+            if not window_open():
+                return False
+            client = sources[protocol][0]
+            if previous_client is not None and previous_client is not client:
+                listings[client] = _scan_health_snapshot(client)
+            previous_client = client
+            entries = listings[client]
+            if entries is None:
+                complete = False
+                continue
+            entry = entries.get((protocol, name))
+            if not entry:
+                continue
+            if _health_check_active(entry):
+                complete = False
+                continue
+            if not window_open():
+                return False
+            status = client.recheck_entry_health(name, timeout=5)
+            if status is not None and status < 500 and not 200 <= status < 300:
+                logger.warning('[RepairScan] Recheck failed for %r (HTTP %s)', name, status)
+                complete = False
+                continue
+            # A failed transport can still leave a probe running on the mount.
+            retry_after = time.monotonic() + 60 if status is None or status >= 500 else None
+            self._pending = _PendingHealthCheck(
+                client, protocol, name, entry.get('last_checked_at'), retry_after,
+            )
+            if not self._wait_for_check(repairs, listings, window_open):
+                complete = False
+        return complete
 
 
 def repair_rolling_broken_entry(entry, window_open):

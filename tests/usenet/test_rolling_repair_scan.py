@@ -1,4 +1,5 @@
-from datetime import datetime
+from threading import Event, Thread
+from time import time
 from unittest.mock import Mock
 
 import pytest
@@ -7,7 +8,7 @@ import database  # noqa: F401 (preserve application import order)
 from database import repair_scan
 from queues.runner import task_registry
 from queues.runner.usenet_tasks import UsenetTasks
-from usenet import debrid_repair_engine, repair_engine, repair_window
+from usenet import debrid_repair_engine, repair_engine
 from usenet.builtin_client import BuiltinClient
 from usenet.climount_client import CliMountClient
 
@@ -27,6 +28,7 @@ def entry(name, protocol='nzb', status='healthy', checked='old'):
 def test_order_and_pruning_survive_new_scanner(scan_db, monkeypatch):
     times = iter([100, 200, 300, 400, 500, 600, 700, 800])
     monkeypatch.setattr(repair_scan, 'time', lambda: next(times))
+    monkeypatch.setattr(repair_engine, 'wall_time', lambda: next(times))
     repair_scan.record_repair_scan_check('nzb', 'oldest')
     repair_scan.record_repair_scan_check('torrent', 'recent')
     repair_scan.record_repair_scan_check('nzb', 'removed')
@@ -41,8 +43,8 @@ def test_order_and_pruning_survive_new_scanner(scan_db, monkeypatch):
     completed = []
     record_check = repair_scan.record_repair_scan_check
 
-    def record(protocol, name):
-        record_check(protocol, name)
+    def record(protocol, name, *, checked_at):
+        record_check(protocol, name, checked_at=checked_at)
         completed.append((protocol, name))
 
     def recheck(protocol, name, **kwargs):
@@ -60,7 +62,7 @@ def test_order_and_pruning_survive_new_scanner(scan_db, monkeypatch):
 
     monkeypatch.setattr(repair_scan, 'record_repair_scan_check', record)
     sources = {kind: (client(kind), Mock()) for kind in ('nzb', 'torrent')}
-    repair_engine.RollingRepairScan().run(sources, lambda: len(completed) < 2)
+    repair_engine.RollingRepairScan().run(sources, lambda: len(completed) < 2, window_start=450)
     assert checks == completed == [('nzb', 'new'), ('nzb', 'oldest')]
     conn = repair_scan.get_db_connection()
     try:
@@ -68,8 +70,32 @@ def test_order_and_pruning_survive_new_scanner(scan_db, monkeypatch):
     finally:
         conn.close()
 
-    repair_engine.RollingRepairScan().run(sources, lambda: len(completed) < 4)
+    repair_engine.RollingRepairScan().run(sources, lambda: len(completed) < 4, window_start=650)
     assert checks == completed == [('nzb', 'new'), ('nzb', 'oldest'), ('torrent', 'recent'), ('torrent', 'oldest')]
+
+
+def test_scan_checks_each_entry_once_per_window_after_restart(scan_db, monkeypatch):
+    checks = []
+    entries = {'first': entry('first'), 'second': entry('second')}
+    checked_at = iter([101, 102, 201, 202])
+    monkeypatch.setattr(repair_engine, 'wall_time', lambda: next(checked_at))
+
+    def recheck(name, **kwargs):
+        checks.append(name)
+        entries[name]['last_checked_at'] = str(len(checks))
+        return 200
+
+    mount = Mock()
+    mount.list_repair_health.side_effect = lambda **_: [item.copy() for item in entries.values()]
+    mount.recheck_entry_health.side_effect = recheck
+    sources = {'nzb': (mount, Mock())}
+
+    assert repair_engine.RollingRepairScan().run(sources, lambda: True, window_start=100)
+    assert checks == ['first', 'second']
+    assert repair_engine.RollingRepairScan().run(sources, lambda: True, window_start=100)
+    assert checks == ['first', 'second']
+    assert repair_engine.RollingRepairScan().run(sources, lambda: True, window_start=200)
+    assert checks == ['first', 'second', 'first', 'second']
 
 
 def test_async_recheck_waits_through_stale_and_active_states(scan_db, monkeypatch):
@@ -91,7 +117,7 @@ def test_async_recheck_waits_through_stale_and_active_states(scan_db, monkeypatc
 
     repair_engine.RollingRepairScan().run(
         {'nzb': (client, repair), 'torrent': (client, Mock())},
-        lambda: client.recheck_entry_health.call_count < 2,
+        lambda: client.recheck_entry_health.call_count < 2, window_start=0,
     )
 
     assert [call[0] for call in events.mock_calls] == ['recheck', 'repair', 'recheck']
@@ -118,11 +144,11 @@ def test_in_flight_result_is_repaired_after_next_opening(scan_db, monkeypatch):
 
     monkeypatch.setattr(repair_engine.time, 'sleep', sleep)
     sources = {'nzb': (mount, repair)}
-    scanner.run(sources, lambda: open_now)
+    scanner.run(sources, lambda: open_now, window_start=0)
     mount.recheck_entry_health.assert_called_once_with('first', timeout=5)
     repair.assert_not_called()
 
-    scanner.run(sources, lambda: mount.recheck_entry_health.call_count < 2)
+    scanner.run(sources, lambda: mount.recheck_entry_health.call_count < 2, window_start=0)
     repair.assert_called_once()
     assert mount.recheck_entry_health.call_args.args[0] == 'second'
 
@@ -131,7 +157,7 @@ def test_failed_listing_does_not_prune(scan_db):
     repair_scan.record_repair_scan_check('nzb', 'present')
     mount = Mock()
     mount.list_repair_health.return_value = None
-    repair_engine.RollingRepairScan().run({'nzb': (mount, Mock())}, lambda: True)
+    repair_engine.RollingRepairScan().run({'nzb': (mount, Mock())}, lambda: True, window_start=0)
     assert 'present' in repair_scan.load_repair_scan_checks('nzb', {'present'})
 
 
@@ -167,8 +193,10 @@ def test_scheduler_selects_legacy_or_rolling_scan(configured, monkeypatch):
 
     monkeypatch.setattr('utilities.settings.get_setting', settings)
     monkeypatch.setattr('queues.runner.usenet_tasks.next_repair_window_opening', lambda **_: None)
-    monkeypatch.setattr('queues.runner.usenet_tasks.is_within_repair_window',
-                        lambda: repair_window.is_within_repair_window(datetime(2026, 11, 28, 12)))
+    now = time()
+    bounds = (now - 60, now + 60) if configured else None
+    monkeypatch.setattr('queues.runner.usenet_tasks.current_repair_window_bounds', lambda: bounds)
+    monkeypatch.setattr('queues.runner.usenet_tasks.is_within_repair_window', lambda: True)
     runner = UsenetTasks()
     runner.scheduler = Mock()
     runner._stopping = False
@@ -187,18 +215,70 @@ def test_scheduler_selects_legacy_or_rolling_scan(configured, monkeypatch):
     monkeypatch.setattr(repair_engine, 'RollingRepairScan', lambda: scanner)
 
     runner.task_repair_broken_nzbs()
-    runner.task_rolling_repair_scan()
+    runner._run_rolling_repair_scan(runner.scheduler)
 
     assert legacy.called is not configured
     assert scanner.run.called is configured
     if configured:
         sources, window_open = scanner.run.call_args.args
         assert sources == {'nzb': (client, repair_engine.repair_rolling_broken_entry)}
+        assert scanner.run.call_args.kwargs == {'window_start': bounds[0]}
+        runner._run_rolling_repair_scan(runner.scheduler)
+        scanner.run.assert_called_once()
         assert window_open()
         runner._stopping = True
         assert not window_open()
     assert task_registry.spec_for('task_repair_broken_nzbs').interval == 30 * task_registry.DAY
     assert task_registry.spec_for('task_rolling_repair_scan').default_enabled(settings)
+
+
+def test_dispatch_returns_while_scan_runs_and_shutdown_stops_it(monkeypatch):
+    now = time()
+    monkeypatch.setattr('queues.runner.usenet_tasks.current_repair_window_bounds',
+                        lambda: (now - 60, now + 60))
+    monkeypatch.setattr('queues.runner.usenet_tasks.repair_window_configured', lambda: True)
+    monkeypatch.setattr('queues.runner.usenet_tasks.is_within_repair_window', lambda: True)
+
+    runner = UsenetTasks()
+    runner.scheduler = Mock()
+    runner._stopping = False
+    runner.paused_jobs_by_queue = set()
+    runner.enabled_tasks = {'task_rolling_repair_scan', 'task_repair_broken_nzbs'}
+    client = Mock(spec=BuiltinClient)
+    client.CAPABILITIES = BuiltinClient.CAPABILITIES
+    monkeypatch.setattr(repair_engine, '_client', lambda: client)
+    started, stop, finished = Event(), Event(), Event()
+    window_checks = []
+
+    def scan(sources, window_open, *, window_start):
+        window_checks.append(window_open())
+        started.set()
+        stop.wait(timeout=5)
+        window_checks.append(window_open())
+        finished.set()
+        return False
+
+    scanner = Mock()
+    scanner.run.side_effect = scan
+    monkeypatch.setattr(repair_engine, 'RollingRepairScan', lambda: scanner)
+
+    # Join only the scheduler caller. The scan keeps running on its own thread.
+    dispatcher = Thread(target=runner.task_rolling_repair_scan, daemon=True)
+    dispatcher.start()
+    try:
+        assert started.wait(timeout=2)
+        dispatcher.join(timeout=2)
+        assert not dispatcher.is_alive()
+        assert not finished.is_set()
+        runner.task_rolling_repair_scan()
+        scanner.run.assert_called_once()
+    finally:
+        runner._stopping = True
+        stop.set()
+    assert finished.wait(timeout=2)
+    assert runner._rolling_repair_scan_lock.acquire(timeout=2)
+    runner._rolling_repair_scan_lock.release()
+    assert window_checks == [True, False]
 
 
 def test_rolling_nzb_repair_uses_exact_broken_file_identity(monkeypatch):

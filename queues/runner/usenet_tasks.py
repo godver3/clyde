@@ -7,10 +7,12 @@ import json
 import logging
 import os
 from pathlib import Path
-from threading import Lock
+from threading import Lock, Thread
+from time import time
 
 from usenet.repair_window import (
-    is_within_repair_window, next_repair_window_opening, repair_window_configured,
+    current_repair_window_bounds, is_within_repair_window, next_repair_window_opening,
+    repair_window_configured,
 )
 
 
@@ -1583,9 +1585,32 @@ class UsenetTasks:
         return True
 
     def task_rolling_repair_scan(self):
-        """Run the windowed scan for the enabled repair protocols."""
+        """Dispatch rolling repair without occupying the scheduler executor."""
         if not repair_window_configured() or not is_within_repair_window():
             return
+        if not self._rolling_repair_scan_lock.acquire(blocking=False):
+            return
+        scheduler = self.scheduler
+
+        def run():
+            try:
+                self._run_rolling_repair_scan(scheduler)
+            except Exception:
+                logging.exception('[RepairScan] Rolling scan failed')
+            finally:
+                self._rolling_repair_scan_lock.release()
+
+        try:
+            Thread(target=run, name='rolling-repair-scan', daemon=True).start()
+        except Exception:
+            self._rolling_repair_scan_lock.release()
+            raise
+
+    def _run_rolling_repair_scan(self, scheduler):
+        bounds = current_repair_window_bounds()
+        if bounds is None:
+            return
+        window_start, window_end = bounds
 
         from usenet.base import REPAIR_API, supports
         from usenet.debrid_repair_engine import _client as debrid_client
@@ -1594,7 +1619,6 @@ class UsenetTasks:
         from usenet.repair_engine import repair_rolling_broken_entry as repair_nzb
 
         task_name = 'task_rolling_repair_scan'
-        scheduler = self.scheduler
         repair_tasks = {
             'nzb': ('task_repair_broken_nzbs', nzb_client, repair_nzb),
             'torrent': ('task_repair_broken_debrids', debrid_client, repair_debrid),
@@ -1603,7 +1627,8 @@ class UsenetTasks:
         enabled = self.enabled_tasks & repair_task_names
 
         def window_open():
-            return (not self._stopping and scheduler.running
+            return (not self._stopping and self.scheduler is scheduler and scheduler.running
+                    and window_start <= time() < window_end
                     and task_name in self.enabled_tasks
                     and task_name not in self.paused_jobs_by_queue
                     and enabled == self.enabled_tasks & repair_task_names
@@ -1616,13 +1641,15 @@ class UsenetTasks:
                 if supports(client, REPAIR_API) and client.is_enabled():
                     sources[protocol] = client, repair
 
-        if sources and self._rolling_repair_scan_lock.acquire(blocking=False):
-            try:
-                if not hasattr(self, '_rolling_repair_scan'):
-                    self._rolling_repair_scan = RollingRepairScan()
-                self._rolling_repair_scan.run(sources, window_open)
-            finally:
-                self._rolling_repair_scan_lock.release()
+        window_key = (bounds, tuple(
+            (protocol, type(client), getattr(client, 'base_url', None))
+            for protocol, (client, _) in sources.items()
+        ))
+        if sources and window_open() and window_key != getattr(self, '_completed_rolling_window', None):
+            if not hasattr(self, '_rolling_repair_scan'):
+                self._rolling_repair_scan = RollingRepairScan()
+            if self._rolling_repair_scan.run(sources, window_open, window_start=window_start):
+                self._completed_rolling_window = window_key
 
     def task_repair_broken_nzbs(self, triggered_by: str = 'scheduled'):
         """Scheduled repair scan: re-check every usenet file, then repair the broken ones.

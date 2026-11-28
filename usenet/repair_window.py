@@ -47,7 +47,7 @@ def repair_window_configured() -> bool:
     return _configured_window() is not None
 
 
-def _outside_window(now):
+def _local_window(now):
     window = _configured_window()
     if window is None:
         return None
@@ -62,9 +62,36 @@ def _outside_window(now):
         now = now.replace(tzinfo=tz)
     else:
         now = now.astimezone(tz)
-    if not _in_window(now.time(), start, end):
-        return start, end, now
+    return start, end, now
+
+
+def _outside_window(now):
+    window = _local_window(now)
+    if window is not None:
+        start, end, local_now = window
+        if not _in_window(local_now.time(), start, end):
+            return window
     return None
+
+
+def current_repair_window_bounds(now=None) -> tuple[float, float] | None:
+    """Return the opening and closing epoch times for the active window."""
+    window = _local_window(now)
+    if window is None:
+        return None
+    start, end, local_now = window
+    if not _in_window(local_now.time(), start, end):
+        return None
+
+    # Traverse real minutes, including skipped and repeated local hours.
+    minute = timedelta(minutes=1)
+    opening = local_now.astimezone(timezone.utc).replace(second=0, microsecond=0)
+    closing = opening + minute
+    while _in_window((opening - minute).astimezone(local_now.tzinfo).time(), start, end):
+        opening -= minute
+    while _in_window(closing.astimezone(local_now.tzinfo).time(), start, end):
+        closing += minute
+    return opening.timestamp(), closing.timestamp()
 
 
 def _log_deferral(label, start, end, now):

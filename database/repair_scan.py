@@ -43,8 +43,9 @@ def load_repair_scan_checks(protocol, listed_names):
         conn.close()
 
 
-def record_repair_scan_check(protocol, entry_name):
-    checked_at = time()
+def record_repair_scan_check(protocol, entry_name, *, checked_at=None):
+    if checked_at is None:
+        checked_at = time()
     conn = get_db_connection()
     try:
         with conn:
