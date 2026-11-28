@@ -23,7 +23,7 @@ def _configured_window():
     from utilities.settings import get_setting
 
     start, end = (
-        get_setting('Usenet Provider', f'repair_window_{edge}', '')
+        get_setting('Repairs', f'window_{edge}', '')
         for edge in ('start', 'end')
     )
     if start in ('', None) or end in ('', None):

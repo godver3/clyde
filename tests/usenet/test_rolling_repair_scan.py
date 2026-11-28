@@ -188,7 +188,7 @@ def test_external_inventory_keeps_unfiltered_health_request(monkeypatch):
 @pytest.mark.parametrize('configured', [False, True])
 def test_scheduler_selects_legacy_or_rolling_scan(configured, monkeypatch):
     def settings(section, key, default=None):
-        values = {'repair_window_start': '00:00', 'repair_window_end': '23:59'} if configured else {}
+        values = {'window_start': '00:00', 'window_end': '23:59'} if configured else {}
         return values.get(key, default)
 
     monkeypatch.setattr('utilities.settings.get_setting', settings)

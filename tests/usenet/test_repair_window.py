@@ -28,8 +28,8 @@ def settings(monkeypatch):
 
 
 def set_window(settings, start, end):
-    settings['Usenet Provider', 'repair_window_start'] = start
-    settings['Usenet Provider', 'repair_window_end'] = end
+    settings['Repairs', 'window_start'] = start
+    settings['Repairs', 'window_end'] = end
 
 
 @pytest.mark.parametrize(('start', 'end', 'hour', 'allowed'), [

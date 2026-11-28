@@ -348,16 +348,6 @@ SECTIONS = {
             "default": "builtin",
             "choices": ["climount", "nzbdav", "zurg", "builtin"]
         },
-        "repair_window_start": {
-            "type": "string",
-            "description": "Daily start time (HH:MM) for automatic Usenet and debrid repairs. Uses the home-screen timezone. While a window is set, Clyde re-checks your mount files one at a time inside it (oldest-checked first, continuing the next night) and repairs broken ones, replacing the monthly and debrid scans. Leave either time blank to allow repairs at any hour.",
-            "default": ""
-        },
-        "repair_window_end": {
-            "type": "string",
-            "description": "Daily end time (HH:MM) for automatic Usenet and debrid repairs. Uses the home-screen timezone. An end before the start spans midnight. Matching times allow repairs at any hour.",
-            "default": ""
-        },
         "owned_categories": {
             "type": "string",
             "description": "NzbDAV/Zurg only. Comma-separated list of nzbdav categories the repair/health tool may act on. nzbdav history is shared with other SAB clients (e.g. Lidarr music), and repair can only re-acquire content Clyde manages — so it must never touch another app's entries. Leave empty to auto-pick the categories Clyde grabs into (movies, shows, movies_1080p_264, shows_1080p_264, plus the download-folder fallback). Set this only if your category names differ.",
@@ -371,6 +361,19 @@ SECTIONS = {
         "nzbdav_category_map": {
             "type": "string",
             "description": "NzbDAV/Zurg only. Optional. Choose which categories you want and what they're named on your instance, as comma-separated bucket=name pairs, e.g. `movies=movies, shows=shows, movies_1080p=movies_1080p, shows_1080p=shows_1080p, fallback=__unplayable__`. Detected buckets you omit fall back to their parent (movies_2160p_remux → movies_2160p → movies), so items never land in a category that doesn't exist on your instance. Recognised buckets: movies, shows, movies_1080p, shows_1080p, movies_2160p, shows_2160p, movies_1080p_remux, movies_2160p_remux, anime_movies, anime_shows, music, and 'fallback'. Leave empty to use the full default taxonomy. The setup helper's required-category list and the repair scope follow this map automatically.",
+            "default": ""
+        },
+    },
+    "Repairs": {
+        "tab": "Required Settings",
+        "window_start": {
+            "type": "string",
+            "description": "Daily start time (HH:MM) for automatic usenet and debrid repairs, using the home-screen timezone. While a window is set, Clyde re-checks your mount files one at a time inside it (never-checked first, then oldest), repairs any that are broken, and carries on the next night where it stopped. This replaces the monthly and debrid health scans. Works with the built-in mount and cli_mount. Leave blank to allow repairs at any hour.",
+            "default": ""
+        },
+        "window_end": {
+            "type": "string",
+            "description": "Daily end time (HH:MM). An end before the start spans midnight (e.g. 22:00 to 06:00). Repairs you start by hand and repairs triggered during playback still run at any hour.",
             "default": ""
         },
     },
