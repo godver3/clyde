@@ -30,18 +30,49 @@ def test_multifile_listing_reuses_scandir_and_refreshes_after_ttl(lls, tmp_path,
         listing.clear()
         assert set(lls._find_all_video_files_in_folder(folder, str(second))) == expected
 
-        new = tmp_path / 'Show.S01E03.mkv'
-        new.touch()
-        assert set(lls._find_all_video_files_in_folder(folder, str(new))) == expected | {str(new)}
+        notes = str(tmp_path / 'notes.txt')
+        assert set(lls._find_all_video_files_in_folder(folder, notes)) == expected | {notes}
         assert set(lls._find_all_video_files_in_folder(folder, str(first))) == expected
         scandir.assert_called_once_with(folder)
 
         second.unlink()
         clock.return_value += lls._VIDEO_FOLDER_CACHE_TTL
-        assert set(lls._find_all_video_files_in_folder(folder, str(first))) == (expected - {str(second)}) | {str(new)}
+        assert set(lls._find_all_video_files_in_folder(folder, str(first))) == expected - {str(second)}
         assert scandir.call_count == 2
         listdir.assert_not_called()
         isfile.assert_not_called()
+
+
+def test_multifile_listing_refreshes_for_new_primary_and_finds_alternate(lls, tmp_path, monkeypatch):
+    folder = str(tmp_path)
+    first = tmp_path / 'Show.S01E01.mkv'
+    second = tmp_path / 'Show.S01E02.MKV'
+    alternate = tmp_path / 'Show.S01E02.Proper.mkv'
+    first.touch()
+    monkeypatch.setattr(lls, 'time', SimpleNamespace(monotonic=lambda: 100.0))
+
+    with patch.object(lls.os, 'scandir', wraps=os.scandir) as scandir:
+        assert lls._find_all_video_files_in_folder(folder, str(first)) == [str(first)]
+        second.touch()
+        alternate.touch()
+
+        expected = {str(first), str(second), str(alternate)}
+        assert set(lls._find_all_video_files_in_folder(folder, str(second))) == expected
+        assert set(lls._find_all_video_files_in_folder(folder, str(second))) == expected
+        assert scandir.call_count == 2
+
+
+def test_multifile_episode_numbers_preserve_zero(lls, monkeypatch):
+    parsed = {
+        'Show.S00E05.mkv': {'season': 0, 'seasons': [1], 'episode': None, 'episodes': [5]},
+        'Show.S02E00.mkv': {'seasons': [2], 'episode': 0, 'episodes': [1]},
+        'Show.S00E00.mkv': {'season': None, 'seasons': [0], 'episodes': [0]},
+    }
+    monkeypatch.setattr(lls, 'parse_with_ptt', parsed.__getitem__)
+
+    assert lls._multifile_episode_numbers('Show.S00E05.mkv') == (0, 5)
+    assert lls._multifile_episode_numbers('Show.S02E00.mkv') == (2, 0)
+    assert lls._multifile_episode_numbers('Show.S00E00.mkv') == (0, 0)
 
 
 def test_multifile_failed_listing_is_retried(lls, tmp_path):

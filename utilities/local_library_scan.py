@@ -1102,10 +1102,14 @@ _MULTIFILE_LOG_EXAMPLES = 5
 def _multifile_episode_numbers(filename: str) -> Tuple[Optional[int], Optional[int]]:
     # The shared PTT cache is smaller than some packs. Keep just the fields this scan needs.
     parsed = parse_with_ptt(filename)
-    seasons = parsed.get('seasons') or []
-    episodes = parsed.get('episodes') or []
-    season = parsed.get('season') or (seasons[0] if seasons else None)
-    episode = parsed.get('episode') or (episodes[0] if episodes else None)
+    season = parsed.get('season')
+    episode = parsed.get('episode')
+    if season is None:
+        seasons = parsed.get('seasons') or []
+        season = seasons[0] if seasons else None
+    if episode is None:
+        episodes = parsed.get('episodes') or []
+        episode = episodes[0] if episodes else None
     if season is None or episode is None:
         return None, None
     return int(season), int(episode)
@@ -1162,9 +1166,13 @@ def _find_all_video_files_in_folder(folder_path: str, primary_file: str) -> List
     Returns:
         List of full paths to all video files in the folder
     """
+    video_extensions = _get_video_extensions()
+    primary_is_video = os.path.splitext(primary_file or '')[1].lower() in video_extensions
     with _video_folder_cache_lock:
         cached = _video_folder_cache.get(folder_path)
-        if cached is not None and time.monotonic() - cached[0] < _VIDEO_FOLDER_CACHE_TTL:
+        # A newly visible primary can arrive alongside other videos in this folder.
+        if (cached is not None and time.monotonic() - cached[0] < _VIDEO_FOLDER_CACHE_TTL
+                and (not primary_is_video or primary_file in cached[1])):
             _video_folder_cache.move_to_end(folder_path)
             video_files = list(cached[1])
         else:
@@ -1172,7 +1180,6 @@ def _find_all_video_files_in_folder(folder_path: str, primary_file: str) -> List
             video_files = None
 
     if video_files is None:
-        video_extensions = _get_video_extensions()
         video_files = []
         complete = True
         try:
