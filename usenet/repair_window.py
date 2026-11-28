@@ -124,3 +124,77 @@ def next_repair_window_opening(now=None, *, log_prefix=None) -> datetime | None:
         local_candidate = candidate.astimezone(local_now.tzinfo)
         if _in_window(local_candidate.time(), start, end):
             return local_candidate
+
+
+# ---- legacy scan toggles ----------------------------------------------------------
+# Setting a window switches the monthly NZB scan and the debrid scan off (the rolling
+# scan replaces them); clearing it puts them back the way they were. Manual repairs
+# from the usenet and debrid manager screens are unaffected either way.
+
+def _section_has_window(section) -> bool:
+    section = section if isinstance(section, dict) else {}
+    start, end = section.get('window_start'), section.get('window_end')
+    return (all(isinstance(v, str) and _TIME_FORMAT.fullmatch(v) for v in (start, end))
+            and start != end)
+
+
+def _saved_toggles_path():
+    import os
+    return os.path.join(os.environ.get('USER_DB_CONTENT', '/user/db_content'),
+                        'repair_window_toggles.json')
+
+
+def sync_legacy_repair_toggles(old_section, new_section, runner=None, get_setting=None):
+    """Switch the legacy repair scans off when a window is first set, and restore
+    their previous on/off state when it is cleared. Returns the changes made."""
+    import json
+    import os
+    from queues.runner import task_registry
+
+    was_set, now_set = _section_has_window(old_section), _section_has_window(new_section)
+    if was_set == now_set:
+        return {}
+    if get_setting is None:
+        from utilities.settings import get_setting
+    defaults = task_registry.default_enabled(get_setting)
+    overrides = task_registry.load_overrides()
+    path = _saved_toggles_path()
+
+    if now_set:
+        previous = {t: overrides.get(t, t in defaults) for t in sorted(REPAIR_TASKS)}
+        try:
+            with open(path + '.tmp', 'w') as f:
+                json.dump(previous, f)
+            os.replace(path + '.tmp', path)
+        except OSError as exc:
+            logging.warning('[RepairWindow] Could not save repair scan toggles: %s', exc)
+        target = dict.fromkeys(previous, False)
+    else:
+        try:
+            with open(path) as f:
+                saved = json.load(f)
+        except (OSError, ValueError):
+            saved = {}
+        target = {t: bool(saved.get(t, t in defaults)) for t in sorted(REPAIR_TASKS)}
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+
+    for task, on in target.items():
+        if runner is not None and hasattr(runner, 'enabled_tasks'):
+            try:
+                if on and task not in runner.enabled_tasks:
+                    runner.enable_task(task)
+                elif not on and task in runner.enabled_tasks:
+                    runner.disable_task(task)
+            except Exception as exc:
+                logging.warning('[RepairWindow] Could not switch %s live: %s', task, exc)
+        if on == (task in defaults):
+            overrides.pop(task, None)
+        else:
+            overrides[task] = on
+    task_registry._write_toggles_file(overrides)
+    logging.info('[RepairWindow] Repair window %s: %s', 'set' if now_set else 'cleared',
+                 ', '.join(f"{t} {'on' if on else 'off'}" for t, on in target.items()))
+    return target
