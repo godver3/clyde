@@ -350,7 +350,7 @@ SECTIONS = {
         },
         "repair_window_start": {
             "type": "string",
-            "description": "Daily start time (HH:MM) for automatic Usenet and debrid repairs. Uses the home-screen timezone. Leave either time blank to allow repairs at any hour.",
+            "description": "Daily start time (HH:MM) for automatic Usenet and debrid repairs. Uses the home-screen timezone. While a window is set, Clyde re-checks your mount files one at a time inside it (oldest-checked first, continuing the next night) and repairs broken ones, replacing the monthly and debrid scans. Leave either time blank to allow repairs at any hour.",
             "default": ""
         },
         "repair_window_end": {

@@ -262,6 +262,7 @@ class RollingRepairScan:
             if entry.get('status') == 'broken' and repair and not repair(entry, window_open):
                 return False
             record_repair_scan_check(check.protocol, check.name, checked_at=checked_at)
+            logger.info('[RepairScan] %s: %s', check.name, entry.get('status') or 'unknown')
         self._pending = None
         return True
 
@@ -298,17 +299,31 @@ class RollingRepairScan:
                    or (entry.get('active_run_id') or '').startswith('recheck-')
                    for entry in entries.values()):
                 # A single-entry probe can survive a Clyde restart.
+                if not getattr(self, '_busy_logged', False):
+                    logger.info('[RepairScan] Mount is already checking a file; waiting for it to finish')
+                    self._busy_logged = True
                 return False
+            self._busy_logged = False
             for kind, name in entries:
                 if kind == protocol:
                     checked_at = checks.get(name, float('-inf'))
                     if checked_at < window_start:
                         candidates.append((checked_at, protocol, name))
 
+        total = len(candidates)
+        if total:
+            logger.info('[RepairScan] Starting: %d file(s) to check in this window', total)
+        done = 0
+
+        def closed():
+            logger.info('[RepairScan] Window closed after %d check(s); %d left for the next window',
+                        done, total - done)
+            return False
+
         previous_client = None
         for _, protocol, name in sorted(candidates):
             if not window_open():
-                return False
+                return closed()
             client = sources[protocol][0]
             if previous_client is not None and previous_client is not client:
                 listings[client] = _scan_health_snapshot(client)
@@ -324,7 +339,8 @@ class RollingRepairScan:
                 complete = False
                 continue
             if not window_open():
-                return False
+                return closed()
+            logger.info('[RepairScan] Checking %s (%d/%d)', name, done + 1, total)
             status = client.recheck_entry_health(name, timeout=5)
             if status is not None and status < 500 and not 200 <= status < 300:
                 logger.warning('[RepairScan] Recheck failed for %r (HTTP %s)', name, status)
@@ -337,6 +353,13 @@ class RollingRepairScan:
             )
             if not self._wait_for_check(repairs, listings, window_open):
                 complete = False
+                if not window_open():
+                    return closed()
+            else:
+                done += 1
+        if total:
+            logger.info('[RepairScan] Pass finished: %d of %d checked%s', done, total,
+                        '' if complete else ' (some will be retried)')
         return complete
 
 

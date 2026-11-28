@@ -201,7 +201,8 @@ def test_scheduler_selects_legacy_or_rolling_scan(configured, monkeypatch):
     runner.scheduler = Mock()
     runner._stopping = False
     runner.paused_jobs_by_queue = set()
-    runner.enabled_tasks = {'task_rolling_repair_scan', 'task_repair_broken_nzbs'}
+    # Legacy scan toggles are off: the rolling scan is its own switch.
+    runner.enabled_tasks = {'task_rolling_repair_scan'}
     legacy = Mock()
     monkeypatch.setattr(repair_engine, 'trigger_health_scan', legacy)
     monkeypatch.setattr(repair_engine, 'run_repair', Mock(return_value=dict.fromkeys(
@@ -210,7 +211,7 @@ def test_scheduler_selects_legacy_or_rolling_scan(configured, monkeypatch):
     client = Mock(spec=BuiltinClient)
     client.CAPABILITIES = BuiltinClient.CAPABILITIES
     monkeypatch.setattr(repair_engine, '_client', lambda: client)
-    monkeypatch.setattr(debrid_repair_engine, '_client', Mock(side_effect=AssertionError('disabled protocol')))
+    monkeypatch.setattr(debrid_repair_engine, '_client', lambda: client)
     scanner = Mock()
     monkeypatch.setattr(repair_engine, 'RollingRepairScan', lambda: scanner)
 
@@ -221,7 +222,10 @@ def test_scheduler_selects_legacy_or_rolling_scan(configured, monkeypatch):
     assert scanner.run.called is configured
     if configured:
         sources, window_open = scanner.run.call_args.args
-        assert sources == {'nzb': (client, repair_engine.repair_rolling_broken_entry)}
+        assert sources == {
+            'nzb': (client, repair_engine.repair_rolling_broken_entry),
+            'torrent': (client, debrid_repair_engine.repair_rolling_broken_entry),
+        }
         assert scanner.run.call_args.kwargs == {'window_start': bounds[0]}
         runner._run_rolling_repair_scan(runner.scheduler)
         scanner.run.assert_called_once()

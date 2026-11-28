@@ -1619,27 +1619,37 @@ class UsenetTasks:
         from usenet.repair_engine import repair_rolling_broken_entry as repair_nzb
 
         task_name = 'task_rolling_repair_scan'
-        repair_tasks = {
-            'nzb': ('task_repair_broken_nzbs', nzb_client, repair_nzb),
-            'torrent': ('task_repair_broken_debrids', debrid_client, repair_debrid),
+        # The rolling scan is its own Automation switch. It covers every protocol the
+        # active mount can health-check; the legacy scan toggles don't gate it.
+        repair_sources = {
+            'nzb': (nzb_client, repair_nzb),
+            'torrent': (debrid_client, repair_debrid),
         }
-        repair_task_names = {task for task, _, _ in repair_tasks.values()}
-        enabled = self.enabled_tasks & repair_task_names
 
         def window_open():
             return (not self._stopping and self.scheduler is scheduler and scheduler.running
                     and window_start <= time() < window_end
                     and task_name in self.enabled_tasks
                     and task_name not in self.paused_jobs_by_queue
-                    and enabled == self.enabled_tasks & repair_task_names
                     and repair_window_configured() and is_within_repair_window())
 
         sources = {}
-        for protocol, (task, get_client, repair) in repair_tasks.items():
-            if task in enabled:
+        for protocol, (get_client, repair) in repair_sources.items():
+            try:
                 client = get_client()
-                if supports(client, REPAIR_API) and client.is_enabled():
-                    sources[protocol] = client, repair
+            except Exception as exc:
+                logging.warning('[RepairScan] No %s repair client: %s', protocol, exc)
+                continue
+            if supports(client, REPAIR_API) and client.is_enabled():
+                sources[protocol] = client, repair
+
+        if not sources:
+            if getattr(self, '_rolling_no_sources_logged', None) != bounds:
+                logging.info(
+                    '[RepairScan] Repair window is open but no mount with health checks is set up'
+                )
+                self._rolling_no_sources_logged = bounds
+            return
 
         window_key = (bounds, tuple(
             (protocol, type(client), getattr(client, 'base_url', None))
