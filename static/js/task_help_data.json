@@ -80,6 +80,11 @@
       "action": "Run a health scan and repair the broken debrid torrents.",
       "runs": "On by default. Needs cli_mount."
     },
+    "task_rolling_repair_scan": {
+      "description": "Only runs when a repair window is set (Usenet Mount settings). Inside the window it re-checks mount files one at a time, never-checked first, then the ones checked longest ago, and repairs any that come back broken. It stops when the window closes or every file has been checked once, and continues where it left off next window. While a window is set it replaces the monthly scan and the debrid health scan; those two tasks still decide which kinds of files (usenet, debrid) it covers. Works with the built-in mount and cli_mount.",
+      "action": "Start the rolling check now if the repair window is open.",
+      "runs": "Internal. Active only when a repair window is set."
+    },
     "task_sync_cli_mount_changes": {
       "description": "Pulls changes from cli_mount (renamed folders, new provider IDs, magnets, file names) into the Clyde database so both agree on where each file lives. The first run does a full sync and pauses the queue until it's done.",
       "action": "Fetch the changes from cli_mount since the last sync.",
