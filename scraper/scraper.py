@@ -46,6 +46,21 @@ def _predates_show(result: Dict[str, Any], show_year: Optional[int]) -> bool:
     return bool(years) and all(y < show_year - 1 for y in years)
 
 
+def _provider_title_search_key(title: str, year: Optional[int]) -> Tuple[str, ...]:
+    """Ignore punctuation, leading 'The' and release-year labels in search titles."""
+    from scraper.functions.similarity_checks import normalize_title
+
+    title = re.sub(r'\s*\((?:19|20)\d{2}\)\s*$', '', title).strip() or title
+    # The similarity normalizer removes non-Latin letters. Keep them in query keys.
+    normalized = normalize_title(title) if is_latin_script(title) else title.casefold()
+    words = normalized.replace('&', ' and ').replace('.', ' ').replace('-', ' ').split()
+    if len(words) > 1 and words[-1] == str(year):
+        words.pop()
+    if len(words) > 1 and words[0] == 'the':
+        words.pop(0)
+    return tuple(words) or (title.casefold(),)
+
+
 # Kept under its old name for callers outside this module.
 get_absolute_episode_from_database = stored_absolute_episode
 
@@ -1086,7 +1101,7 @@ def scrape(imdb_id: str, tmdb_id: str, title: str, year: int, content_type: str,
                 filtered_results, pre_size_filtered_results = filter_results(
                     normalized_results, tmdb_id, original_media_title, year, content_type,
                     season, episode, multi, version_settings, runtime, episode_count,
-                    season_episode_counts, genres, effective_matching_aliases,
+                    season_episode_counts, genres, matching_aliases=effective_matching_aliases,
                     imdb_id=imdb_id_for_fallback,
                     direct_api=direct_api_instance,
                     preferred_language=preferred_language,
@@ -1122,9 +1137,15 @@ def scrape(imdb_id: str, tmdb_id: str, title: str, year: int, content_type: str,
         titles_to_try.append(('original', title))
         tried_titles_lower.add(title.lower())
 
-        for alias in metadata_aliases:
-            titles_to_try.append(('metadata_alias', alias))
-            tried_titles_lower.add(alias.lower())
+        if metadata_aliases:
+            provider_search_keys = {_provider_title_search_key(title, year)}
+            for alias in metadata_aliases:
+                # A provider spelling may also appear in the country alias list.
+                tried_titles_lower.add(alias.lower())
+                search_key = _provider_title_search_key(alias, year)
+                if search_key not in provider_search_keys:
+                    titles_to_try.append(('metadata_alias', alias))
+                    provider_search_keys.add(search_key)
 
         # 2. Add translated title
         if translated_title and translated_title.lower() not in tried_titles_lower:

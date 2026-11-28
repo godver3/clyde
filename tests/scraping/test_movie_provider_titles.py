@@ -1,4 +1,6 @@
 import importlib
+from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
@@ -73,29 +75,60 @@ def test_movie_title_filter_preserves_number_guard_and_accepts_provider_aliases(
     assert not _filter('Movie 2', 'Movie.3.2026.1080p.NF.WEB-DL.H.264-playWEB')[0]
 
 
-@pytest.mark.parametrize('stored_title', [TMDB_TITLE, BATTERY_TITLE])
-def test_movie_scrape_searches_both_provider_titles_and_ranks_tmdb_first(
-    monkeypatch, provider_metadata, stored_title,
-):
+@pytest.fixture
+def run_movie_scrape(monkeypatch):
     scraper = importlib.import_module('scraper.scraper')
-    searched_titles = []
-
-    class ScraperManager:
-        def __init__(self, _config):
-            pass
-
-        def scrape_all(self, *, title, **_):
-            searched_titles.append(title)
-            if title == TMDB_TITLE:
-                return [_release(PRIMARY_RELEASE, 'a')]
-            return [_release(ALIAS_RELEASE, 'b')]
-
-    monkeypatch.setattr(scraper, 'ScraperManager', ScraperManager)
     monkeypatch.setattr(scraper, 'load_config', lambda: {})
     monkeypatch.setattr(scraper, 'get_preferred_alias', lambda *_: None)
     monkeypatch.setattr('scraper.functions.file_processing.get_media_info_for_bitrate', lambda _: None)
 
-    kept, _ = scraper.scrape(IMDB_ID, TMDB_ID, stored_title, 2026, 'movie', 'No Version', genres=['Drama'])
+    def run(stored_title, releases_by_title):
+        searched_titles = []
+
+        def scrape_all(*, title, **_):
+            searched_titles.append(title)
+            return releases_by_title.get(title, [])
+
+        monkeypatch.setattr(scraper, 'ScraperManager', lambda _: SimpleNamespace(scrape_all=scrape_all))
+        kept, _ = scraper.scrape(IMDB_ID, TMDB_ID, stored_title, 2026, 'movie', 'No Version', genres=['Drama'])
+        return searched_titles, kept
+
+    return run
+
+
+@pytest.mark.parametrize('stored_title', [TMDB_TITLE, BATTERY_TITLE])
+def test_movie_scrape_searches_both_provider_titles_and_ranks_tmdb_first(
+    run_movie_scrape, provider_metadata, stored_title,
+):
+    searched_titles, kept = run_movie_scrape(stored_title, {
+        TMDB_TITLE: [_release(PRIMARY_RELEASE, 'a')],
+        BATTERY_TITLE: [_release(ALIAS_RELEASE, 'b')],
+    })
 
     assert sorted(searched_titles) == sorted([TMDB_TITLE, BATTERY_TITLE])
     assert [result['original_title'] for result in kept] == [PRIMARY_RELEASE, ALIAS_RELEASE]
+
+
+@pytest.mark.parametrize(('title', 'alias', 'also_country_alias'), [
+    ('Spider-Man: No Way Home', 'Spider Man No Way Home', True),
+    ('The Long Walk', 'Long Walk', False),
+    ('Long Walk', 'Long Walk (2026)', False),
+    ('Long Walk', 'Long Walk 2026', False),
+    ('Love & Thunder', 'Love and Thunder', False),
+])
+def test_cosmetic_provider_title_alias_is_used_for_filtering_but_searched_once(
+    monkeypatch, run_movie_scrape, provider_metadata, title, alias, also_country_alias,
+):
+    provider_metadata.update(title=alias, country='us')
+    monkeypatch.setattr(metadata, 'get_tmdb_metadata', lambda *_: {'title': title})
+    if also_country_alias:
+        monkeypatch.setattr(metadata.DirectAPI, 'get_movie_aliases', lambda *_: ({'us': [alias]}, 'battery'))
+    filter_spy = Mock(wraps=filter_results)
+    filter_module = importlib.import_module('scraper.functions.filter_results')
+    monkeypatch.setattr(filter_module, 'filter_results', filter_spy)
+
+    searched_titles, _ = run_movie_scrape(title, {})
+
+    assert searched_titles == [title]
+    assert filter_spy.call_count == 1
+    assert alias in filter_spy.call_args.kwargs['matching_aliases']
