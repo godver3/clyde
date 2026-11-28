@@ -648,6 +648,16 @@
             <p class="settings-description" data-provider-only="nzbdav">Path inside <em>this</em> container to the <code>content</code> folder <strong>inside</strong> the NzbDAV rclone-mount (e.g. <code>/mnt/nzbdav/content</code>, not <code>/mnt/nzbdav</code> itself) — the folder that directly contains your category subdirectories (<code>movies/</code>, <code>shows/</code>, etc.). NzbDAV has no <code>/browse</code> API, so folder lookups walk the filesystem under <code>&lt;this path&gt;/&lt;category&gt;/</code>. Bind-mount the nzbdav-rclone mount into the Clyde container, then point this at its <code>content</code> subfolder. A trailing <code>/__all__</code> is stripped automatically. Effectively required when provider is NzbDAV.</p>
             <p class="settings-description" data-provider-only="zurg">Path inside <em>this</em> container where the Zurg rclone-mount appears. Zurg's mount is flat — content lives directly at <code>&lt;this path&gt;/&lt;job name&gt;/</code>, with no per-category subfolder — so folder lookups resolve the job name directly under this path instead of walking a category layout. Bind-mount Zurg's rclone mount into the Clyde container and point this at its <code>__all__</code> folder (e.g. <code>/mnt/zurg/__all__</code>, or <code>Z:\__all__</code> on Windows) — that is the folder holding the release folders, so it is used as-is and not stripped. Effectively required when provider is Zurg.</p>
         </div>
+        {% for key, label in [('repair_window_start', 'Repair Window Start'), ('repair_window_end', 'Repair Window End')] %}
+        {% set field = settings_schema['Usenet Provider'][key] %}
+        <div class="settings-form-group">
+            <label for="usenet_provider-{{ key }}" class="settings-title">{{ label }}</label>
+            <input type="time" id="usenet_provider-{{ key }}" name="Usenet Provider.{{ key }}"
+                   value="{{ settings.get('Usenet Provider', {}).get(key) or field.default }}"
+                   class="settings-input" data-section="Usenet Provider" data-key="{{ key }}">
+            <p class="settings-description">{{ field.description }}</p>
+        </div>
+        {% endfor %}
         <div class="settings-form-group" data-provider-only="nzbdav,zurg">
             <label for="usenet_provider-owned_categories" class="settings-title">Repair: Owned Categories <span style="color: #888; font-size: 0.85em;">(advanced)</span>:</label>
             <input type="text" id="usenet_provider-owned_categories" name="Usenet Provider.owned_categories"

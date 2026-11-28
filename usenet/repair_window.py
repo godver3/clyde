@@ -1,0 +1,87 @@
+"""Daily admission window for automatic NZB and debrid repairs."""
+
+from datetime import datetime, time, timedelta, timezone
+import logging
+import re
+from threading import Lock
+
+REPAIR_TASKS = frozenset({'task_repair_broken_nzbs', 'task_repair_broken_debrids'})
+_TIME_FORMAT = re.compile(r'(?:[01][0-9]|2[0-3]):[0-5][0-9]')
+_INVALID_WARNING_LOCK = Lock()
+_invalid_warning_logged = False
+
+
+def _in_window(current, start, end):
+    if start < end:
+        return start <= current < end
+    return current >= start or current < end
+
+
+def _outside_window(now):
+    global _invalid_warning_logged
+
+    from utilities.settings import get_setting
+
+    start, end = (
+        get_setting('Usenet Provider', f'repair_window_{edge}', '')
+        for edge in ('start', 'end')
+    )
+    if start in ('', None) or end in ('', None):
+        return None
+    if not all(isinstance(value, str) and _TIME_FORMAT.fullmatch(value) for value in (start, end)):
+        with _INVALID_WARNING_LOCK:
+            if not _invalid_warning_logged:
+                logging.warning(
+                    '[RepairWindow] Invalid repair window %r–%r. Expected HH:MM. Allowing automatic repairs.',
+                    start, end,
+                )
+                _invalid_warning_logged = True
+        return None
+    if start == end:
+        return None
+
+    from metadata.metadata import _get_local_timezone
+
+    tz = _get_local_timezone()
+    if now is None:
+        now = datetime.now(tz)
+    elif now.tzinfo is None:
+        now = now.replace(tzinfo=tz)
+    else:
+        now = now.astimezone(tz)
+    start, end = time.fromisoformat(start), time.fromisoformat(end)
+    if not _in_window(now.time(), start, end):
+        return start, end, now
+    return None
+
+
+def _log_deferral(label, start, end, now):
+    logging.info('[%s] Outside repair window %s–%s (%s) — deferring',
+                 label, start.isoformat(timespec='minutes'), end.isoformat(timespec='minutes'), now.tzinfo)
+
+
+def is_within_repair_window(now=None, *, log_prefix=None) -> bool:
+    """Check the local window, including its start and excluding its end."""
+    outside = _outside_window(now)
+    if outside is not None and log_prefix:
+        _log_deferral(log_prefix, *outside)
+    return outside is None
+
+
+def next_repair_window_opening(now=None, *, log_prefix=None) -> datetime | None:
+    """Return the first eligible instant if the window is closed, else None."""
+    outside = _outside_window(now)
+    if outside is None:
+        return None
+    start, end, local_now = outside
+    if log_prefix:
+        _log_deferral(log_prefix, *outside)
+
+    # Step through real minutes so skipped and repeated local times work on DST
+    # transitions, including a window wholly inside a skipped hour.
+    candidate = local_now.astimezone(timezone.utc).replace(second=0, microsecond=0)
+    while True:
+        candidate += timedelta(minutes=1)
+        local_candidate = candidate.astimezone(local_now.tzinfo)
+        if _in_window(local_candidate.time(), start, end):
+            return local_candidate

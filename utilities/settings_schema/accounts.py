@@ -348,6 +348,16 @@ SECTIONS = {
             "default": "builtin",
             "choices": ["climount", "nzbdav", "zurg", "builtin"]
         },
+        "repair_window_start": {
+            "type": "string",
+            "description": "Daily start time (HH:MM) for automatic Usenet and debrid repairs. Uses the home-screen timezone. Leave either time blank to allow repairs at any hour.",
+            "default": ""
+        },
+        "repair_window_end": {
+            "type": "string",
+            "description": "Daily end time (HH:MM) for automatic Usenet and debrid repairs. Uses the home-screen timezone. An end before the start spans midnight. Matching times allow repairs at any hour.",
+            "default": ""
+        },
         "owned_categories": {
             "type": "string",
             "description": "NzbDAV/Zurg only. Comma-separated list of nzbdav categories the repair/health tool may act on. nzbdav history is shared with other SAB clients (e.g. Lidarr music), and repair can only re-acquire content Clyde manages — so it must never touch another app's entries. Leave empty to auto-pick the categories Clyde grabs into (movies, shows, movies_1080p_264, shows_1080p_264, plus the download-folder fallback). Set this only if your category names differ.",

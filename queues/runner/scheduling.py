@@ -22,6 +22,7 @@ import threading
 from utilities.settings import get_setting
 from datetime import datetime, time as dt_time
 from queues.runner import task_registry
+from usenet.repair_window import REPAIR_TASKS
 
 VIEWER_HISTORY_FIRST_RUN_DELAY = 300  # first sync soon after startup when there's no history yet
 
@@ -69,6 +70,8 @@ class SchedulingMixin:
             task_type_determined = "Regular Task (task_*)"
             if hasattr(self, task_name):
                 target_func = getattr(self, task_name)
+                if manual and task_name in REPAIR_TASKS:
+                    kwargs = {'triggered_by': 'manual'}
             else:
                 logging.error(f"Method '{task_name}' not found in ProgramRunner")
 
@@ -156,6 +159,7 @@ class SchedulingMixin:
                         jitter_factor = random.uniform(0.9, 1.1)  # ±10% jitter
                         jittered_interval = int(interval_seconds * jitter_factor)
 
+                        _persisted_next = None
                         if initial_delay_seconds > 0:
                             # Explicit delay requested (stagger, disable_initialization, etc.) — honour it.
                             from datetime import datetime, timedelta
@@ -204,6 +208,11 @@ class SchedulingMixin:
                             'timezone': resolved_timezone,
                             'executor': _executor,
                         }
+
+                        if job_id in REPAIR_TASKS and _persisted_next:
+                            # IntervalTrigger rolls past overdue start dates on its first
+                            # fire. A deferred scan that fell due while offline still needs to run.
+                            add_job_kwargs['next_run_time'] = first_run_time
 
                         self.scheduler.add_job(**add_job_kwargs)
 
@@ -627,7 +636,12 @@ class SchedulingMixin:
                      if job:
                         # Check if the job is actually paused (next_run_time is None)
                         if job.next_run_time is None:
-                            self.scheduler.resume_job(job_id)
+                            saved_run = self._task_schedules.get(job_id) if job_id in REPAIR_TASKS else None
+                            if saved_run is not None:
+                                run_at = datetime.fromtimestamp(max(saved_run, time.time()), self.scheduler.timezone)
+                                job.modify(next_run_time=run_at)
+                            else:
+                                self.scheduler.resume_job(job_id)
                             self.paused_jobs_by_queue.remove(job_id) # Remove from tracked set
                             resumed_count += 1
                             logging.debug(f"Resumed scheduler job via resume_queue: {job_id}")
