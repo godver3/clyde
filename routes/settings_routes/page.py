@@ -10,6 +10,7 @@ import traceback
 import json
 import os
 import platform
+import re
 import threading
 from ._common import settings_bp
 from .versions import get_content_source_settings_route
@@ -241,8 +242,6 @@ def get_scraping_settings():
     scraping_settings = config.get('Scraping', {})
     return jsonify(scraping_settings)
 
-import re
-
 _URL_USERINFO_RE = re.compile(r'([a-zA-Z][a-zA-Z0-9+.-]*://)([^/@\s]+@)')
 _URL_SECRET_QUERY_RE = re.compile(
     r'([?&](?:token|api_key|apikey|api-key|secret|password|passwd|passkey|key|auth|client_secret|x-plex-token)=)[^&\s#]+',
@@ -291,11 +290,15 @@ def _redact_config_for_non_admin(config: dict) -> dict:
         kl = str(key).lower()
         if key in section_sensitive or _is_sensitive(kl) or _is_sensitive_key(kl):
             return True
-        if kl == 'api':
+        if kl == 'api' or 'username' in kl:
             return True
-        if section == 'Notifications' and depth >= 2 and kl in ('url', 'urls', 'host', 'topic'):
+        if section == 'Content Sources' and depth >= 2 and kl in ('url', 'urls', 'auth_id', 'list_id'):
+            return True
+        if section == 'Notifications' and depth >= 2 and kl in ('url', 'urls', 'host', 'topic', 'chat_id'):
             return True
         if section == 'Scrapers' and depth >= 2 and kl in ('url', 'base_url', 'uuid', 'config'):
+            return True
+        if section == 'AI Assistant' and kl in ('openclaw_url', 'agent_id'):
             return True
         return False
 

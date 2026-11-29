@@ -173,6 +173,95 @@ class SettingsConfigRedactionTests(unittest.TestCase):
         self.assertEqual(resp.status_code, 200)
         self.assertEqual(resp.get_json()['MCP']['token'], 'mcp-bearer-secret-xyz')
 
+    def test_schema_walk_masks_all_sensitive_and_credential_fields(self):
+        from utilities.settings_schema import SETTINGS_SCHEMA
+
+        dummy_cfg = {}
+        expected_masked_sentinels = set()
+
+        for sec, sdef in SETTINGS_SCHEMA.items():
+            if not isinstance(sdef, dict):
+                continue
+            if 'schema' in sdef and isinstance(sdef['schema'], dict):
+                dummy_cfg[sec] = {}
+                for stype, fields in sdef['schema'].items():
+                    if not isinstance(fields, dict):
+                        continue
+                    inst = {'type': stype}
+                    for fk, fdef in fields.items():
+                        if not isinstance(fdef, dict):
+                            continue
+                        sentinel = f'DUMMY_VAL__{sec}__{stype}__{fk}'
+                        ftype = fdef.get('type', 'string')
+                        if ftype == 'list':
+                            inst[fk] = [sentinel]
+                        elif ftype == 'string':
+                            inst[fk] = sentinel
+                        else:
+                            inst[fk] = fdef.get('default')
+                        if fdef.get('sensitive'):
+                            expected_masked_sentinels.add(sentinel)
+                    dummy_cfg[sec][f'{stype}_1'] = inst
+            else:
+                dummy_cfg[sec] = {}
+                for fk, fdef in sdef.items():
+                    if fk == 'tab' or not isinstance(fdef, dict):
+                        continue
+                    sentinel = f'DUMMY_VAL__{sec}__{fk}'
+                    ftype = fdef.get('type', 'string')
+                    if ftype == 'list':
+                        dummy_cfg[sec][fk] = [sentinel]
+                    elif ftype == 'string':
+                        dummy_cfg[sec][fk] = sentinel
+                    else:
+                        dummy_cfg[sec][fk] = fdef.get('default')
+                    if fdef.get('sensitive'):
+                        expected_masked_sentinels.add(sentinel)
+
+        # Explicit non-schema-flagged credential/account fields that must also be masked
+        must_not_leak_paths = (
+            ('Content Sources', 'My Plex RSS Watchlist', 'url'),
+            ('Content Sources', 'My Friends Plex RSS Watchlist', 'url'),
+            ('Content Sources', 'Overseerr', 'url'),
+            ('Content Sources', 'MDBList', 'urls'),
+            ('Content Sources', 'MDBList', 'list_id'),
+            ('Content Sources', 'Friends Trakt Watchlist', 'auth_id'),
+            ('Notifications', 'Telegram', 'chat_id'),
+            ('Notifications', 'Email', 'smtp_username'),
+            ('Scrapers', 'Zilean', 'db_username'),
+            ('Subtitle Settings', None, 'opensubtitles_username'),
+            ('Subtitle Settings', None, 'opensubtitles_org_username'),
+            ('Built-in Mount', None, 'webdav_username'),
+            ('AI Assistant', None, 'openclaw_url'),
+            ('AI Assistant', None, 'agent_id'),
+        )
+        for sec, stype, fk in must_not_leak_paths:
+            if stype is not None:
+                expected_masked_sentinels.add(f'DUMMY_VAL__{sec}__{stype}__{fk}')
+            else:
+                expected_masked_sentinels.add(f'DUMMY_VAL__{sec}__{fk}')
+
+        cu = mock.Mock(is_authenticated=True, role='requester')
+        with (
+            mock.patch('routes.utils.is_user_system_enabled', return_value=True),
+            mock.patch.object(self.models, 'is_user_system_enabled', return_value=True),
+            mock.patch.object(self.models, 'current_user', cu),
+            mock.patch('flask_login.current_user', cu),
+            patch_in_package(self.settings_routes, 'load_config', return_value=dummy_cfg),
+        ):
+            resp = self.client.get('/settings/api/config')
+
+        self.assertEqual(resp.status_code, 200)
+        text = resp.get_data(as_text=True)
+        for sentinel in sorted(expected_masked_sentinels):
+            self.assertNotIn(sentinel, text, f'Leaked sensitive schema value: {sentinel}')
+
+        # Non-secret infra and UI keys stay visible
+        body = resp.get_json()
+        self.assertEqual(body['Plex']['url'], 'DUMMY_VAL__Plex__url')
+        self.assertEqual(body['File Management']['file_collection_management'], 'DUMMY_VAL__File Management__file_collection_management')
+        self.assertEqual(body['Tags']['tags_list'], ['DUMMY_VAL__Tags__tags_list'])
+
 
 class RepairRoutesAdminRequiredTests(unittest.TestCase):
     POST_PATHS = (
