@@ -14,6 +14,7 @@ git authors into one person, BOT_PATTERNS drops automation, ERAS defines the
 timeline sections.
 """
 import argparse
+import collections
 import fnmatch
 import json
 import re
@@ -95,7 +96,7 @@ ERAS = [
         "maintainer_github": "godver3",
         "start": "2024-07-19",
         "end": "2025-11-30",
-        "blurb": "Where it all began",
+        "blurb": "Where it all began: a terminal program that grew a web UI within a week",
     },
     {
         "id": "mash2k3",
@@ -115,6 +116,44 @@ ERAS = [
         "end": None,
         "blurb": "Becoming Clyde",
     },
+]
+
+# --- AI assistance ----------------------------------------------------------
+# A commit is "AI-assisted" only when a Co-authored-by trailer records it.
+# Untagged AI help is not (and cannot be) counted.
+AI_TRAILER_RE = re.compile(r"claude|anthropic|cursor|copilot|codex|gpt|gemini|openai", re.I)
+_COAUTHOR_RE = re.compile(r"^[ \t]*co-authored-by:[ \t]*(.+?)[ \t]*$", re.I | re.M)
+
+# --- Line-count noise -------------------------------------------------------
+# Paths whose changes are not counted in lines_added / lines_removed:
+# committed logs, databases, pickles, data dumps, minified bundles, lockfiles.
+# NOISE_BASENAME_PATTERNS are fnmatch patterns on the file name,
+# NOISE_DIRS are directory names anywhere in the path, and
+# NOISE_ROOT_PATTERNS only apply to files at the repository root.
+# Binary files ("-" in numstat) are skipped as well.
+NOISE_DIRS = ["logs"]
+NOISE_BASENAME_PATTERNS = [
+    "*.log", "*.log.[0-9]*", "nohup.out", "*.db", "*.pkl",
+    "*.min.js", "*.min.css",
+    "package-lock.json", "yarn.lock", "pnpm-lock.yaml", "poetry.lock", "Pipfile.lock", "*.lock",
+]
+NOISE_ROOT_PATTERNS = ["*.json"]  # wanted_items_*.json and other data dumps
+
+# --- Milestones -------------------------------------------------------------
+MILESTONES = [
+    {"date": "2024-07-19", "era": "godver3", "title": "A terminal program",
+     "detail": 'cli_debrid starts as a Python CLI: inquirer menus and prompts like input("Enter IMDb ID: ").'},
+    {"date": "2024-07-26", "era": "godver3", "title": "A web UI",
+     "detail": "Flask web server and the first web viewer (Jul 26-27)."},
+    {"date": "2024-07-27", "era": "godver3", "title": "Docker", "detail": "First Dockerfile."},
+    {"date": "2024-09-02", "era": "godver3", "title": "Onboarding", "detail": "Guided first-run setup."},
+    {"date": "2024-09-24", "era": "godver3", "title": "cli_battery",
+     "detail": "Metadata battery folded into the main app, switch to SQL."},
+    {"date": "2024-10-04", "era": "godver3", "title": "Windows", "detail": "First Windows build."},
+    {"date": "2026-05-15", "era": "mash2k3", "title": "Usenet", "detail": "Usenet support lands."},
+    {"date": "2026-11-16", "era": "zab1996", "title": "Built-in mount engine", "detail": "No external mount needed."},
+    {"date": "2026-11-20", "era": "zab1996", "title": "AI Assistant (MCP)", "detail": "Read-only MCP endpoint."},
+    {"date": "2026-11-24", "era": "zab1996", "title": "Clyde", "detail": "cli_debrid is renamed Clyde."},
 ]
 
 _NOREPLY_RE = re.compile(r"^(?:\d+\+)?([^@]+)@users\.noreply\.github\.com$", re.I)
@@ -143,15 +182,78 @@ def resolve(name, email):
     return key, name.strip(), github
 
 
+def is_noise(path):
+    """True for files whose lines should not count (see the NOISE_* constants)."""
+    parts = path.split("/")
+    base = parts[-1]
+    if any(d in NOISE_DIRS for d in parts[:-1]):
+        return True
+    if any(fnmatch.fnmatchcase(base, pat) for pat in NOISE_BASENAME_PATTERNS):
+        return True
+    return len(parts) == 1 and any(fnmatch.fnmatchcase(base, pat) for pat in NOISE_ROOT_PATTERNS)
+
+
+_MODEL_CONTEXT_RE = re.compile(r"\s*\([^)]*context[^)]*\)", re.I)
+
+
+def normalize_model(trailer):
+    """'Claude Opus 5 (1M context) <noreply@anthropic.com>' -> 'Claude Opus 5'."""
+    name = re.sub(r"<[^>]*>", "", trailer)
+    name = _MODEL_CONTEXT_RE.sub("", name)
+    return " ".join(name.replace('"', "").replace("'", "").split())
+
+
+def ai_models_in(message):
+    """Normalized names of AI co-authors recorded in a commit message (deduplicated)."""
+    found = []
+    for value in _COAUTHOR_RE.findall(message):
+        if AI_TRAILER_RE.search(value):
+            name = normalize_model(value)
+            if name and name not in found:
+                found.append(name)
+    return found
+
+
+_RS, _GS = "\x1e", "\x1d"
+
+
 def read_log(ref):
+    """Yield dicts for every commit (merges included) with numstat for non-merges."""
+    fmt = _RS + _SEP.join(["%an", "%ae", "%ad", "%P", "%s"]) + _GS + "%B" + _GS
     out = subprocess.run(
-        ["git", "log", "--no-merges", "--format=%an" + _SEP + "%ae" + _SEP + "%ad", "--date=short", ref],
-        cwd=REPO_ROOT, check=True, capture_output=True, text=True,
+        ["git", "-c", "core.quotepath=off", "log", "--numstat", "--no-renames", "--date=short", "--format=" + fmt, ref],
+        cwd=REPO_ROOT, check=True, capture_output=True, text=True, encoding="utf-8", errors="replace",
     ).stdout
+    for rec in out.split(_RS):
+        if not rec.strip():
+            continue
+        head, body, stat = rec.split(_GS, 2)
+        name, email, date, parents, subject = head.split(_SEP)
+        added = removed = 0
+        for line in stat.splitlines():
+            parts = line.split("\t", 2)
+            if len(parts) != 3 or parts[0] == "-" or parts[1] == "-" or is_noise(parts[2]):
+                continue
+            added += int(parts[0])
+            removed += int(parts[1])
+        yield {
+            "name": name, "email": email, "date": date, "merge": len(parents.split()) > 1,
+            "subject": subject, "message": body, "added": added, "removed": removed,
+        }
+
+
+def read_log_total_noise(ref):
+    """Total lines (added + removed) that the noise filter excludes, for reporting."""
+    out = subprocess.run(
+        ["git", "-c", "core.quotepath=off", "log", "--no-merges", "--numstat", "--no-renames", "--format=", ref],
+        cwd=REPO_ROOT, check=True, capture_output=True, text=True, encoding="utf-8", errors="replace",
+    ).stdout
+    total = 0
     for line in out.splitlines():
-        if line:
-            name, email, date = line.split(_SEP)
-            yield name, email, date
+        parts = line.split("\t", 2)
+        if len(parts) == 3 and parts[0] != "-" and parts[1] != "-" and is_noise(parts[2]):
+            total += int(parts[0]) + int(parts[1])
+    return total
 
 
 def ref_date(ref):
@@ -171,19 +273,24 @@ def rev_sha(ref):
 def _bucket(people, key, name, github, date):
     p = people.get(key)
     if p is None:
-        p = people[key] = {"name": name, "github": github, "commits": 0, "first": date, "last": date}
-    p["commits"] += 1
+        p = people[key] = {
+            "name": name, "github": github, "commits": 0, "first": date, "last": date,
+            "ai_assisted": 0, "lines_added": 0, "lines_removed": 0, "prs_merged": 0,
+        }
     if date < p["first"]:
         p["first"] = date
     if date > p["last"]:
         p["last"] = date
     if p["github"] is None and github:
         p["github"] = github
+    return p
 
 
 def _sorted(people):
+    # Contributors with no commits (only merged PRs) are not listed.
     # Most commits first; ties broken by earliest first commit, then name.
-    return sorted(people.values(), key=lambda p: (-p["commits"], p["first"], p["name"].lower()))
+    listed = [p for p in people.values() if p["commits"] > 0]
+    return sorted(listed, key=lambda p: (-p["commits"], p["first"], p["name"].lower()))
 
 
 def era_for(date):
@@ -193,29 +300,90 @@ def era_for(date):
     return None
 
 
-def build(ref):
+def _month_range(first, last):
+    y, m = int(first[:4]), int(first[5:7])
+    ly, lm = int(last[:4]), int(last[5:7])
+    while (y, m) <= (ly, lm):
+        yield "%04d-%02d" % (y, m)
+        y, m = (y + 1, 1) if m == 12 else (y, m + 1)
+
+
+def build_timeline(monthly, first, last):
+    """One entry per month from first to last, zero-filled."""
+    if not first or not last:
+        return []
+    return [
+        {
+            "month": month,
+            "total": monthly.get(month, {}).get("total", 0),
+            "ai_assisted": monthly.get(month, {}).get("ai_assisted", 0),
+            "by": dict(sorted(monthly.get(month, {}).get("by", {}).items())),
+        }
+        for month in _month_range(first, last)
+    ]
+
+
+def build(ref, commits=None):
+    """Build the full document. `commits` (iterable of read_log dicts) is injectable for tests."""
+    if commits is None:
+        commits = read_log(ref)
     all_people = {}
     era_people = {e["id"]: {} for e in ERAS}
-    era_totals = {e["id"]: 0 for e in ERAS}
-    total = 0
+    era_totals = {e["id"]: collections.Counter() for e in ERAS}
+    totals = collections.Counter()
+    monthly = {}
+    models = collections.Counter()
     dates = []
-    for name, email, date in read_log(ref):
-        if is_bot(name, email):
+    for c in commits:
+        if is_bot(c["name"], c["email"]):
             continue
-        key, display, github = resolve(name, email)
-        total += 1
-        dates.append(date)
-        _bucket(all_people, key, display, github, date)
+        key, display, github = resolve(c["name"], c["email"])
+        date = c["date"]
         era_id = era_for(date)
+        targets = [_bucket(all_people, key, display, github, date)]
         if era_id:
-            era_totals[era_id] += 1
-            _bucket(era_people[era_id], key, display, github, date)
+            targets.append(_bucket(era_people[era_id], key, display, github, date))
+        if c["merge"]:
+            if c["subject"].startswith("Merge pull request"):
+                for t in targets:
+                    t["prs_merged"] += 1
+                totals["prs_merged"] += 1
+                if era_id:
+                    era_totals[era_id]["prs_merged"] += 1
+            continue
+        ai = ai_models_in(c["message"])
+        dates.append(date)
+        month = monthly.setdefault(date[:7], {"total": 0, "ai_assisted": 0, "by": {}})
+        month["total"] += 1
+        month["by"][display] = month["by"].get(display, 0) + 1
+        totals["commits"] += 1
+        totals["lines_added"] += c["added"]
+        totals["lines_removed"] += c["removed"]
+        if ai:
+            totals["ai_assisted"] += 1
+            month["ai_assisted"] += 1
+            models.update(ai)
+        for t in targets:
+            t["commits"] += 1
+            t["lines_added"] += c["added"]
+            t["lines_removed"] += c["removed"]
+            t["ai_assisted"] += 1 if ai else 0
+        if era_id:
+            et = era_totals[era_id]
+            et["commits"] += 1
+            et["lines_added"] += c["added"]
+            et["lines_removed"] += c["removed"]
+            et["ai_assisted"] += 1 if ai else 0
+    first, last = (min(dates), max(dates)) if dates else (None, None)
+    all_list = _sorted(all_people)
+    totals["contributors"] = len(all_list)
     return {
         "generated_at": ref_date(ref),
         "source_ref": "%s@%s" % (ref, rev_sha(ref)),
-        "total_commits": total,
-        "first_commit_date": min(dates) if dates else None,
-        "last_commit_date": max(dates) if dates else None,
+        "total_commits": totals["commits"],
+        "first_commit_date": first,
+        "last_commit_date": last,
+        "totals": {k: totals[k] for k in ("commits", "contributors", "ai_assisted", "lines_added", "lines_removed", "prs_merged")},
         "eras": [
             {
                 "id": e["id"],
@@ -225,12 +393,19 @@ def build(ref):
                 "start": e["start"],
                 "end": e["end"],
                 "blurb": e["blurb"],
-                "total_commits": era_totals[e["id"]],
+                "total_commits": era_totals[e["id"]]["commits"],
+                "ai_assisted": era_totals[e["id"]]["ai_assisted"],
+                "lines_added": era_totals[e["id"]]["lines_added"],
+                "lines_removed": era_totals[e["id"]]["lines_removed"],
+                "prs_merged": era_totals[e["id"]]["prs_merged"],
                 "contributors": _sorted(era_people[e["id"]]),
             }
             for e in ERAS
         ],
-        "all_time": {"contributors": _sorted(all_people)},
+        "all_time": {"contributors": all_list},
+        "timeline": build_timeline(monthly, first, last),
+        "ai_models": [{"name": n, "commits": k} for n, k in sorted(models.items(), key=lambda kv: (-kv[1], kv[0]))],
+        "milestones": MILESTONES,
     }
 
 
@@ -244,6 +419,7 @@ def main(argv=None):
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     print("Wrote %s (%d commits, %d contributors)" % (out, data["total_commits"], len(data["all_time"]["contributors"])))
+    print("Lines excluded as noise: %d" % read_log_total_noise(args.ref))
     return 0
 
 
