@@ -6,7 +6,7 @@ import logging
 from sqlalchemy import text, inspect
 from routes.extensions import db
 from utilities.settings import get_setting
-from ..models import admin_required, non_requester_required, user_required
+from ..models import admin_required, non_requester_required
 from utilities.plex_functions import remove_file_from_plex, scan_and_empty_plex_trash
 from database.database_reading import get_media_item_by_id
 import os
