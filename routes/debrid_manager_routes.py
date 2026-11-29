@@ -345,7 +345,9 @@ def render_debrid_manager(dm_mode):
     if dm_mode == 'climount':
         default_tab = ''
     else:
-        default_tab = 'debrid-repair' if show_climount_tab or builtin_mount_holds_debrid else 'active'
+        # The scan-only Health & Repair tab (built-in mount holding debrid, no usenet) is
+        # available but doesn't replace Active as the landing tab.
+        default_tab = 'debrid-repair' if show_climount_tab else 'active'
     return render_template(
         'debrid_manager.html',
         dm_mode=dm_mode,
