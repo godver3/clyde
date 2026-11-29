@@ -373,7 +373,7 @@ SECTIONS = {
         },
         "window_end": {
             "type": "string",
-            "description": "Daily end time (HH:MM). An end before the start spans midnight (e.g. 22:00 to 06:00). Repairs you start by hand and repairs triggered during playback still run at any hour.",
+            "description": "Daily end time (HH:MM). An end before the start spans midnight (e.g. 22:00 to 06:00). Repairs you start by hand still run at any hour, and so do usenet files that break while someone is watching them. Broken debrid files wait for the window.",
             "default": ""
         },
     },
