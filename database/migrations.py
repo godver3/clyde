@@ -104,6 +104,13 @@ def add_search_performance_indexes():
             ON media_items (tmdb_id, type, season_number, episode_number)
         """)
 
+        # Overlay and Plex tasks look items up by ms_item_id (31 call sites); without an
+        # index each lookup is a full table scan. Partial: most rows have no ms_item_id.
+        cursor.execute("""
+            CREATE INDEX IF NOT EXISTS idx_media_items_ms_item_id
+            ON media_items (ms_item_id) WHERE ms_item_id IS NOT NULL
+        """)
+
         conn.commit()
         logging.info("Successfully added search performance indexes including TV episode indexes (Phase 1.3)")
 

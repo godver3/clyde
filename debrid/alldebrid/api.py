@@ -6,7 +6,7 @@ import threading
 from typing import Optional, Dict, Any
 from tenacity import retry, stop_after_attempt, wait_exponential, retry_if_exception_type
 from ..base import ProviderUnavailableError, RateLimitError
-from .exceptions import AllDebridAPIError, AllDebridAuthError
+from .exceptions import AllDebridAPIError, AllDebridAuthError, AllDebridNotFoundError
 from utilities.settings import get_setting
 from routes.api_tracker import api
 
@@ -29,6 +29,7 @@ ALLDEBRID_ERROR_CODES = {
     'AUTH_MISSING_APIKEY': AllDebridAuthError,
     'AUTH_BAD_APIKEY': AllDebridAuthError,
     'AUTH_USER_BANNED': AllDebridAuthError,
+    'MAGNET_INVALID_ID': AllDebridNotFoundError,
     'MAGNET_INVALID_URI': AllDebridAPIError,
     'MAGNET_MUST_BE_PREMIUM': AllDebridAuthError,
     'MAGNET_TOO_MANY': AllDebridAPIError,

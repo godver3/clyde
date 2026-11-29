@@ -41,6 +41,12 @@ from utilities.settings import get_setting
 
 logger = logging.getLogger(__name__)
 
+
+def _is_already_gone(err: Any) -> bool:
+    """True when a delete error just says the transfer no longer exists."""
+    text = str(err or '').lower()
+    return '404' in text or 'not found' in text or 'does not exist' in text or 'no such' in text
+
 # Transfer status → TorrentStatus mapping
 _STATUS_MAP = {
     'queued':     TorrentStatus.QUEUED,
@@ -521,21 +527,30 @@ class PremiumizeProvider(DebridProvider):
     # ── Remove ───────────────────────────────────────────────────────────────
 
     def remove_torrent(self, torrent_id: str, removal_reason: Optional[str] = None) -> bool:
-        """POST /transfer/delete id={torrent_id}"""
+        """POST /transfer/delete id={torrent_id}
+
+        Returns True once the transfer is gone (including "already gone").
+        Any other failure raises ProviderUnavailableError, like Real-Debrid and
+        AllDebrid, so callers never report a removal that did not happen."""
         try:
             resp = self._req('POST', '/transfer/delete', data={'id': torrent_id})
-            if resp and resp.get('status') != 'error':
-                logger.info(f"Premiumize transfer {torrent_id} deleted ({removal_reason})")
-                self._cached_torrent_ids = {
-                    h: tid for h, tid in self._cached_torrent_ids.items()
-                    if tid != torrent_id
-                }
-                return True
-            logger.warning(f"Premiumize delete {torrent_id}: {resp}")
-            return False
         except Exception as e:
-            logger.error(f"Premiumize remove_torrent error for {torrent_id}: {e}")
-            return False
+            if _is_already_gone(e):
+                resp = {'status': 'success'}
+            else:
+                logger.error(f"Premiumize remove_torrent error for {torrent_id}: {e}")
+                raise ProviderUnavailableError(f"Premiumize delete of {torrent_id} failed: {e}") from e
+        if not isinstance(resp, dict) or resp.get('status') == 'error':
+            message = resp.get('message') if isinstance(resp, dict) else resp
+            if not _is_already_gone(message):
+                logger.warning(f"Premiumize delete {torrent_id}: {resp}")
+                raise ProviderUnavailableError(f"Premiumize delete of {torrent_id} failed: {message or 'no response'}")
+        logger.info(f"Premiumize transfer {torrent_id} deleted ({removal_reason})")
+        self._cached_torrent_ids = {
+            h: tid for h, tid in self._cached_torrent_ids.items()
+            if tid != torrent_id
+        }
+        return True
 
     # ── List & counts ────────────────────────────────────────────────────────
 
