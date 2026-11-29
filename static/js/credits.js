@@ -195,7 +195,7 @@
         return '<div class="credits-donut-wrap"><svg class="credits-donut" viewBox="0 0 120 120" role="img" aria-label="AI models">' +
             '<circle class="credits-arc-bg" cx="60" cy="60" r="' + R + '"/>' + arcs +
             '<text x="60" y="58" text-anchor="middle" class="credits-donut-n">' + esc(compact(total)) + '</text>' +
-            '<text x="60" y="73" text-anchor="middle" class="credits-donut-l">AI commits</text></svg>' +
+            '<text x="60" y="73" text-anchor="middle" class="credits-donut-l">AI co-authors</text></svg>' +
             '<ul class="credits-donut-legend">' + leg + '</ul></div>';
     }
 
