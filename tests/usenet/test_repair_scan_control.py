@@ -67,6 +67,7 @@ def scan(monkeypatch, tmp_path):
     state.mount = Mock(spec=BuiltinClient)
     state.mount.CAPABILITIES = BuiltinClient.CAPABILITIES
     state.mount.list_repair_health.side_effect = lambda **_: [entry.copy() for entry in entries.values()]
+    state.mount.get_entry_health.side_effect = lambda name, **_: entries[name].copy()
 
     def recheck(name, **_):
         entries[name]['last_checked_at'] += ' fresh'

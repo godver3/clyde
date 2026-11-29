@@ -222,12 +222,22 @@ def _scan_health_snapshot(client):
     }
 
 
+def _supports_single_entry_health(client):
+    from usenet.base import UnsupportedFeaturesMixin
+
+    get_entry = getattr(client, 'get_entry_health', None)
+    if not callable(get_entry):
+        return False
+    return getattr(type(client), 'get_entry_health', None) is not UnsupportedFeaturesMixin.get_entry_health
+
+
 class _PendingHealthCheck(NamedTuple):
     client: object
     protocol: str
     name: str
     previous_check: Optional[str]
     retry_after: Optional[float]
+    job_id: str = ''
 
 
 class RollingRepairScan:
@@ -238,12 +248,14 @@ class RollingRepairScan:
     source is (client, on_broken); on_broken(entry) is an optional notification.
     """
 
+    FALLBACK_SNAPSHOT_INTERVAL = 30
     window_end = None
     window_active = None
 
     def __init__(self):
         self._pending = None
         self._pending_run_id = None
+        self._last_fallback_snapshot = {}
         self._history_window_start = None
         self._history_window_end = None
         self._run_id = None
@@ -262,11 +274,45 @@ class RollingRepairScan:
         from database.repair_scan import record_repair_scan_check, record_repair_scan_result
 
         check = self._pending
-        entries = _scan_health_snapshot(check.client)
-        if entries is None or not window_open():
-            return False
-        listings[check.client] = entries
-        entry = entries.get((check.protocol, check.name)) or entries.get(('', check.name))
+        entry = None
+        need_fallback = not _supports_single_entry_health(check.client)
+        if not need_fallback:
+            entry = (check.client.get_entry_health(check.name, job_id=check.job_id)
+                     if check.job_id else check.client.get_entry_health(check.name))
+            if isinstance(entry, dict):
+                if not window_open():
+                    return False
+                current = listings.get(check.client)
+                if isinstance(current, dict):
+                    if check.protocol:
+                        current.pop(('', check.name), None)
+                    current[(check.protocol, check.name)] = entry
+            elif entry is None:
+                if getattr(check.client, 'last_health_status', None) == 404:
+                    if not window_open():
+                        return False
+                    current = listings.get(check.client)
+                    if isinstance(current, dict):
+                        current.pop((check.protocol, check.name), None)
+                        current.pop(('', check.name), None)
+                else:
+                    need_fallback = True
+            else:
+                entry = None
+                need_fallback = True
+
+        if need_fallback:
+            now = time.monotonic()
+            last = self._last_fallback_snapshot.get(check.client)
+            if last is not None and now - last < self.FALLBACK_SNAPSHOT_INTERVAL:
+                return False
+            self._last_fallback_snapshot[check.client] = now
+            entries = _scan_health_snapshot(check.client)
+            if entries is None or not window_open():
+                return False
+            listings[check.client] = entries
+            entry = entries.get((check.protocol, check.name)) or entries.get(('', check.name))
+
         if entry is not None:
             if _health_check_active(entry):
                 return False
@@ -366,6 +412,7 @@ class RollingRepairScan:
             self._close_history(*self._stop_status(self._history_window_end))
             self._history_window_start = window_start
             self._history_window_end = self.window_end
+            self._last_fallback_snapshot = {}
             self._run_id = None
             self._history_remaining = None
             self._history_watch = None
@@ -459,15 +506,11 @@ class RollingRepairScan:
                         done, total - done)
             return False
 
-        previous_client = None
         for _, protocol, name in sorted(candidates):
             if not window_open():
                 return closed()
             client = sources[protocol][0]
-            if previous_client is not None and previous_client is not client:
-                listings[client] = _scan_health_snapshot(client)
-            previous_client = client
-            entries = listings[client]
+            entries = listings.get(client)
             if entries is None:
                 complete = False
                 continue
@@ -501,6 +544,7 @@ class RollingRepairScan:
             retry_after = time.monotonic() + (60 if status is None or status >= 500 else 600)
             self._pending = _PendingHealthCheck(
                 client, protocol, name, entry.get('last_checked_at'), retry_after,
+                entry.get('job_id') or '',
             )
             self._pending_run_id = (
                 self._run_id if (protocol, name) in self._history_remaining else None

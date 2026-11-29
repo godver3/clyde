@@ -40,6 +40,7 @@ def test_cli_mount_entries_without_protocol_use_history_or_first_source_once(sca
     repair_scan.record_repair_scan_check('torrent', 'already-checked', checked_at=window_start + 1)
     mount = Mock(spec=CliMountClient)
     mount.list_repair_health.side_effect = lambda **_: [row.copy() for row in entries.values()]
+    mount.get_entry_health.side_effect = lambda name, **_: entries[name].copy()
 
     def recheck(name, **_):
         entries[name]['last_checked_at'] = 'fresh'
@@ -92,6 +93,7 @@ def test_order_and_pruning_survive_new_scanner(scan_db, monkeypatch):
         mount.list_repair_health.side_effect = lambda **kwargs: [
             e.copy() for (kind, _), e in entries.items() if kind == protocol
         ]
+        mount.get_entry_health.side_effect = lambda name, **kwargs: entries[protocol, name].copy()
         mount.recheck_entry_health.side_effect = lambda name, **kwargs: recheck(protocol, name, **kwargs)
         return mount
 
@@ -122,6 +124,7 @@ def test_scan_checks_each_entry_once_per_window_after_restart(scan_db, monkeypat
 
     mount = Mock()
     mount.list_repair_health.side_effect = lambda **_: [item.copy() for item in entries.values()]
+    mount.get_entry_health.side_effect = lambda name, **_: entries[name].copy()
     mount.recheck_entry_health.side_effect = recheck
     sources = {'nzb': (mount, Mock())}
 
@@ -136,11 +139,11 @@ def test_scan_checks_each_entry_once_per_window_after_restart(scan_db, monkeypat
 def test_async_recheck_waits_through_stale_and_active_states(scan_db, monkeypatch):
     first, second = entry('first'), entry('second', 'torrent')
     client = Mock()
-    client.list_repair_health.side_effect = [
-        [first, second],
-        [first, second],  # cli_mount may still list the previous terminal status after POST
-        [entry('first', '', 'repairing'), second],
-        [entry('first', status='broken', checked='fresh'), second],
+    client.list_repair_health.return_value = [first, second]
+    client.get_entry_health.side_effect = [
+        first,  # cli_mount may still list the previous terminal status after POST
+        entry('first', '', 'repairing'),
+        entry('first', status='broken', checked='fresh'),
     ]
     repair = Mock(return_value=True)
     delay = Mock()
@@ -163,10 +166,10 @@ def test_async_recheck_waits_through_stale_and_active_states(scan_db, monkeypatc
 
 def test_in_flight_result_is_repaired_after_next_opening(scan_db, monkeypatch):
     mount = Mock()
-    mount.list_repair_health.side_effect = [
-        [entry('first'), entry('second')],
-        [entry('first', status='checking'), entry('second')],
-        [entry('first', status='broken', checked='fresh'), entry('second')],
+    mount.list_repair_health.return_value = [entry('first'), entry('second')]
+    mount.get_entry_health.side_effect = [
+        entry('first', status='checking'),
+        entry('first', status='broken', checked='fresh'),
     ]
     mount.recheck_entry_health.return_value = 202
     repair = Mock(return_value=True)
@@ -405,3 +408,265 @@ def test_builtin_health_listing_keeps_broken_file_details(monkeypatch):
     assert entry['failure_reason'] == 'missing_provider_link'
     assert [f['file_name'] for f in entry['broken_files']] == ['e1.mkv']
     assert entry['status'] == 'broken' and entry['protocol'] == 'torrent'
+
+
+def test_pass_over_k_entries_polls_single_entry_and_lists_once(scan_db, monkeypatch):
+    monkeypatch.setattr(repair_engine.time, 'sleep', lambda _: None)
+    count = 24
+    records = {
+        f'item-{i:02d}': {
+            'entry_name': f'item-{i:02d}',
+            'protocol': 'nzb' if i % 2 == 0 else 'torrent',
+            'status': 'healthy',
+            'last_checked_at': 'old',
+            'job_id': f'job-{i:02d}',
+        }
+        for i in range(count)
+    }
+    polls_left = {}
+
+    class FakeMount:
+        def __init__(self):
+            self.list_calls = 0
+            self.single_calls = []
+            self.recheck_calls = []
+            self.last_health_status = None
+
+        def list_repair_health(self, timeout=60, status=''):
+            self.list_calls += 1
+            return [row.copy() for row in records.values()]
+
+        def recheck_entry_health(self, entry_name, timeout=30, job_id=''):
+            self.recheck_calls.append((entry_name, job_id))
+            polls_left[entry_name] = 2
+            records[entry_name]['status'] = 'checking'
+            return 202
+
+        def get_entry_health(self, entry_name, timeout=10, job_id=''):
+            self.single_calls.append((entry_name, job_id))
+            self.last_health_status = 200
+            polls_left[entry_name] -= 1
+            if polls_left[entry_name] <= 0:
+                records[entry_name]['status'] = 'broken' if entry_name == 'item-05' else 'healthy'
+                records[entry_name]['last_checked_at'] = f'fresh-{entry_name}'
+            return records[entry_name].copy()
+
+    fake = FakeMount()
+    broken_seen = []
+    sources = {'nzb': (fake, None), 'torrent': (fake, broken_seen.append)}
+    assert repair_engine.RollingRepairScan().run(sources, lambda: True, window_start=float('inf'))
+    assert fake.list_calls == 1
+    assert len(fake.recheck_calls) == count
+    assert len(fake.single_calls) == 2 * count
+    assert all(job_id == f'job-{name.split("-")[1]}' for name, job_id in fake.single_calls)
+    assert [item['entry_name'] for item in broken_seen] == ['item-05']
+
+
+def test_fallback_snapshot_throttled_to_30s_per_client(scan_db, monkeypatch):
+    clock = {'now': 100.0}
+    monkeypatch.setattr(repair_engine.time, 'monotonic', lambda: clock['now'])
+    monkeypatch.setattr(repair_engine.time, 'sleep', lambda secs: clock.__setitem__('now', clock['now'] + secs))
+
+    # 1. Client lacking get_entry_health: polls full snapshot at most once per 30 s.
+    state = {'polls': 0}
+
+    class LegacyMount:
+        def __init__(self):
+            self.list_calls = 0
+
+        def list_repair_health(self, timeout=60, status=''):
+            self.list_calls += 1
+            if self.list_calls == 1:
+                return [entry('first'), entry('second')]
+            state['polls'] += 1
+            if state['polls'] == 1:
+                return [entry('first', status='checking'), entry('second')]
+            if state['polls'] == 2:
+                return [entry('first', checked='fresh-1'), entry('second')]
+            return [entry('first', checked='fresh-1'), entry('second', checked='fresh-2')]
+
+        def recheck_entry_health(self, entry_name, timeout=30, job_id=''):
+            return 202
+
+    legacy = LegacyMount()
+    assert repair_engine.RollingRepairScan().run(
+        {'nzb': (legacy, None)}, lambda: True, window_start=float('inf'),
+    )
+    # 1 initial listing + 3 fallback snapshots (first checking -> t+30 first done -> t+60 second done).
+    assert legacy.list_calls == 4
+    assert clock['now'] >= 160.0
+
+    # 2. Client whose get_entry_health returns None on transport error: throttled to 1 snapshot / 30s.
+    clock['now'] = 500.0
+
+    class FlakyMount:
+        def __init__(self):
+            self.list_calls = 0
+            self.single_calls = 0
+            self.last_health_status = None
+
+        def list_repair_health(self, timeout=60, status=''):
+            self.list_calls += 1
+            if self.list_calls == 1:
+                return [entry('flaky')]
+            return None  # transport down during fallback too
+
+        def recheck_entry_health(self, entry_name, timeout=30, job_id=''):
+            return 202
+
+        def get_entry_health(self, entry_name, timeout=10, job_id=''):
+            self.single_calls += 1
+            if clock['now'] < 545.0:
+                self.last_health_status = None  # transport error
+                return None
+            self.last_health_status = 200
+            return entry('flaky', checked='recovered')
+
+    flaky = FlakyMount()
+    assert repair_engine.RollingRepairScan().run(
+        {'nzb': (flaky, None)}, lambda: True, window_start=float('inf'),
+    )
+    # Initial listing (t=500) + fallback at t=500 + fallback at t=530; recovers via single GET at t=545.
+    assert flaky.list_calls == 3
+    assert flaky.single_calls == 16
+
+
+def test_per_entry_404_finishes_without_full_snapshot_and_continues(scan_db, monkeypatch):
+    monkeypatch.setattr(repair_engine.time, 'sleep', lambda _: None)
+    records = {'gone': entry('gone', checked='old'), 'alive': entry('alive', checked='old')}
+
+    class Mount404:
+        def __init__(self):
+            self.list_calls = 0
+            self.single_calls = []
+            self.last_health_status = None
+
+        def list_repair_health(self, timeout=60, status=''):
+            self.list_calls += 1
+            return [row.copy() for row in records.values()]
+
+        def recheck_entry_health(self, entry_name, timeout=30, job_id=''):
+            if entry_name == 'alive':
+                records['alive']['last_checked_at'] = 'fresh'
+            return 202
+
+        def get_entry_health(self, entry_name, timeout=10, job_id=''):
+            self.single_calls.append(entry_name)
+            if entry_name == 'gone':
+                self.last_health_status = 404
+                return None
+            self.last_health_status = 200
+            return records[entry_name].copy()
+
+    mount = Mount404()
+    assert repair_engine.RollingRepairScan().run(
+        {'nzb': (mount, None)}, lambda: True, window_start=float('inf'),
+    )
+    assert mount.list_calls == 1
+    assert sorted(mount.single_calls) == ['alive', 'gone']
+    checks = repair_scan.load_repair_scan_checks('nzb', {'gone', 'alive'})
+    assert 'alive' in checks and 'gone' not in checks
+
+
+def test_climount_get_entry_health_parses_realistic_payload_and_404(monkeypatch):
+    payload = {
+        'entry_name': 'Movie Name (2024)/part [1080p]',
+        'protocol': 'nzb',
+        'status': 'broken',
+        'file_count': 1,
+        'broken_count': 1,
+        'broken_files': [{
+            'file_name': 'Movie.2024.mkv',
+            'info_hash': 'uuid-42',
+            'cli_debrid_id': 99,
+            'reason': 'usenet_segment_missing',
+            'via': 'check',
+        }],
+        'failure_reason': 'usenet_segment_missing',
+        'dirty': False,
+        'last_checked_at': '2026-11-29T03:10:00Z',
+        'active_run_id': '',
+        'updated_at': '2026-11-29T03:10:00Z',
+    }
+    client = CliMountClient.__new__(CliMountClient)
+    calls = []
+
+    def fake_call(method, path, **kwargs):
+        calls.append((method, path, kwargs.get('timeout')))
+        if path == '/api/repair/health':
+            return 200, [payload]
+        if path.endswith('missing'):
+            return 404, None
+        if path.endswith('down'):
+            return None, None
+        return 200, payload
+
+    monkeypatch.setattr(client, '_call', fake_call)
+    [listed] = client.list_repair_health()
+    single = client.get_entry_health('Movie Name (2024)/part [1080p]', timeout=7)
+    assert single == listed
+    assert client.last_health_status == 200
+    assert calls[1] == ('get', '/api/repair/health/Movie%20Name%20%282024%29%2Fpart%20%5B1080p%5D', 7)
+
+    assert client.get_entry_health('missing') is None
+    assert client.last_health_status == 404
+    assert client.get_entry_health('down') is None
+    assert client.last_health_status is None
+
+
+def test_builtin_get_entry_health_parses_realistic_payload_resolves_folder_and_404(monkeypatch):
+    job = {
+        'id': 'rd-T99',
+        'name': 'Show.S01',
+        'status': 'ready',
+        'protocol': 'debrid',
+        'provider': 'rd',
+        'hash': 'deadbeef',
+        'cli_ids': {'S01E01.mkv': 501},
+        'path': '/mnt/clid/__all__/Show.S01 (2)',
+        'health': {
+            'status': 'broken',
+            'checked_at': '2026-11-29T04:00:00Z',
+            'broken_files': [{'file_name': 'S01E01.mkv', 'reason': 'hoster_unavailable', 'via': 'check'}],
+        },
+        'entries': [{'name': 'S01E01.mkv', 'size': 1024}],
+    }
+    other = {'id': 'rd-T00', 'name': 'Show.S01', 'status': 'ready', 'path': '/mnt/clid/__all__/Show.S01'}
+    client = BuiltinClient.__new__(BuiltinClient)
+    calls = []
+
+    def fake_call(method, path, **kwargs):
+        calls.append((method, path))
+        if path == '/jobs':
+            return 200, [other, job]
+        if path == '/jobs/rd-T99':
+            return 200, job
+        if path == '/jobs/gone':
+            return 404, {'error': 'store: job not found'}
+        return None, None
+
+    monkeypatch.setattr(client, '_call', fake_call, raising=False)
+    listed = {e['job_id']: e for e in client.list_repair_health(status='all')}['rd-T99']
+    calls.clear()
+
+    # With job_id: single GET /jobs/{id}, no /jobs listing.
+    by_id = client.get_entry_health('Show.S01 (2)', timeout=8, job_id='rd-T99')
+    assert by_id == listed
+    assert by_id['broken_files'][0]['cli_debrid_id'] == 501
+    assert client.last_health_status == 200
+    assert calls == [('GET', '/jobs/rd-T99')]
+
+    # Without job_id: resolves exact folder via _job_by_folder, then GET /jobs/{id}.
+    calls.clear()
+    by_folder = client.get_entry_health('Show.S01 (2)')
+    assert by_folder == listed
+    assert calls == [('GET', '/jobs'), ('GET', '/jobs/rd-T99')]
+
+    # 404 (by job_id and by missing folder) vs transport failure.
+    assert client.get_entry_health('ignored', job_id='gone') is None
+    assert client.last_health_status == 404
+    assert client.get_entry_health('NoSuchFolder') is None
+    assert client.last_health_status == 404
+    assert client.get_entry_health('ignored', job_id='down') is None
+    assert client.last_health_status is None
+
