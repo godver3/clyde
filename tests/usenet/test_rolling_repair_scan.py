@@ -25,6 +25,41 @@ def entry(name, protocol='nzb', status='healthy', checked='old'):
     return {'entry_name': name, 'protocol': protocol, 'status': status, 'last_checked_at': checked}
 
 
+def test_cli_mount_entries_without_protocol_use_history_or_first_source_once(scan_db):
+    entries = {
+        row['entry_name']: row
+        for row in (
+            entry('new', protocol=''),
+            entry('known-torrent', protocol=''),
+            entry('already-checked', protocol=''),
+            entry('typed', protocol='torrent'),
+        )
+    }
+    window_start = time() - 60
+    repair_scan.record_repair_scan_check('torrent', 'known-torrent', checked_at=window_start - 1)
+    repair_scan.record_repair_scan_check('torrent', 'already-checked', checked_at=window_start + 1)
+    mount = Mock(spec=CliMountClient)
+    mount.list_repair_health.side_effect = lambda **_: [row.copy() for row in entries.values()]
+
+    def recheck(name, **_):
+        entries[name]['last_checked_at'] = 'fresh'
+        return 202
+
+    mount.recheck_entry_health.side_effect = recheck
+    sources = {'nzb': (mount, None), 'torrent': (mount, None)}
+    scanner = repair_engine.RollingRepairScan()
+    assert scanner.run(sources, lambda: True, window_start=window_start)
+    assert scanner.run(sources, lambda: True, window_start=window_start)
+    assert sorted(call.args[0] for call in mount.recheck_entry_health.call_args_list) == [
+        'known-torrent', 'new', 'typed',
+    ]
+    [run], _, status = repair_scan.get_repair_scan_history(20, 0)
+    assert status['library_total'] == run['total'] == 4
+    assert run['by_protocol'] == {
+        'nzb': {'checked': 1, 'broken': 0}, 'torrent': {'checked': 2, 'broken': 0},
+    }
+
+
 def test_order_and_pruning_survive_new_scanner(scan_db, monkeypatch):
     times = iter([100, 200, 300, 400, 500, 600, 700, 800])
     monkeypatch.setattr(repair_scan, 'time', lambda: next(times))

@@ -409,6 +409,8 @@ class RollingRepairScan:
         candidates = []
         library_total = 0
         complete = True
+        checks_by_protocol = {}
+        unclassified = {}
         for protocol, (client, _) in sources.items():
             if not window_open():
                 return False
@@ -418,9 +420,10 @@ class RollingRepairScan:
             if entries is None:
                 complete = False
                 continue
-            # In-progress cli_mount probes temporarily clear their protocol.
+            # cli_mount clears the protocol during a probe and can leave it blank after a restart.
             names = {name for kind, name in entries if kind in ('', protocol)}
             checks = load_repair_scan_checks(protocol, names)
+            checks_by_protocol[protocol] = checks
             if any(entry.get('status') == 'checking'
                    or (entry.get('active_run_id') or '').startswith('recheck-')
                    for entry in entries.values()):
@@ -431,7 +434,16 @@ class RollingRepairScan:
                 return False
             self._busy_logged = False
             for kind, name in entries:
-                if kind == protocol:
+                if kind == '':
+                    # Keep the first source unless another one already checked this entry.
+                    owner = unclassified.get(name)
+                    if owner is None or (name in checks and name not in checks_by_protocol[owner]):
+                        unclassified[name] = protocol
+
+        for protocol, checks in checks_by_protocol.items():
+            client = sources[protocol][0]
+            for kind, name in listings[client]:
+                if kind == protocol or (kind == '' and unclassified[name] == protocol):
                     library_total += 1
                     checked_at = checks.get(name, float('-inf'))
                     if checked_at < window_start:
@@ -460,6 +472,8 @@ class RollingRepairScan:
                 complete = False
                 continue
             entry = entries.get((protocol, name))
+            if entry is None and unclassified.get(name) == protocol:
+                entry = entries.get(('', name))
             if not entry:
                 continue
             if _health_check_active(entry):

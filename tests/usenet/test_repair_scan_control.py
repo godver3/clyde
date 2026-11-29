@@ -1,9 +1,11 @@
 from datetime import datetime, timezone
 import json
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
 from flask import Flask
+from jinja2 import ChoiceLoader, DictLoader, FileSystemLoader
 import pytest
 
 import database  # noqa: F401 (preserve application import order)
@@ -39,8 +41,11 @@ def scan(monkeypatch, tmp_path):
     app = Flask(__name__)
     app.register_blueprint(debrid_manager_bp, url_prefix='/debrid_manager')
     client = app.test_client()
-    state.control = lambda action: client.post(f'{API}/control', json={'action': action})
-    state.history = lambda: client.get(f'{API}/runs').get_json()
+    state.history = lambda query='': client.get(f'{API}/runs{query}').get_json()
+    state.post_control = lambda **payload: client.post(f'{API}/control', json=payload)
+    state.control = lambda action: state.post_control(
+        action=action, window_start=state.history()['status']['target_window_start'],
+    )
     state.control_file = tmp_path / 'repair_scan_control.json'
 
     state.runner = usenet_tasks.UsenetTasks()
@@ -222,9 +227,68 @@ def test_api_validation_and_undo_skip(scan):
     assert scan.control('unskip').status_code == 400
     assert scan.control('skip').status_code == 200
     assert scan.control('resume').status_code == 400
+    assert scan.post_control(action='skip').status_code == 400
+    target = scan.history()['status']['target_window_start']
     scan.settings.clear()
-    response = scan.control('skip')
-    assert response.status_code == 400 and 'Set a repair window' in response.get_json()['error']
+    response = scan.post_control(action='skip', window_start=target)
+    assert response.status_code == 409
+
+
+def test_stale_control_does_not_skip_the_next_window(scan):
+    scan.now = datetime(2026, 11, 30, 4, 59, tzinfo=timezone.utc)
+    target = scan.history()['status']['target_window_start']
+    scan.now = scan.now.replace(hour=5, minute=0)
+    response = scan.post_control(action='skip', window_start=target)
+    assert response.status_code == 409
+    assert response.get_json()['error'] == 'The window changed; refresh and try again.'
+    history = scan.history()
+    assert history['status']['target_window_start'] != target
+    assert not history['runs'] and not scan.control_file.exists()
+
+
+def test_settings_history_excludes_future_skipped_rows(scan):
+    repair_scan.start_repair_scan_run(2, 2)
+    assert scan.control('skip').status_code == 200
+    normal = scan.history('?limit=1')
+    summary = scan.history('?limit=1&started_only=1')
+    assert normal['runs'][0]['status'] == 'skipped'
+    assert normal['total'] == 2
+    assert summary['runs'][0]['status'] == 'running' and summary['total'] == 1
+    assert summary['status']['control']['action'] == 'skipped'
+
+    scan.now = scan.now.replace(hour=23)
+    assert scan.history('?limit=1&started_only=1')['runs'][0]['status'] == 'skipped'
+
+
+@pytest.mark.parametrize('cli_mount,builtin', [(False, True), (True, False), (False, False)])
+def test_debrid_manager_shows_scan_for_builtin_mount(monkeypatch, cli_mount, builtin):
+    from routes import debrid_manager_routes as routes
+
+    monkeypatch.setattr('usenet.climount_client.get_climount_client',
+                        lambda: SimpleNamespace(is_enabled=lambda: cli_mount))
+    monkeypatch.setattr('utilities.mount_debrid.engine_holds_debrid', lambda _: builtin)
+    monkeypatch.setattr('utilities.settings.get_setting', lambda *_, default=None: default)
+    monkeypatch.setattr('utilities.silo_functions.silo_kind', lambda: None)
+    monkeypatch.setattr('utilities.direct_mount.is_direct_mount_jellyfin', lambda: False)
+    monkeypatch.setattr('routes.debrid_manager.torrent_audits._get_bad_folder_path', lambda: None)
+    monkeypatch.setattr(routes, 'get_provider_display_name', lambda: 'Real-Debrid')
+    monkeypatch.setattr(routes, 'get_debrid_providers', lambda: [])
+
+    app = Flask(__name__)
+    app.jinja_loader = ChoiceLoader([
+        DictLoader({'base.html': '{% block head %}{% endblock %}{% block content %}{% endblock %}'}),
+        FileSystemLoader(Path(__file__).resolve().parents[2] / 'templates'),
+    ])
+    app.add_url_rule('/automation', 'program_operation.automation', lambda: '')
+    with app.test_request_context():
+        html = routes.render_debrid_manager('debrid')
+
+    assert ('data-tab="debrid-repair"' in html) == (cli_mount or builtin)
+    assert ('data-rs-root="torrent"' in html) == (cli_mount or builtin)
+    assert ('id="dr-scan-btn"' in html) == cli_mount
+    assert ('id="dr-activity-container"' in html) == cli_mount
+    assert ('id="dr-content" style="display:none"' in html) == cli_mount
+    assert ('id="usenet-tab"' in html) == cli_mount
 
 
 def test_damaged_control_file_is_ignored(tmp_path, monkeypatch):

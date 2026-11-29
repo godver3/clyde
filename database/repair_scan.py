@@ -216,12 +216,13 @@ def finish_repair_scan_run(run_id, status, message):
         """, (status, clock.time(), status, message, status, run_id, status))
 
 
-def get_repair_scan_history(limit, offset):
+def get_repair_scan_history(limit, offset, *, started_before=None):
     with closing(get_db_connection()) as conn, conn:
         conn.execute("BEGIN")
         total, running = conn.execute("""
             SELECT COUNT(*), MAX(status = 'running') FROM repair_scan_runs
-        """).fetchone()
+            WHERE (? IS NULL OR status != 'skipped' OR started_at <= ?)
+        """, (started_before, started_before)).fetchone()
         latest = conn.execute("SELECT total FROM repair_scan_runs WHERE total > 0 ORDER BY id DESC LIMIT 1").fetchone()
         checked_ever, oldest_check_at = conn.execute("""
             SELECT COUNT(*), MIN(last_checked_at) FROM repair_scan_checks
@@ -229,8 +230,10 @@ def get_repair_scan_history(limit, offset):
         rows = conn.execute("""
             SELECT id, started_at, ended_at, status, total, remaining, message,
                    nzb_checked, nzb_broken, torrent_checked, torrent_broken
-            FROM repair_scan_runs ORDER BY id DESC LIMIT ? OFFSET ?
-        """, (limit, offset)).fetchall()
+            FROM repair_scan_runs
+            WHERE (? IS NULL OR status != 'skipped' OR started_at <= ?)
+            ORDER BY id DESC LIMIT ? OFFSET ?
+        """, (started_before, started_before, limit, offset)).fetchall()
 
     runs = []
     for row in map(dict, rows):

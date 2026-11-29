@@ -41,8 +41,8 @@
         </script>
         {% endif %}
         <div class="dm-tabs">
-            {% if show_climount_tab and dm_mode != 'climount' %}
-            <button class="dm-tab{% if dm_default_tab == 'debrid-repair' %} active{% endif %}" data-tab="debrid-repair" title="Health checks and repair for debrid torrents served through cli_mount">
+            {% if (show_climount_tab or builtin_mount_holds_debrid) and dm_mode != 'climount' %}
+            <button class="dm-tab{% if dm_default_tab == 'debrid-repair' %} active{% endif %}" data-tab="debrid-repair" title="Health checks and repair for mounted debrid torrents">
                 <svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4.318 6.318a4.5 4.5 0 000 6.364L12 20.364l7.682-7.682a4.5 4.5 0 00-6.364-6.364L12 7.636l-1.318-1.318a4.5 4.5 0 00-6.364 0z"/></svg>
                 Health &amp; Repair
                 <span class="dm-tab-badge" id="debrid-tab-badge" style="display:none"></span>
@@ -631,9 +631,7 @@
         <div id="usage-error" class="dm-error" style="display:none"></div>
     </div>
 
-    {% if show_climount_tab %}
-    <!-- ── USENET TAB (cli_mount) ── -->
-    <div id="usenet-tab" class="dm-panel">
+    {% if show_climount_tab or builtin_mount_holds_debrid %}
         <style>
             /* Exact values from tangerine_overlays.css */
             #usenet-content { font-family:'Inter',system-ui,sans-serif; font-size:13px; color:#f0f0f0; }
@@ -691,6 +689,11 @@
             .rs-proto-sub { display:block; font-size:11px; color:var(--text-secondary,#777); margin-top:1px; font-weight:400; }
         </style>
 
+    {% endif %}
+
+    {% if show_climount_tab %}
+    <!-- ── USENET TAB (cli_mount) ── -->
+    <div id="usenet-tab" class="dm-panel">
         <!-- ── ACTIVE FILES WIDGET ── -->
         <style>
             #af-widget { margin-bottom:16px; }
@@ -888,12 +891,14 @@
 
 
     </div><!-- /usenet-tab -->
-    {% if dm_mode != 'climount' %}
-    <!-- ── HEALTH & REPAIR TAB (debrid torrents tracked by cli_mount) ── -->
+    {% endif %}
+    {% if (show_climount_tab or builtin_mount_holds_debrid) and dm_mode != 'climount' %}
+    <!-- ── HEALTH & REPAIR TAB ── -->
     <div id="debrid-repair-tab" class="dm-panel{% if dm_default_tab == 'debrid-repair' %} active{% endif %}">
         <div id="debrid-subtab-content">
-        <div id="dr-loading" style="padding:40px;text-align:center;color:#888">Loading…</div>
-        <div id="dr-content" style="display:none">
+        {% if show_climount_tab %}<div id="dr-loading" style="padding:40px;text-align:center;color:#888">Loading…</div>{% endif %}
+        <div id="dr-content"{% if show_climount_tab %} style="display:none"{% endif %}>
+            {% if show_climount_tab %}
 
             <div class="un-header">
                 <div>
@@ -976,6 +981,7 @@
                 </table>
             </div>
 
+            {% endif %}
             <div class="rs-section" data-rs-root="torrent">
                 <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;flex-wrap:wrap;gap:10px">
                     <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
@@ -1004,6 +1010,7 @@
                 </div>
             </div>
 
+            {% if show_climount_tab %}
             <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:16px;flex-wrap:wrap;gap:10px">
                 <div class="un-title">Repair Activity Log</div>
                 <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
@@ -1028,11 +1035,11 @@
                 <button class="un-btn" id="dr-next-btn" onclick="debridActivityPage(1)" disabled>Next &#8594;</button>
             </div>
 
+            {% endif %}
         </div><!-- /dr-content -->
-        <div id="dr-error" style="display:none;padding:20px;color:#f87171;text-align:center"></div>
+        {% if show_climount_tab %}<div id="dr-error" style="display:none;padding:20px;color:#f87171;text-align:center"></div>{% endif %}
         </div><!-- /debrid-subtab-content -->
     </div><!-- /debrid-repair-tab -->
-    {% endif %}
     {% endif %}
 
     {% if show_plex_trash %}

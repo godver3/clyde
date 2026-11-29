@@ -85,7 +85,8 @@
             button.className = 'un-btn';
             button.textContent = label;
             button.disabled = _rsChangingControl;
-            button.addEventListener('click', () => _rsChangeControl(action, label));
+            const windowStart = st.control?.window_start ?? st.target_window_start;
+            button.addEventListener('click', () => _rsChangeControl(action, label, windowStart));
             controls.append(button);
         };
         if (st.window_open && control !== 'skipped') {
@@ -116,7 +117,9 @@
             const libTotal = Number(st.library_total) || 0;
             const checkedEver = Number(st.checked_ever) || 0;
             const oldestDt = _rsToDate(st.oldest_check_at);
-            let covText = `${checkedEver.toLocaleString()} of ${libTotal.toLocaleString()} files checked`;
+            let covText = libTotal > 0 && libTotal >= checkedEver
+                ? `${checkedEver.toLocaleString()} of ${libTotal.toLocaleString()} files checked`
+                : `${checkedEver.toLocaleString()} files checked so far`;
             if (oldestDt) {
                 covText += ` \u00b7 oldest check ${oldestDt.toLocaleDateString()}`;
             }
@@ -257,7 +260,7 @@
         }
     }
 
-    async function _rsChangeControl(action, label) {
+    async function _rsChangeControl(action, label, windowStart) {
         if (_rsChangingControl || (action === 'skip' && !window.confirm(label + '?'))) return;
         _rsChangingControl = true;
         const roots = _rsRoots();
@@ -265,21 +268,26 @@
             root.querySelector('[data-rs="control-error"]').textContent = '';
             root.querySelectorAll('[data-rs="controls"] button').forEach(button => { button.disabled = true; });
         });
+        let status;
         try {
             const response = await fetch('/debrid_manager/api/repair/scan/control', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ action }),
+                body: JSON.stringify({ action, window_start: windowStart }),
             });
             const data = await response.json();
             if (!response.ok || !data.success) throw new Error(data.error || 'Could not change the nightly scan.');
-            _rsOffset = 0;
+            status = data.status;
         } catch (error) {
             roots.forEach(root => {
                 root.querySelector('[data-rs="control-error"]').textContent = error.message;
             });
         } finally {
             await _rsInFlight;
+            if (status) {
+                roots.forEach(root => _rsRenderStatus(root, status));
+                _rsOffset = 0;
+            }
             await repairScanFetch();
             _rsChangingControl = false;
             roots.forEach(root => {
@@ -289,13 +297,17 @@
     }
 
     function repairScanRefresh() {
+        if (_rsInFlight || _rsChangingControl) return;
         _rsOffset = 0;
-        repairScanFetch();
+        return repairScanFetch();
     }
 
     function repairScanPage(dir) {
-        _rsOffset = Math.max(0, _rsOffset + (Number(dir) || 0) * _RS_LIMIT);
-        repairScanFetch();
+        if (_rsInFlight || _rsChangingControl) return;
+        const offset = _rsOffset + dir * _RS_LIMIT;
+        if (offset < 0 || offset >= _rsTotal) return;
+        _rsOffset = offset;
+        return repairScanFetch();
     }
 
     window.repairScanRefresh = repairScanRefresh;

@@ -276,6 +276,7 @@ def test_history_route_contract(monkeypatch):
         'window_open': False, 'control': None,
         'timezone': 'America/New_York', 'running': True,
         'next_window_at': datetime(2026, 11, 2, tzinfo=zone).timestamp(),
+        'target_window_start': datetime(2026, 11, 2, tzinfo=zone).timestamp(),
         'library_total': 4, 'checked_ever': 1, 'oldest_check_at': 42,
     }
     [run] = data['runs']
