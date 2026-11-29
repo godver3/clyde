@@ -236,6 +236,11 @@ class MaintenanceTasks:
         conn = get_db_connection()
         cursor = conn.cursor()
         reconciled_count = 0
+        # Debrid/Plex/filesystem side effects found while the transaction is open are
+        # collected here and run only after conn.commit(): they can take many seconds
+        # (debrid retries, Plex calls) and must not hold the sqlite write lock, and a
+        # rollback must not leave them already done.
+        _recon_effects = []
         deleted_count_filepath = 0 # Renamed for clarity
         deleted_count_semantic = 0 # For the new deduplication step
         now_str = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
@@ -337,7 +342,8 @@ class MaintenanceTasks:
             if items_to_update:
                 try:
                     promoted_rows = cursor.execute(
-                        f"SELECT id, type, imdb_id, season_number, episode_number, filled_by_torrent_id, version "
+                        f"SELECT id, type, imdb_id, season_number, episode_number, filled_by_torrent_id, version, "
+                        f"location_on_disk, original_path_for_symlink "
                         f"FROM media_items WHERE id IN ({','.join(['?']*len(items_to_update))})",
                         items_to_update
                     ).fetchall()
@@ -376,6 +382,29 @@ class MaintenanceTasks:
                                 else:
                                     logging.error(f"[{log_tag}] Failed to remove torrent {old_torrent_id}: {_debrid_err}")
 
+                    def _recon_norm(path):
+                        return _os_recon.path.normpath(str(path)) if path else None
+
+                    # Files the promoted (replacement) rows use right now. A template without
+                    # {original_filename} puts the replacement at the old symlink path, and a
+                    # re-grab can reuse the old mount file; unlinking those would delete the
+                    # replacement itself (same guard as utilities/post_processing.py).
+                    _recon_live_paths = set()
+                    for _pr in promoted_rows:
+                        for _col in ('location_on_disk', 'original_path_for_symlink'):
+                            _np = _recon_norm(_pr[_col])
+                            if _np:
+                                _recon_live_paths.add(_np)
+
+                    def _recon_plex_remove(log_tag, old_id, title, path, ep_title):
+                        try:
+                            if not remove_file_from_plex(title or '', path, ep_title):
+                                logging.warning(f"[{log_tag}] Direct Plex removal failed for item {old_id}, will scan+empty trash")
+                            else:
+                                logging.info(f"[{log_tag}] Removed item {old_id} from Plex")
+                        except Exception as _plex_err:
+                            logging.warning(f"[{log_tag}] Plex removal error for item {old_id}: {_plex_err}")
+
                     def _recon_unlink_old_files(old_row, log_tag, old_id):
                         """Directly unlink the old symlink and original mount file - the DB-row
                         deletion below never touched the filesystem on its own, and provider
@@ -385,6 +414,12 @@ class MaintenanceTasks:
                             return
                         location_on_disk = old_row['location_on_disk']
                         original_path = old_row['original_path_for_symlink']
+                        if _recon_norm(location_on_disk) in _recon_live_paths:
+                            logging.info(f"[{log_tag}] Keeping {location_on_disk}: the replacement for item {old_id} uses the same path")
+                            location_on_disk = None
+                        if _recon_norm(original_path) in _recon_live_paths:
+                            logging.info(f"[{log_tag}] Keeping {original_path}: the replacement for item {old_id} uses the same file")
+                            original_path = None
                         try:
                             if location_on_disk and _os_recon.path.islink(location_on_disk):
                                 _os_recon.unlink(location_on_disk)
@@ -446,21 +481,15 @@ class MaintenanceTasks:
                                 if _sibs:
                                     logging.info(f"[{log_tag}] Skipping debrid removal of {old_torrent_id} for replaced item {old_id} — {_sibs} sibling(s) still active")
                                 else:
-                                    _recon_remove_old_provider_entry(old_torrent_id, removal_reason, log_tag, old_id)
+                                    _recon_effects.append(lambda a=(old_torrent_id, removal_reason, log_tag, old_id): _recon_remove_old_provider_entry(*a))
                             if old_id not in items_to_delete_filepath and old_id not in items_to_update:
                                 # Plex removal
                                 _old_path = old_item['location_on_disk'] or old_item['filled_by_file']
                                 if _old_path:
                                     _ep_title = old_item['episode_title'] if promoted['type'] == 'episode' else None
-                                    try:
-                                        if not remove_file_from_plex(old_item['title'] or '', _old_path, _ep_title):
-                                            logging.warning(f"[{log_tag}] Direct Plex removal failed for item {old_id}, will scan+empty trash")
-                                        else:
-                                            logging.info(f"[{log_tag}] Removed item {old_id} from Plex")
-                                    except Exception as _plex_err:
-                                        logging.warning(f"[{log_tag}] Plex removal error for item {old_id}: {_plex_err}")
+                                    _recon_effects.append(lambda a=(log_tag, old_id, old_item['title'], _old_path, _ep_title): _recon_plex_remove(*a))
                                     _recon_plex_paths.add(_os_recon.path.dirname(_old_path))
-                                _recon_unlink_old_files(old_item, log_tag, old_id)
+                                _recon_effects.append(lambda a=(old_item, log_tag, old_id): _recon_unlink_old_files(*a))
                                 ids_to_delete_replace.add(old_id)
                                 logging.info(f"[{log_tag}] Queued old {entry_label} entry {old_id} for deletion after replacement")
 
@@ -509,19 +538,13 @@ class MaintenanceTasks:
                                             if _sw_sibs:
                                                 logging.info(f"[REPLACE_SEASON] Skipping debrid removal of {_st} for stale item {_sid} — {_sw_sibs} sibling(s) still active")
                                             else:
-                                                _recon_remove_old_provider_entry(_st, 'Replaced by new season pack', 'REPLACE_SEASON', _sid)
+                                                _recon_effects.append(lambda a=(_st, 'Replaced by new season pack', 'REPLACE_SEASON', _sid): _recon_remove_old_provider_entry(*a))
                                         _sw_path = _sr['location_on_disk'] or _sr['filled_by_file']
                                         if _sw_path:
-                                            try:
-                                                if not remove_file_from_plex(_sr['title'] or '', _sw_path, _sr['episode_title']):
-                                                    logging.warning(f"[REPLACE_SEASON] Direct Plex removal failed for stale item {_sid}")
-                                                else:
-                                                    logging.info(f"[REPLACE_SEASON] Removed stale item {_sid} from Plex")
-                                            except Exception as _pe:
-                                                logging.warning(f"[REPLACE_SEASON] Plex removal error for stale item {_sid}: {_pe}")
+                                            _recon_effects.append(lambda a=('REPLACE_SEASON', _sid, _sr['title'], _sw_path, _sr['episode_title']): _recon_plex_remove(*a))
                                             _recon_plex_paths.add(_os_recon.path.dirname(_sw_path))
                                             _recon_section_types.add('show')
-                                        _recon_unlink_old_files(_sr, 'REPLACE_SEASON', _sid)
+                                        _recon_effects.append(lambda a=(_sr, 'REPLACE_SEASON', _sid): _recon_unlink_old_files(*a))
                                         ids_to_delete_replace.add(_sid)
                                         logging.info(f"[REPLACE_SEASON] Queued stale episode {_sid} for deletion (broader sweep)")
                         elif _sw_info['type'] == 'movie':
@@ -554,19 +577,13 @@ class MaintenanceTasks:
                                         if _sw_sibs:
                                             logging.info(f"[REPLACE_MOVIE] Skipping debrid removal of {_st} for stale item {_sid} — {_sw_sibs} sibling(s) still active")
                                         else:
-                                            _recon_remove_old_provider_entry(_st, 'Replaced by new movie torrent', 'REPLACE_MOVIE', _sid)
+                                            _recon_effects.append(lambda a=(_st, 'Replaced by new movie torrent', 'REPLACE_MOVIE', _sid): _recon_remove_old_provider_entry(*a))
                                     _sw_path = _sr['location_on_disk'] or _sr['filled_by_file']
                                     if _sw_path:
-                                        try:
-                                            if not remove_file_from_plex(_sr['title'] or '', _sw_path, None):
-                                                logging.warning(f"[REPLACE_MOVIE] Direct Plex removal failed for stale item {_sid}")
-                                            else:
-                                                logging.info(f"[REPLACE_MOVIE] Removed stale item {_sid} from Plex")
-                                        except Exception as _pe:
-                                            logging.warning(f"[REPLACE_MOVIE] Plex removal error for stale item {_sid}: {_pe}")
+                                        _recon_effects.append(lambda a=('REPLACE_MOVIE', _sid, _sr['title'], _sw_path, None): _recon_plex_remove(*a))
                                         _recon_plex_paths.add(_os_recon.path.dirname(_sw_path))
                                         _recon_section_types.add('movie')
-                                    _recon_unlink_old_files(_sr, 'REPLACE_MOVIE', _sid)
+                                    _recon_effects.append(lambda a=(_sr, 'REPLACE_MOVIE', _sid): _recon_unlink_old_files(*a))
                                     ids_to_delete_replace.add(_sid)
                                     logging.info(f"[REPLACE_MOVIE] Queued stale movie {_sid} for deletion (broader sweep)")
 
@@ -579,17 +596,21 @@ class MaintenanceTasks:
                         deleted_count_replace = cursor.rowcount
                         logging.info(f"[REPLACE] Deleted {deleted_count_replace} replaced/stale entries. IDs: {_ids_list}")
 
-                    # Scan & empty Plex trash for all affected paths
+                    # Scan & empty Plex trash for all affected paths (after the commit)
                     if _recon_plex_paths:
-                        try:
-                            _sec_type = 'show' if 'show' in _recon_section_types and 'movie' not in _recon_section_types else \
-                                        'movie' if 'movie' in _recon_section_types and 'show' not in _recon_section_types else None
-                            scan_and_empty_plex_trash(paths=list(_recon_plex_paths), section_type=_sec_type)
-                            logging.info(f"[REPLACE] Triggered Plex scan+empty trash for paths: {list(_recon_plex_paths)}")
-                        except Exception as _scan_err:
-                            logging.warning(f"[REPLACE] Plex scan+empty trash failed: {_scan_err}")
+                        def _recon_scan_trash(_paths=list(_recon_plex_paths), _types=set(_recon_section_types)):
+                            try:
+                                _sec_type = 'show' if 'show' in _types and 'movie' not in _types else \
+                                            'movie' if 'movie' in _types and 'show' not in _types else None
+                                scan_and_empty_plex_trash(paths=_paths, section_type=_sec_type)
+                                logging.info(f"[REPLACE] Triggered Plex scan+empty trash for paths: {_paths}")
+                            except Exception as _scan_err:
+                                logging.warning(f"[REPLACE] Plex scan+empty trash failed: {_scan_err}")
+                        _recon_effects.append(_recon_scan_trash)
 
                 except Exception as _replace_err:
+                    # Rows may not have been deleted, so don't act on the half-collected cleanup.
+                    _recon_effects.clear()
                     logging.error(f"[REPLACE] Error in reconciliation replace hook: {_replace_err}")
             # --- End Step 1b ---
 
@@ -801,6 +822,13 @@ class MaintenanceTasks:
                 reconciliation_logger.error(f"Collected-dup cleanup error: {_cd_err}")
 
             conn.commit()
+
+            # The rows are committed (write lock released); now do the slow side effects.
+            for _effect in _recon_effects:
+                try:
+                    _effect()
+                except Exception as _effect_err:
+                    logging.error(f"[REPLACE] Post-commit cleanup step failed: {_effect_err}")
 
             log_parts = []
             if reconciled_count > 0:
