@@ -26,8 +26,8 @@ def admin_required(f):
         return f(*args, **kwargs)
     return decorated_function
 
-def _check_api_token():
-    """Return True if a valid api_token is present in ?token= or Authorization header."""
+def _get_api_token_user():
+    """Return the User matching ?token= or Authorization Bearer header, or None."""
     from routes.auth_routes import User
     token = request.args.get('token', '') or ''
     if not token:
@@ -35,8 +35,16 @@ def _check_api_token():
         if auth.startswith('Bearer '):
             token = auth[7:]
     if not token:
-        return False
-    return User.query.filter_by(api_token=token).first() is not None
+        return None
+    try:
+        return User.query.filter_by(api_token=token).first()
+    except Exception:
+        return None
+
+
+def _check_api_token():
+    """Return True if a valid api_token is present in ?token= or Authorization header."""
+    return _get_api_token_user() is not None
 
 # Requests that need no login when the user system is on: the login flow, static
 # assets, and integrations that bring their own credentials (Overseerr/rclone/Plex
@@ -125,6 +133,28 @@ def onboarding_required(f):
             from routes.onboarding_routes import get_next_onboarding_step
             return redirect(url_for('onboarding.onboarding_step', step=get_next_onboarding_step()))
         return f(*args, **kwargs)
+    return decorated_function
+
+def non_requester_required(f):
+    """Allow admin and regular 'user' roles (session or API token), but deny 'requester'."""
+    @wraps(f)
+    def decorated_function(*args, **kwargs):
+        if not is_user_system_enabled():
+            _rate_limited_log_debug("User system disabled, allowing access")
+            return f(*args, **kwargs)
+        if current_user.is_authenticated:
+            if current_user.role == 'requester':
+                _rate_limited_log_debug("User is a requester, access denied")
+                return redirect(url_for('auth.unauthorized'))
+            return f(*args, **kwargs)
+        token_user = _get_api_token_user()
+        if token_user is not None:
+            if token_user.role == 'requester':
+                _rate_limited_log_debug("API token user is a requester, access denied")
+                return redirect(url_for('auth.unauthorized'))
+            return f(*args, **kwargs)
+        _rate_limited_log_debug("User not authenticated, redirecting to login")
+        return redirect(url_for('auth.login'))
     return decorated_function
 
 def scraper_permission_required(f):

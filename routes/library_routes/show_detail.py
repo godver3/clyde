@@ -2,7 +2,7 @@
 
 from flask import render_template, jsonify, request
 from flask_login import current_user
-from ..models import user_required, onboarding_required
+from ..models import non_requester_required, user_required, onboarding_required
 from database.core import get_db_connection
 from utilities.settings import get_setting
 import logging
@@ -558,7 +558,7 @@ def show_detail_data(media_id):
         }), 500
 
 @library_bp.route('/check_broken_files', methods=['POST'])
-@user_required
+@non_requester_required
 def check_broken_files():
     """
     Check for broken files in the __unplayable__ folder
@@ -617,7 +617,7 @@ def check_broken_files():
         }), 500
 
 @library_bp.route('/move_missing_to_wanted', methods=['POST'])
-@user_required
+@non_requester_required
 def move_missing_to_wanted():
     """
     Move all missing episodes (Blacklisted, Error, Ghostlisted states) to Wanted state

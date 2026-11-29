@@ -1,5 +1,5 @@
 from flask import Blueprint, render_template, jsonify, request, Response, current_app
-from .models import user_required, onboarding_required
+from .models import admin_required, user_required, onboarding_required
 from datetime import datetime, timedelta
 from queues.queue_manager import QueueManager
 import logging
@@ -394,6 +394,7 @@ queue_manager = QueueManager()
 
 
 @queues_bp.route('/api/queue_workers', methods=['POST'])
+@admin_required
 @onboarding_required
 def save_queue_workers():
     """Save queue_pool_workers setting and reinitialize only the APScheduler — no full restart."""

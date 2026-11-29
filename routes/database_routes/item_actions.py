@@ -6,7 +6,7 @@ import logging
 from sqlalchemy import text, inspect
 from routes.extensions import db
 from utilities.settings import get_setting
-from ..models import admin_required, user_required
+from ..models import admin_required, non_requester_required, user_required
 from utilities.plex_functions import remove_file_from_plex, scan_and_empty_plex_trash
 from database.database_reading import get_media_item_by_id
 import os
@@ -197,7 +197,7 @@ def _find_rescrape_candidates(ms_item_id, item_type, season_number=None, episode
         conn.close()
 
 @database_bp.route('/rescrape_item', methods=['POST'])
-@user_required
+@non_requester_required
 def rescrape_item():
     """Move a single Collected/Upgrading item back to Wanted for re-request,
     for use by external clients (e.g. the Plezy companion app) that only know
