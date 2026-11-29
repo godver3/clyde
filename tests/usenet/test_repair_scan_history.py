@@ -1,5 +1,6 @@
 from datetime import datetime
 from time import time
+from types import SimpleNamespace
 from unittest.mock import Mock
 from zoneinfo import ZoneInfo
 
@@ -106,26 +107,119 @@ def test_waiting_for_busy_mount_creates_no_run():
     assert history()[:2] == ([], 0)
 
 
-@pytest.mark.parametrize('failure', [503, 404, RuntimeError('mount failed')])
-def test_failed_pass_records_error(failure, monkeypatch):
+def test_unhandled_error_closes_the_run_without_opening_another_in_the_same_window():
     mount = Mock()
     mount.list_repair_health.return_value = [make_entry('entry')]
     scanner = repair_engine.RollingRepairScan()
     args = ({'nzb': (mount, None)}, lambda: True)
-    if isinstance(failure, Exception):
-        mount.recheck_entry_health.side_effect = failure
-        with pytest.raises(RuntimeError, match='mount failed'):
-            scanner.run(*args, window_start=0)
-    else:
-        mount.recheck_entry_health.return_value = failure
-        ticks = iter([0, 61])
-        monkeypatch.setattr(repair_engine.time, 'monotonic', lambda: next(ticks))
-        monkeypatch.setattr(repair_engine.time, 'sleep', lambda _: None)
-        assert not scanner.run(*args, window_start=0)
+
+    mount.recheck_entry_health.side_effect = RuntimeError('mount failed')
+    with pytest.raises(RuntimeError, match='mount failed'):
+        scanner.run(*args, window_start=0)
     [run], _, _ = history()
     assert run['status'] == 'error'
     assert run['ended_at'] is not None and run['message']
     assert (run['checked'], run['broken'], run['remaining']) == (0, 0, 1)
+
+    mount.recheck_entry_health.side_effect = None
+    mount.recheck_entry_health.return_value = 404
+    assert not scanner.run(*args, window_start=0)
+    assert history()[0] == [run]
+
+
+@pytest.mark.parametrize('failure', [503, 404])
+def test_retries_share_one_history_row_and_new_window_opens_another(failure, monkeypatch):
+    now = time()
+    failed = make_entry('bad')
+    healthy = make_entry('good')
+    mount = Mock()
+    mount.list_repair_health.side_effect = lambda **_: [failed.copy(), healthy.copy()]
+    scanner = repair_engine.RollingRepairScan()
+    args = ({'nzb': (mount, None)}, lambda: True)
+    ticks = iter(range(0, 1000, 61))
+    monkeypatch.setattr(repair_engine.time, 'monotonic', lambda: next(ticks))
+    monkeypatch.setattr(repair_engine.time, 'sleep', lambda _: None)
+
+    def recheck(name, **_):
+        if name == 'bad':
+            return failure
+        healthy['last_checked_at'] += ' fresh'
+        return 202
+
+    mount.recheck_entry_health.side_effect = recheck
+    assert not scanner.run(*args, window_start=now - 60)
+    [first], total, status = history()
+    assert total == 1 and status['running'] and first['ended_at'] is None
+    assert (first['checked'], first['total'], first['remaining']) == (1, 2, 1)
+    for _ in range(3):
+        assert not scanner.run(*args, window_start=now - 60)
+        assert history()[0] == [first]
+
+    assert not scanner.run(*args, window_start=now + 60)
+    [next_run, closed], total, status = history()
+    assert total == 2 and status['running']
+    assert next_run['id'] != first['id'] and next_run['status'] == 'running'
+    assert closed['id'] == first['id'] and closed['status'] == 'window_closed'
+    assert (closed['checked'], closed['total'], closed['remaining']) == (1, 2, 1)
+    assert closed['ended_at'] is not None
+    assert "1 file(s) couldn't be checked" in closed['message']
+
+
+def test_successful_retry_finishes_the_original_row():
+    mount = Mock()
+    entry = make_entry('entry')
+    mount.list_repair_health.side_effect = lambda **_: [entry.copy()]
+    scanner = repair_engine.RollingRepairScan()
+    args = ({'nzb': (mount, None)}, lambda: True)
+    mount.recheck_entry_health.return_value = 404
+    assert not scanner.run(*args, window_start=0)
+    [first], _, _ = history()
+
+    def recheck(*_args, **_kwargs):
+        entry['last_checked_at'] = 'fresh'
+        return 202
+
+    mount.recheck_entry_health.side_effect = recheck
+    assert scanner.run(*args, window_start=0)
+    [finished], total, status = history()
+    assert total == 1 and not status['running']
+    assert finished['id'] == first['id'] and finished['status'] == 'finished'
+    assert (finished['checked'], finished['remaining']) == (1, 0)
+
+
+@pytest.mark.parametrize('window_ended', [True, False])
+def test_idle_retry_row_closes_without_another_scan_pass(window_ended, monkeypatch):
+    pending = []
+    threading = repair_engine._threading
+
+    def capture_thread(*, target, **_):
+        return SimpleNamespace(start=lambda: pending.append(target))
+
+    monkeypatch.setattr(
+        repair_engine, '_threading', SimpleNamespace(Thread=capture_thread, Event=threading.Event),
+    )
+    now = 100
+    monkeypatch.setattr(repair_engine, 'time', SimpleNamespace(time=lambda: now))
+    scanner = repair_engine.RollingRepairScan()
+    scanner.window_end = 200
+    mount = Mock()
+    mount.list_repair_health.return_value = [make_entry('entry')]
+    mount.recheck_entry_health.return_value = 404
+    open_now = True
+
+    assert not scanner.run({'nzb': (mount, None)}, lambda: open_now, window_start=0)
+    assert history()[2]['running']
+    if window_ended:
+        now = 200
+    else:
+        open_now = False
+    [watch] = pending
+    watch()
+
+    [closed], _, status = history()
+    assert not status['running']
+    assert closed['status'] == ('window_closed' if window_ended else 'stopped')
+    assert closed['ended_at'] is not None and closed['remaining'] == 1
 
 
 def test_startup_closes_interrupted_runs_and_prunes_history():

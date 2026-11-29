@@ -103,6 +103,8 @@ def get_repair_scan_history(limit, offset):
         row['by_protocol'] = by_protocol
         row['checked'] = sum(counts['checked'] for counts in by_protocol.values())
         row['broken'] = sum(counts['broken'] for counts in by_protocol.values())
+        if row['status'] == 'window_closed' and row['remaining']:
+            row['message'] += f" {row['remaining']} file(s) couldn't be checked and can be retried next window."
         runs.append(row)
 
     return runs, total, {
