@@ -1573,6 +1573,12 @@ class UsenetTasks:
 
     def task_rolling_repair_scan(self):
         """Dispatch rolling repair without occupying the scheduler executor."""
+        from database.repair_scan import read_repair_scan_control, repair_scan_control_lock
+        from usenet.repair_window import repair_scan_window
+
+        with repair_scan_control_lock:
+            if read_repair_scan_control() is not None and repair_scan_window()[3] is not None:
+                return
         if not repair_window_configured() or not is_within_repair_window():
             return
         if not self._rolling_repair_scan_lock.acquire(blocking=False):
@@ -1597,6 +1603,8 @@ class UsenetTasks:
         """Re-check mount files inside the repair window. Repairs go through the
         established paths: task_nzb_health_check repairs NZBs the mount marks broken,
         and the debrid repair cycle (run here, in-window) repairs debrid torrents."""
+        from database.repair_scan import repair_scan_blocked
+
         bounds = current_repair_window_bounds()
         if bounds is None:
             return
@@ -1608,12 +1616,18 @@ class UsenetTasks:
 
         task_name = 'task_rolling_repair_scan'
 
-        def window_open():
+        def window_active():
             return (not self._stopping and self.scheduler is scheduler and scheduler.running
                     and window_start <= time() < window_end
                     and task_name in self.enabled_tasks
                     and task_name not in self.paused_jobs_by_queue
                     and repair_window_configured() and is_within_repair_window())
+
+        def window_open():
+            return window_active() and not repair_scan_blocked(window_start)
+
+        if not window_open():
+            return
 
         debrid_state = {'broken_seen': False, 'last_run': 0.0}
 
@@ -1636,6 +1650,7 @@ class UsenetTasks:
                 logging.info('[RepairScan] Debrid repair cycle: %s', summary)
             except Exception as exc:
                 logging.error('[RepairScan] Debrid repair cycle failed: %s', exc, exc_info=True)
+            return True
 
         def debrid_broken(entry):
             debrid_state['broken_seen'] = True
@@ -1663,8 +1678,8 @@ class UsenetTasks:
 
         if 'torrent' in sources and getattr(self, '_debrid_cycle_window', None) != bounds:
             # Debrid files already marked broken (e.g. during the day) wait for the window.
-            self._debrid_cycle_window = bounds
-            run_debrid_cycle(force=True)
+            if run_debrid_cycle(force=True):
+                self._debrid_cycle_window = bounds
 
         window_key = (bounds, tuple(
             (protocol, type(client), getattr(client, 'base_url', None))
@@ -1674,11 +1689,12 @@ class UsenetTasks:
             if not hasattr(self, '_rolling_repair_scan'):
                 self._rolling_repair_scan = RollingRepairScan()
             self._rolling_repair_scan.window_end = window_end
+            self._rolling_repair_scan.window_active = window_active
             finished = self._rolling_repair_scan.run(
                 sources, window_open, window_start=window_start, between_checks=run_debrid_cycle,
             )
-            if debrid_state['broken_seen']:
-                run_debrid_cycle(force=True)
+            if debrid_state['broken_seen'] and not run_debrid_cycle(force=True):
+                self._debrid_cycle_window = None
             if finished:
                 self._completed_rolling_window = window_key
 

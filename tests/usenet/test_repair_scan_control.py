@@ -1,0 +1,227 @@
+from datetime import datetime, timezone
+import json
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+from flask import Flask
+import pytest
+
+import database  # noqa: F401 (preserve application import order)
+from database import repair_scan
+from queues.runner import usenet_tasks
+from routes.debrid_manager_routes import debrid_manager_bp
+from usenet import debrid_repair_engine, repair_engine, repair_window
+from usenet.builtin_client import BuiltinClient
+
+
+API = '/debrid_manager/api/repair/scan'
+
+
+@pytest.fixture
+def scan(monkeypatch, tmp_path):
+    monkeypatch.setenv('USER_DB_CONTENT', str(tmp_path))
+    repair_scan.create_repair_scan_table()
+    state = SimpleNamespace(now=datetime(2026, 11, 29, 12, tzinfo=timezone.utc))
+    state.settings = {'window_start': '23:00', 'window_end': '05:00'}
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz):
+            return state.now.astimezone(tz)
+
+    monkeypatch.setattr(repair_window, 'datetime', Clock)
+    monkeypatch.setattr('metadata.metadata._get_local_timezone', lambda: timezone.utc)
+    monkeypatch.setattr('utilities.settings.get_setting', lambda _, key, default=None: state.settings.get(key, default))
+    monkeypatch.setattr(usenet_tasks, 'time', lambda: state.now.timestamp())
+    monkeypatch.setattr(repair_engine, 'wall_time', lambda: state.now.timestamp())
+    monkeypatch.setattr(repair_scan, 'clock', SimpleNamespace(time=lambda: state.now.timestamp()))
+
+    app = Flask(__name__)
+    app.register_blueprint(debrid_manager_bp, url_prefix='/debrid_manager')
+    client = app.test_client()
+    state.control = lambda action: client.post(f'{API}/control', json={'action': action})
+    state.history = lambda: client.get(f'{API}/runs').get_json()
+    state.control_file = tmp_path / 'repair_scan_control.json'
+
+    state.runner = usenet_tasks.UsenetTasks()
+    state.runner.scheduler = SimpleNamespace(running=True)
+    state.runner._stopping = False
+    state.runner.enabled_tasks = {'task_rolling_repair_scan'}
+    state.runner.paused_jobs_by_queue = set()
+    monkeypatch.setattr(usenet_tasks, 'Thread', lambda *, target, **_: SimpleNamespace(start=target))
+    monkeypatch.setattr(
+        repair_engine, '_threading',
+        SimpleNamespace(Thread=lambda **_: SimpleNamespace(start=lambda: None),
+                        Event=repair_engine._threading.Event),
+    )
+
+    entries = {
+        name: {'entry_name': name, 'protocol': 'torrent', 'status': 'healthy', 'last_checked_at': 'old'}
+        for name in ('first', 'second')
+    }
+    state.mount = Mock(spec=BuiltinClient)
+    state.mount.CAPABILITIES = BuiltinClient.CAPABILITIES
+    state.mount.list_repair_health.side_effect = lambda **_: [entry.copy() for entry in entries.values()]
+
+    def recheck(name, **_):
+        entries[name]['last_checked_at'] += ' fresh'
+        return 202
+
+    state.recheck = recheck
+    state.mount.recheck_entry_health.side_effect = recheck
+    monkeypatch.setattr(repair_engine, '_client', lambda: state.mount)
+    monkeypatch.setattr(debrid_repair_engine, '_client', lambda: state.mount)
+    state.debrid_cycle = Mock(return_value={})
+    monkeypatch.setattr(debrid_repair_engine, 'run_repair', state.debrid_cycle)
+    return state
+
+
+def test_pause_finishes_in_flight_check_and_resumes_same_row(scan):
+    scan.now = scan.now.replace(hour=23, minute=15)
+
+    def pause_during_first_check(name, **kwargs):
+        response = scan.control('pause').get_json()
+        assert response['success'] and response['status']['window_open']
+        assert not response['status']['running']
+        return scan.recheck(name, **kwargs)
+
+    scan.mount.recheck_entry_health.side_effect = pause_during_first_check
+    scan.runner.task_rolling_repair_scan()
+    [paused] = scan.history()['runs']
+    assert paused['status'] == 'paused' and paused['ended_at'] is None
+    assert paused['message'] == 'Paused by you at 23:15'
+    assert (paused['checked'], paused['remaining']) == (1, 1)
+    scan.runner.task_rolling_repair_scan()
+    scan.mount.recheck_entry_health.assert_called_once_with('first', timeout=30)
+    scan.debrid_cycle.assert_called_once()
+
+    assert scan.control('resume').get_json()['status']['running']
+    [running] = scan.history()['runs']
+    assert running['id'] == paused['id'] and running['status'] == 'running'
+    scan.mount.recheck_entry_health.side_effect = scan.recheck
+    scan.runner.task_rolling_repair_scan()
+    [finished] = scan.history()['runs']
+    assert finished['id'] == paused['id'] and finished['status'] == 'finished'
+    assert (finished['checked'], finished['remaining']) == (2, 0)
+    assert [call.args[0] for call in scan.mount.recheck_entry_health.call_args_list] == ['first', 'second']
+
+
+def test_skip_upcoming_window_expires_and_next_window_runs(scan):
+    opening = scan.now.replace(hour=23)
+    closing = datetime(2026, 11, 30, 5, tzinfo=timezone.utc)
+    response = scan.control('skip').get_json()
+    assert response['status']['control'] == {'action': 'skipped', 'window_start': opening.timestamp()}
+    [skipped] = scan.history()['runs']
+    assert (skipped['status'], skipped['checked']) == ('skipped', 0)
+    assert (skipped['started_at'], skipped['ended_at']) == (opening.timestamp(), closing.timestamp())
+
+    scan.now = opening
+    scan.runner.task_rolling_repair_scan()
+    scan.mount.recheck_entry_health.assert_not_called()
+    scan.debrid_cycle.assert_not_called()
+    assert scan.history()['status']['window_open']
+    assert scan.control('unskip').status_code == 400
+
+    scan.now = closing.replace(hour=23)
+    scan.runner.task_rolling_repair_scan()
+    history = scan.history()
+    assert not scan.control_file.exists() and history['status']['control'] is None
+    assert [row['status'] for row in history['runs']] == ['finished', 'skipped']
+    assert scan.mount.recheck_entry_health.call_count == 2
+    scan.debrid_cycle.assert_called_once()
+
+
+def test_pause_survives_restart_and_preserves_progress(scan):
+    scan.now = scan.now.replace(hour=23)
+
+    def recheck(name, **kwargs):
+        assert scan.control('pause').status_code == 200
+        return scan.recheck(name, **kwargs)
+
+    scan.mount.recheck_entry_health.side_effect = recheck
+    scan.runner.task_rolling_repair_scan()
+    [paused] = scan.history()['runs']
+    repair_scan.create_repair_scan_table()
+    del scan.runner._rolling_repair_scan
+    assert json.loads(scan.control_file.read_text()) == {
+        'window_start': scan.now.timestamp(), 'action': 'paused', 'at': scan.now.timestamp(),
+    }
+    scan.runner.task_rolling_repair_scan()
+    assert scan.mount.recheck_entry_health.call_count == 1
+    assert scan.history()['runs'] == [paused]
+    assert scan.control('resume').get_json()['status']['control'] is None
+    scan.mount.recheck_entry_health.side_effect = scan.recheck
+    scan.runner.task_rolling_repair_scan()
+    [finished] = scan.history()['runs']
+    assert (finished['id'], finished['status'], finished['checked']) == (paused['id'], 'finished', 2)
+
+
+def test_paused_idle_window_closes_and_unblocks_later_windows(scan):
+    scan.now = scan.now.replace(hour=23)
+    assert scan.control('pause').status_code == 200
+    scan.now = datetime(2026, 11, 30, 5, tzinfo=timezone.utc)
+    scan.runner.task_rolling_repair_scan()
+    assert not scan.control_file.exists()
+    [closed] = scan.history()['runs']
+    assert closed['status'] == 'window_closed' and closed['ended_at'] is not None
+    assert 'while the scan was paused' in closed['message']
+    assert scan.history()['status']['control'] is None
+
+
+def test_resuming_idle_pause_reuses_history_row(scan):
+    scan.now = scan.now.replace(hour=23)
+    assert scan.control('pause').status_code == 200
+    [paused] = scan.history()['runs']
+    scan.runner.task_rolling_repair_scan()
+    scan.debrid_cycle.assert_not_called()
+    assert scan.control('resume').status_code == 200
+    scan.runner.task_rolling_repair_scan()
+    [finished] = scan.history()['runs']
+    assert finished['id'] == paused['id']
+    assert (finished['status'], finished['checked'], finished['total']) == ('finished', 2, 2)
+
+
+def test_skip_during_run_keeps_original_row_and_in_flight_result(scan):
+    scan.now = scan.now.replace(hour=23)
+
+    def skip(name, **kwargs):
+        [running] = scan.history()['runs']
+        assert scan.control('skip').status_code == 200
+        [skipped] = scan.history()['runs']
+        assert skipped['id'] == running['id'] and skipped['ended_at'] == scan.now.timestamp()
+        return scan.recheck(name, **kwargs)
+
+    scan.mount.recheck_entry_health.side_effect = skip
+    scan.runner.task_rolling_repair_scan()
+    [skipped] = scan.history()['runs']
+    assert (skipped['status'], skipped['checked'], skipped['remaining']) == ('skipped', 1, 1)
+    scan.mount.recheck_entry_health.assert_called_once()
+
+
+def test_api_validation_and_undo_skip(scan):
+    for action, message in (
+        (None, 'Choose'),
+        ('invalid', 'Choose'),
+        (['skip'], 'Choose'),
+        ('pause', 'only pause'),
+        ('resume', 'only resume'),
+        ('unskip', 'only undo'),
+    ):
+        response = scan.control(action)
+        assert response.status_code == 400 and message in response.get_json()['error']
+    status = scan.control('skip').get_json()['status']
+    assert status == scan.history()['status']
+    assert scan.control('skip').status_code == 400
+    assert scan.control('unskip').get_json()['status']['control'] is None
+    assert scan.history()['runs'] == []
+
+    scan.now = scan.now.replace(hour=23)
+    assert scan.control('resume').status_code == 400
+    assert scan.control('pause').status_code == 200
+    assert scan.control('pause').status_code == 400
+    assert scan.control('unskip').status_code == 400
+    assert scan.control('skip').status_code == 200
+    assert scan.control('resume').status_code == 400
+    scan.settings.clear()
+    response = scan.control('skip')
+    assert response.status_code == 400 and 'Set a repair window' in response.get_json()['error']

@@ -7,13 +7,15 @@
     let _rsOffset = 0;
     let _rsTotal = 0;
     let _rsLoaded = false;
-    let _rsInFlight = false;
-    let _rsLastRunning = false;
+    let _rsInFlight = null;
+    let _rsChangingControl = false;
 
     const _RS_RESULT_META = {
         window_closed: { label: 'Window closed',     cls: 'rs-badge-window_closed' },
         finished:      { label: 'Library pass done', cls: 'rs-badge-finished' },
         running:       { label: 'Running',           cls: 'rs-badge-running' },
+        paused:        { label: 'Paused',            cls: 'rs-badge-paused' },
+        skipped:       { label: 'Skipped',           cls: 'rs-badge-skipped' },
         stopped:       { label: 'Stopped',           cls: 'rs-badge-stopped' },
         error:         { label: 'Error',             cls: 'rs-badge-error' },
     };
@@ -68,6 +70,32 @@
     function _rsRenderStatus(root, st) {
         const runningEl = root.querySelector('[data-rs="running"]');
         if (runningEl) runningEl.style.display = st.running ? 'inline-flex' : 'none';
+
+        const control = st.control?.action;
+        const controlState = root.querySelector('[data-rs="control-state"]');
+        const controlLabel = control === 'paused' ? 'Paused' : (control === 'skipped' ? 'Skipped' : '');
+        controlState.hidden = !controlLabel;
+        controlState.textContent = controlLabel && !st.window_open ? 'Next window skipped' : controlLabel;
+        controlState.className = controlLabel ? 'rs-badge rs-badge-' + control : '';
+        const controls = root.querySelector('[data-rs="controls"]');
+        controls.replaceChildren();
+        const addButton = (action, label) => {
+            const button = document.createElement('button');
+            button.type = 'button';
+            button.className = 'un-btn';
+            button.textContent = label;
+            button.disabled = _rsChangingControl;
+            button.addEventListener('click', () => _rsChangeControl(action, label));
+            controls.append(button);
+        };
+        if (st.window_open && control !== 'skipped') {
+            if (control === 'paused') addButton('resume', 'Resume');
+            else addButton('pause', 'Pause tonight');
+            addButton('skip', 'Skip tonight');
+        } else if (!st.window_open && st.configured) {
+            if (control === 'skipped') addButton('unskip', 'Undo skip');
+            else addButton('skip', 'Skip next window');
+        }
 
         const windowEl = root.querySelector('[data-rs="window"]');
         if (windowEl) {
@@ -130,7 +158,7 @@
             const ended = _rsEsc(_rsFmtDateTime(r.ended_at));
 
             const statusKey = String(r.status || '');
-            const meta = _RS_RESULT_META[statusKey] || {
+            const meta = Object.hasOwn(_RS_RESULT_META, statusKey) ? _RS_RESULT_META[statusKey] : {
                 label: statusKey || '—',
                 cls: 'rs-badge-other',
             };
@@ -201,17 +229,20 @@
         _rsTotal = Number(data.total) || 0;
         const st = (data.status && typeof data.status === 'object') ? data.status : {};
         const runs = Array.isArray(data.runs) ? data.runs : [];
-        _rsLastRunning = Boolean(st.running);
         _rsRoots().forEach(root => {
             _rsRenderStatus(root, st);
             _rsRenderRuns(root, runs);
         });
     }
 
-    async function repairScanFetch() {
-        if (_rsInFlight || !_rsRoots().length) return;
-        _rsInFlight = true;
+    function repairScanFetch() {
+        if (_rsInFlight || !_rsRoots().length) return _rsInFlight;
         _rsSetLoading();
+        _rsInFlight = _rsLoadHistory().finally(() => { _rsInFlight = null; });
+        return _rsInFlight;
+    }
+
+    async function _rsLoadHistory() {
         try {
             const url = `/debrid_manager/api/repair/scan/runs?limit=${_RS_LIMIT}&offset=${_rsOffset}`;
             const r = await fetch(url);
@@ -223,8 +254,37 @@
         } catch (e) {
             console.warn('[RepairScan] load error:', e);
             _rsRenderError('Nightly scan history unavailable.');
+        }
+    }
+
+    async function _rsChangeControl(action, label) {
+        if (_rsChangingControl || (action === 'skip' && !window.confirm(label + '?'))) return;
+        _rsChangingControl = true;
+        const roots = _rsRoots();
+        roots.forEach(root => {
+            root.querySelector('[data-rs="control-error"]').textContent = '';
+            root.querySelectorAll('[data-rs="controls"] button').forEach(button => { button.disabled = true; });
+        });
+        try {
+            const response = await fetch('/debrid_manager/api/repair/scan/control', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ action }),
+            });
+            const data = await response.json();
+            if (!response.ok || !data.success) throw new Error(data.error || 'Could not change the nightly scan.');
+            _rsOffset = 0;
+        } catch (error) {
+            roots.forEach(root => {
+                root.querySelector('[data-rs="control-error"]').textContent = error.message;
+            });
         } finally {
-            _rsInFlight = false;
+            await _rsInFlight;
+            await repairScanFetch();
+            _rsChangingControl = false;
+            roots.forEach(root => {
+                root.querySelectorAll('[data-rs="controls"] button').forEach(button => { button.disabled = false; });
+            });
         }
     }
 
@@ -247,9 +307,7 @@
         btn.addEventListener('click', () => {
             const tab = btn.dataset.tab;
             if (tab === 'usenet' || tab === 'debrid-repair') {
-                if (!_rsLoaded || _rsLastRunning) {
-                    repairScanFetch();
-                }
+                repairScanFetch();
             }
         });
     });

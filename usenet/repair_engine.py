@@ -239,6 +239,7 @@ class RollingRepairScan:
     """
 
     window_end = None
+    window_active = None
 
     def __init__(self):
         self._pending = None
@@ -246,7 +247,7 @@ class RollingRepairScan:
         self._history_window_start = None
         self._history_window_end = None
         self._run_id = None
-        self._history_remaining = set()
+        self._history_remaining = None
         self._history_watch = None
         self._history_finalized = False
 
@@ -284,7 +285,7 @@ class RollingRepairScan:
             if self._pending_run_id is not None:
                 self._write_history(record_repair_scan_result, self._pending_run_id, check.protocol,
                                     entry.get('status') == 'broken')
-                if self._pending_run_id == self._run_id:
+                if self._pending_run_id == self._run_id and self._history_remaining is not None:
                     self._history_remaining.discard((check.protocol, check.name))
             on_broken = repairs.get(check.protocol)
             if entry.get('status') == 'broken' and on_broken:
@@ -298,10 +299,19 @@ class RollingRepairScan:
         return True
 
     def _wait_for_check(self, repairs, listings, window_open):
-        while self._pending and window_open():
-            if self._finish_check(repairs, listings, window_open):
+        from database.repair_scan import repair_scan_control_lock, repair_scan_blocked
+
+        def can_finish():
+            with repair_scan_control_lock:
+                return window_open() or (
+                    self.window_active is not None and self.window_active()
+                    and repair_scan_blocked(self._history_window_start)
+                )
+
+        while self._pending and can_finish():
+            if self._finish_check(repairs, listings, can_finish):
                 return True
-            if window_open():
+            if can_finish():
                 time.sleep(3)
         return False
 
@@ -322,9 +332,9 @@ class RollingRepairScan:
         self._write_history(finish_repair_scan_run, self._run_id, status, message)
 
     def _watch_history_until_close(self, window_open):
-        from database.repair_scan import finish_repair_scan_run
+        from database.repair_scan import finish_repair_scan_run, repair_scan_blocked, repair_scan_control_lock
 
-        run_id, window_end = self._run_id, self._history_window_end
+        run_id, window_start, window_end = self._run_id, self._history_window_start, self._history_window_end
         if (run_id is None or window_end is None or self._history_finalized
                 or self._history_watch is not None):
             return
@@ -333,12 +343,15 @@ class RollingRepairScan:
         def watch():
             # The dispatcher skips closed windows. This watcher only closes the
             # history row and never dispatches a check or repair.
-            while time.time() < window_end and window_open():
+            while not cancelled.is_set():
+                with repair_scan_control_lock:
+                    if time.time() >= window_end or not (window_open() or repair_scan_blocked(window_start)):
+                        if not cancelled.is_set():
+                            self._write_history(finish_repair_scan_run, run_id, *self._stop_status(window_end))
+                        return
                 delay = max(0, min(5, window_end - time.time()))
                 if cancelled.wait(delay):
                     return
-            if not cancelled.is_set():
-                self._write_history(finish_repair_scan_run, run_id, *self._stop_status(window_end))
 
         _threading.Thread(target=watch, name='repair-scan-history', daemon=True).start()
 
@@ -347,32 +360,47 @@ class RollingRepairScan:
 
         between_checks() runs after each finished check (e.g. to start a repair cycle).
         """
+        from database.repair_scan import repair_scan_blocked, repair_scan_control_lock
+
         if self._history_window_start != window_start:
             self._close_history(*self._stop_status(self._history_window_end))
             self._history_window_start = window_start
             self._history_window_end = self.window_end
             self._run_id = None
+            self._history_remaining = None
             self._history_watch = None
             self._history_finalized = False
 
-        self._interrupted = False
         try:
             complete = self._run(sources, window_open, window_start, between_checks)
         except Exception:
-            self._close_history('error', 'The scan encountered an error.')
+            with repair_scan_control_lock:
+                if repair_scan_blocked(window_start):
+                    self._watch_history_until_close(window_open)
+                else:
+                    self._close_history('error', 'The scan encountered an error.')
             raise
 
-        if complete:
-            self._close_history('finished', 'All listed entries checked for this window.')
-        elif self._interrupted or not window_open():
-            self._close_history(*self._stop_status(self._history_window_end))
-        else:
-            self._watch_history_until_close(window_open)
+        with repair_scan_control_lock:
+            if repair_scan_blocked(window_start):
+                self._watch_history_until_close(window_open)
+                return False
+            if complete:
+                self._close_history('finished', 'All listed entries checked for this window.')
+            elif not window_open():
+                self._close_history(*self._stop_status(self._history_window_end))
+            else:
+                self._watch_history_until_close(window_open)
         return complete
 
     def _run(self, sources, window_open, window_start, between_checks):
-        from database.repair_scan import load_repair_scan_checks, start_repair_scan_run
+        from database.repair_scan import (
+            get_active_repair_scan_run, load_repair_scan_checks, repair_scan_control_lock,
+            start_repair_scan_run,
+        )
 
+        if self._run_id is None and window_open():
+            self._run_id = self._write_history(get_active_repair_scan_run, window_start)
         repairs = {protocol: repair for protocol, (_, repair) in sources.items()}
         listings = {}
         self._wait_for_check(repairs, listings, window_open)
@@ -413,13 +441,11 @@ class RollingRepairScan:
         done = 0
 
         def closed():
-            self._interrupted = True
-            logger.info('[RepairScan] Window closed after %d check(s); %d left for the next window',
+            logger.info('[RepairScan] Dispatch stopped after %d check(s); %d remaining',
                         done, total - done)
             return False
 
         previous_client = None
-        history_started = self._run_id is not None
         for _, protocol, name in sorted(candidates):
             if not window_open():
                 return closed()
@@ -437,12 +463,15 @@ class RollingRepairScan:
             if _health_check_active(entry):
                 complete = False
                 continue
-            if not window_open():
-                return closed()
-            if not history_started:
-                history_started = True
-                self._run_id = self._write_history(start_repair_scan_run, library_total, total)
-                self._history_remaining = {(kind, entry_name) for _, kind, entry_name in candidates}
+            with repair_scan_control_lock:
+                if not window_open():
+                    return closed()
+                if self._history_remaining is None:
+                    active_run = self._run_id or self._write_history(get_active_repair_scan_run, window_start)
+                    self._run_id = self._write_history(
+                        start_repair_scan_run, library_total, total, window_start, active_run,
+                    )
+                    self._history_remaining = {(kind, entry_name) for _, kind, entry_name in candidates}
             logger.info('[RepairScan] Checking %s (%d/%d)', name, done + 1, total)
             status = (client.recheck_entry_health(name, timeout=30, job_id=entry['job_id'])
                       if entry.get('job_id') else client.recheck_entry_health(name, timeout=30))
