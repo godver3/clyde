@@ -218,11 +218,12 @@ _SPECS = [
     TaskSpec('task_nzb_health_check', 'Watch usenet downloads', 'usenet', 10, executor='queue'),
     TaskSpec('task_nzb_playback_repair_completion', 'Finish playback repairs', 'usenet', 15),
     TaskSpec('task_nzb_playback_cleanup_retry', 'Retry old-file cleanup after repairs', 'usenet', 20 * 60),
-    # Broken usenet files are repaired within minutes by task_nzb_health_check (it polls the
-    # provider's broken list every 5 min) and the playback-repair path; this is the monthly
-    # full re-check that catches old files whose articles have since expired.
+    # The broken-list watcher handles day-to-day NZB repairs. These scans retain
+    # their legacy cadence when no repair window is configured. The windowed
+    # scanner checks both protocols on one worker.
     TaskSpec('task_repair_broken_nzbs', 'Scheduled repair scan', 'usenet', 30 * DAY),
     TaskSpec('task_repair_broken_debrids', 'Repair broken debrid files', 'usenet', 6 * HOUR),
+    TaskSpec('task_rolling_repair_scan', 'Rolling repair scan', 'usenet', 30, INTERNAL),
     TaskSpec('task_sync_cli_mount_changes', 'Sync changes from cli_mount', 'usenet', 300),
     TaskSpec('task_push_pending_climount_tags', 'Push tags to cli_mount', 'usenet', 300),
 

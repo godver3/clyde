@@ -1189,7 +1189,9 @@ def run_repair(triggered_by: str = 'scheduled', version_override: str = None) ->
             broken_files = entry.get('broken_files') or []
             info_hash = (entry.get('info_hash') or entry.get('hash') or
                          (broken_files[0].get('info_hash') if broken_files else '') or '')
-            failure_reason = entry.get('failure_reason') or (broken_files[0].get('failure_reason') if broken_files else '') or ''
+            failure_reason = (entry.get('failure_reason')
+                              or (broken_files[0].get('reason') or broken_files[0].get('failure_reason') if broken_files else '')
+                              or '')
 
             if not entry_name:
                 logger.debug('[DebridRepair] Skipping entry with no name')

@@ -3,7 +3,7 @@ import re
 from typing import List, Dict, Any, Tuple, Optional
 from fuzzywuzzy import fuzz
 from utilities.settings import get_setting
-from scraper.functions.similarity_checks import normalize_title
+from scraper.functions.similarity_checks import normalize_title, provider_title_search_key
 from scraper.functions.file_processing import parse_size, calculate_bitrate
 from scraper.functions.other_functions import smart_search
 from scraper.functions.adult_terms import adult_terms
@@ -352,7 +352,8 @@ def filter_results(
     check_pack_wantedness: bool = False,
     current_scrape_target_version: Optional[str] = None,
     original_episode: Optional[int] = None,
-    original_season: Optional[int] = None  # Original TVDB season before XEM remapping
+    original_season: Optional[int] = None,  # Original TVDB season before XEM remapping
+    excluded_movie_alias: Optional[str] = None,
 ) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
 
     # --- START Logging for season_episode_counts ---
@@ -414,6 +415,15 @@ def filter_results(
     normalized_base_title = (
         normalize_title(_TRAILING_COUNTRY_TAG.sub('', title)).lower() if query_country_tag else None
     )
+    excluded_alias_key = provider_title_search_key(excluded_movie_alias, year) if excluded_movie_alias else None
+
+    def is_excluded_alias(alias):
+        return excluded_alias_key is not None and provider_title_search_key(alias, year) == excluded_alias_key
+
+    if excluded_movie_alias:
+        matching_aliases = [alias for alias in (matching_aliases or []) if not is_excluded_alias(alias)]
+        if translated_title and is_excluded_alias(translated_title):
+            translated_title = None
     normalized_aliases = [normalize_title(alias).lower() for alias in (matching_aliases or [])]
     normalized_translated_title = normalize_title(translated_title).lower() if translated_title else None
     
@@ -854,9 +864,8 @@ def filter_results(
                                 orig_title_list = [str(orig_title_val)]
 
                             existing_orig_list = item_aliases.get('original_title', [])
-                            # Merge and ensure uniqueness later in dedup step
-                            existing_orig_list.extend(orig_title_list)
-                            item_aliases['original_title'] = existing_orig_list
+                            # Keep the API alias cache untouched for the next result.
+                            item_aliases = {**item_aliases, 'original_title': [*existing_orig_list, *orig_title_list]}
             except Exception as meta_err:
                 logging.warning(f"Failed to fetch original_title for {imdb_id}: {meta_err}")
 
@@ -877,8 +886,9 @@ def filter_results(
                     else set(re.findall(r'[a-z0-9]+', season_title))
                 )
 
-            # Deduplicate and log aliases
-            item_aliases = {k: list(set(v)) for k, v in item_aliases.items()}
+            # Drop ambiguous provider spellings from every API alias category.
+            item_aliases = {k: [alias for alias in set(v) if not is_excluded_alias(alias)]
+                            for k, v in item_aliases.items()}
             
             # --- Language Code Detection (after API aliases are fetched) ---
             # Check for language codes in original title, matching_aliases, and API aliases

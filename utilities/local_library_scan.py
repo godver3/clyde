@@ -8,6 +8,8 @@ import re
 from datetime import datetime
 import time
 import threading
+from collections import OrderedDict
+from functools import lru_cache
 from database.database_writing import update_media_item_state, update_media_item
 from utilities.post_processing import handle_state_change
 from database.symlink_verification import add_symlinked_file_for_verification, add_path_for_removal_verification, remove_verification_by_media_item_id
@@ -1089,6 +1091,30 @@ def _get_video_extensions() -> set:
     return {'.mkv', '.mp4', '.avi', '.mov', '.wmv', '.flv', '.webm', '.m4v', '.mpg', '.mpeg', '.ts', '.m2ts'}
 
 
+_VIDEO_FOLDER_CACHE_TTL = 600
+_VIDEO_FOLDER_CACHE_MAXSIZE = 64
+_video_folder_cache: OrderedDict[str, Tuple[float, Tuple[str, ...]]] = OrderedDict()
+_video_folder_cache_lock = threading.Lock()
+_MULTIFILE_LOG_EXAMPLES = 5
+
+
+@lru_cache(maxsize=8192)
+def _multifile_episode_numbers(filename: str) -> Tuple[Optional[int], Optional[int]]:
+    # The shared PTT cache is smaller than some packs. Keep just the fields this scan needs.
+    parsed = parse_with_ptt(filename)
+    season = parsed.get('season')
+    episode = parsed.get('episode')
+    if season is None:
+        seasons = parsed.get('seasons') or []
+        season = seasons[0] if seasons else None
+    if episode is None:
+        episodes = parsed.get('episodes') or []
+        episode = episodes[0] if episodes else None
+    if season is None or episode is None:
+        return None, None
+    return int(season), int(episode)
+
+
 def _other_episode_owning_file(conn, item: Dict[str, Any], filename: str) -> Optional[tuple]:
     """(id, season, episode) of another episode of the same show whose file
     this is, or None.
@@ -1141,33 +1167,54 @@ def _find_all_video_files_in_folder(folder_path: str, primary_file: str) -> List
         List of full paths to all video files in the folder
     """
     video_extensions = _get_video_extensions()
-    video_files = []
+    primary_is_video = os.path.splitext(primary_file or '')[1].lower() in video_extensions
+    with _video_folder_cache_lock:
+        cached = _video_folder_cache.get(folder_path)
+        # A newly visible primary can arrive alongside other videos in this folder.
+        if (cached is not None and time.monotonic() - cached[0] < _VIDEO_FOLDER_CACHE_TTL
+                and (not primary_is_video or primary_file in cached[1])):
+            _video_folder_cache.move_to_end(folder_path)
+            video_files = list(cached[1])
+        else:
+            _video_folder_cache.pop(folder_path, None)
+            video_files = None
 
-    try:
-        if not os.path.isdir(folder_path):
-            logging.debug(f"[MultiFile] Folder path is not a directory: {folder_path}")
+    if video_files is None:
+        video_files = []
+        complete = True
+        try:
+            with os.scandir(folder_path) as entries:
+                for entry in entries:
+                    if os.path.splitext(entry.name)[1].lower() not in video_extensions:
+                        continue
+                    try:
+                        if entry.is_file():
+                            video_files.append(entry.path)
+                    except OSError:
+                        # Match isfile's handling of unreadable entries and retry on the next scan.
+                        complete = False
+        except (FileNotFoundError, NotADirectoryError):
+            logging.debug("[MultiFile] Folder path is not a directory: %s", folder_path)
+            return [primary_file] if primary_file else []
+        except Exception as e:
+            logging.error("[MultiFile] Error scanning folder %s: %s", folder_path, e)
             return [primary_file] if primary_file else []
 
-        for filename in os.listdir(folder_path):
-            file_path = os.path.join(folder_path, filename)
-            if os.path.isfile(file_path):
-                _, ext = os.path.splitext(filename)
-                if ext.lower() in video_extensions:
-                    video_files.append(file_path)
+        if complete:
+            with _video_folder_cache_lock:
+                # Another caller may have refreshed this folder while scandir was running.
+                if folder_path not in _video_folder_cache:
+                    _video_folder_cache[folder_path] = (time.monotonic(), tuple(video_files))
+                    if len(_video_folder_cache) > _VIDEO_FOLDER_CACHE_MAXSIZE:
+                        _video_folder_cache.popitem(last=False)
 
-        if video_files:
-            logging.info(f"[MultiFile] Found {len(video_files)} video file(s) in folder {folder_path}: {[os.path.basename(f) for f in video_files]}")
-        else:
-            # If no video files found but we have the primary file, return it
-            if primary_file:
-                video_files = [primary_file]
+        logging.info("[MultiFile] Found %d video file(s) in folder %s", len(video_files), folder_path)
+        logging.debug("[MultiFile] First %d video names in folder %s: %s",
+                      _MULTIFILE_LOG_EXAMPLES, folder_path,
+                      [os.path.basename(f) for f in video_files[:_MULTIFILE_LOG_EXAMPLES]])
 
-    except Exception as e:
-        logging.error(f"[MultiFile] Error scanning folder {folder_path}: {e}")
-        if primary_file:
-            return [primary_file]
-        return []
-
+    if primary_file and primary_file not in video_files:
+        video_files.append(primary_file)
     return video_files
 
 
@@ -2266,6 +2313,8 @@ def check_local_file_for_item(item: Dict[str, Any], is_webhook: bool = False, ex
                         if additional_files:
                             item_type = item.get('type', 'movie')
                             logging.info(f"[MultiFile] Found {len(additional_files)} additional video file(s) for {item_type} '{item.get('title')}'")
+                            unparsed_count = 0
+                            unparsed_examples = []
 
                             for additional_source_file in additional_files:
                                 additional_filename = os.path.basename(additional_source_file)
@@ -2279,25 +2328,17 @@ def check_local_file_for_item(item: Dict[str, Any], is_webhook: bool = False, ex
                                 # For episodes, verify this is the same episode (alternate version), not a different episode
                                 if item_type == 'episode':
                                     try:
-                                        # Use existing PTT parser to extract season/episode from filename
-                                        parsed = parse_with_ptt(additional_filename)
-                                        # Try singular first, fallback to plural list (consistent with rclone_processing.py)
-                                        # Safely handle empty lists
-                                        seasons = parsed.get('seasons') or []
-                                        episodes = parsed.get('episodes') or []
-                                        parsed_season = parsed.get('season') or (seasons[0] if len(seasons) > 0 else None)
-                                        parsed_episode = parsed.get('episode') or (episodes[0] if len(episodes) > 0 else None)
-
+                                        parsed_season, parsed_episode = _multifile_episode_numbers(additional_filename)
                                         if parsed_season is None or parsed_episode is None:
-                                            logging.warning(f"[MultiFile] Could not parse episode info from filename: {additional_filename}. Skipping.")
+                                            unparsed_count += 1
+                                            if len(unparsed_examples) < _MULTIFILE_LOG_EXAMPLES:
+                                                unparsed_examples.append(additional_filename)
                                             continue
 
                                         current_season = item.get('season_number')
                                         current_episode = item.get('episode_number')
 
                                         # Ensure type consistency for comparison (convert to int)
-                                        if parsed_season is not None: parsed_season = int(parsed_season)
-                                        if parsed_episode is not None: parsed_episode = int(parsed_episode)
                                         if current_season is not None: current_season = int(current_season)
                                         if current_episode is not None: current_episode = int(current_episode)
 
@@ -2317,6 +2358,10 @@ def check_local_file_for_item(item: Dict[str, Any], is_webhook: bool = False, ex
                                                          f"(S{owner[1]}E{owner[2]}), not another version of S{current_season:02d}E{current_episode:02d}")
                                             continue
 
+                                        # The cached listing may outlive a file removed or replaced since the scan.
+                                        if not os.path.isfile(additional_source_file):
+                                            continue
+
                                         logging.info(f"[MultiFile] Processing additional file: {additional_filename} (alternate version of S{current_season:02d}E{current_episode:02d})")
 
                                     except Exception as parse_err:
@@ -2330,23 +2375,9 @@ def check_local_file_for_item(item: Dict[str, Any], is_webhook: bool = False, ex
                                 additional_item = item.copy()
                                 additional_item['filled_by_file'] = additional_filename
 
-                                # For episodes: Re-parse filename to ensure correct season/episode numbers
-                                # This is a safety measure in case the episode check failed or was skipped
                                 if item_type == 'episode':
-                                    try:
-                                        reparsed = parse_with_ptt(additional_filename)
-                                        # Safely handle empty lists
-                                        seasons = reparsed.get('seasons') or []
-                                        episodes = reparsed.get('episodes') or []
-                                        reparsed_season = reparsed.get('season') or (seasons[0] if len(seasons) > 0 else None)
-                                        reparsed_episode = reparsed.get('episode') or (episodes[0] if len(episodes) > 0 else None)
-                                        if reparsed_season is not None:
-                                            additional_item['season_number'] = int(reparsed_season)
-                                        if reparsed_episode is not None:
-                                            additional_item['episode_number'] = int(reparsed_episode)
-                                        logging.debug(f"[MultiFile] Updated additional_item episode numbers from filename: S{additional_item.get('season_number')}E{additional_item.get('episode_number')}")
-                                    except Exception as reparse_err:
-                                        logging.warning(f"[MultiFile] Could not re-parse episode info for {additional_filename}: {reparse_err}")
+                                    additional_item['season_number'] = parsed_season
+                                    additional_item['episode_number'] = parsed_episode
 
                                 # Generate symlink path for this additional file
                                 additional_dest_file = get_symlink_path(additional_item, additional_source_file, skip_jikan_lookup=True)
@@ -2501,6 +2532,10 @@ def check_local_file_for_item(item: Dict[str, Any], is_webhook: bool = False, ex
                                         conn.close()
                                 except Exception as e:
                                     logging.error(f"[MultiFile] Error creating DB entry for {additional_filename}: {e}")
+
+                            if unparsed_count:
+                                logging.info("[MultiFile] Could not parse episode info for %d file(s) for item %s. Examples: %s",
+                                             unparsed_count, item.get('id'), unparsed_examples)
 
                     except Exception as multifile_err:
                         logging.error(f"[MultiFile] Error processing additional files: {multifile_err}")

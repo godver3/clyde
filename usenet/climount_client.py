@@ -871,6 +871,7 @@ class CliMountClient:
                     item['info_hash'] = broken_file.get('info_hash') or health.get('info_hash') or ''
                     item['cli_debrid_id'] = broken_file.get('cli_debrid_id')
                     item['failure_reason'] = broken_file.get('reason') or health.get('failure_reason') or ''
+                    item['via'] = broken_file.get('via') or ''
                     item['hash_is_authoritative'] = bool(item['info_hash'])
                     broken.append(item)
             if self._debrid_naming_enabled():
@@ -958,8 +959,8 @@ class CliMountClient:
         return r.status_code, body
 
     def list_repair_health(self, timeout: int = 60, status: str = '') -> Optional[list]:
-        """Health records (both protocols; optionally only ``status``), or None when the call fails."""
-        params = {'status': status} if status else None
+        """Health records for both protocols. The rolling inventory uses status='all'."""
+        params = {'status': status} if status and status != 'all' else None
         status, body = self._call('get', '/api/repair/health', params=params, timeout=timeout)
         if status != 200 or body is None:
             if status is not None:
@@ -971,7 +972,8 @@ class CliMountClient:
         encoded = urllib.parse.quote(entry_name, safe='')
         return self._call('delete', f'/api/repair/health/{encoded}', timeout=15)[0]
 
-    def recheck_entry_health(self, entry_name: str, timeout: int = 30) -> Optional[int]:
+    def recheck_entry_health(self, entry_name: str, timeout: int = 30, job_id: str = '') -> Optional[int]:
+        # cli_mount health is keyed by entry name; job_id is accepted for parity.
         encoded = urllib.parse.quote(entry_name, safe='')
         return self._call('post', f'/api/repair/health/{encoded}/check', timeout=timeout)[0]
 

@@ -4,9 +4,19 @@ Methods of ProgramRunner (queues/run_program.py), kept here to keep that file ma
 """
 from datetime import datetime
 import logging
+import os
+from threading import Lock, Thread
+from time import time
+
+from usenet.repair_window import (
+    current_repair_window_bounds, is_within_repair_window, next_repair_window_opening,
+    repair_window_configured,
+)
 
 
 class UsenetTasks:
+    _rolling_repair_scan_lock = Lock()
+
     def _retry_inconclusive_nzb_job(
         self,
         adding_queue,
@@ -1161,13 +1171,26 @@ class UsenetTasks:
                         e for e in _broken
                         if (e.get('info_hash') or e.get('hash') or '') not in _inflight_hashes
                     ]
-                    if _truly_broken:
+                    if _truly_broken and is_within_repair_window():
                         logging.warning(
                             f'[NZBHealthCheck] Detected {len(_truly_broken)} broken item(s) '
                             f'(excluded {len(_broken)-len(_truly_broken)} in-flight) — triggering repair'
                         )
                         run_repair(triggered_by='auto_detected')
-                    elif _broken:
+                    elif _truly_broken:
+                        # Outside the repair window, still repair files that broke while
+                        # someone was watching (playback) or about to (prewarm of the next
+                        # episode) — the engine's read-proof sources. Everything else waits.
+                        _playback = [e for e in _truly_broken if e.get('via') in ('playback', 'prewarm')]
+                        if _playback:
+                            logging.warning(
+                                f'[NZBHealthCheck] {len(_playback)} file(s) broke during playback — '
+                                f'repairing now, outside the repair window'
+                            )
+                            run_repair(triggered_by='auto_detected', broken_entries=_playback)
+                        if len(_playback) < len(_truly_broken):
+                            is_within_repair_window(log_prefix='NZBRepair')
+                    elif not _truly_broken:
                         logging.debug(
                             f'[NZBHealthCheck] {len(_broken)} broken item(s) all in-flight — skipping repair'
                         )
@@ -1190,12 +1213,13 @@ class UsenetTasks:
                 self._webdav_repaired_entries = set()  # entries processed this session
             if _now_watcher - self._last_webdav_check_ts >= 30:
                 self._last_webdav_check_ts = _now_watcher
-                import re as _re_wv, os as _os_wv
+                import re as _re_wv
                 from utilities.settings import get_setting as _gs_wv
                 _dcy_data = _gs_wv('Usenet Provider', 'data_path', '/climount_data').rstrip('/')
                 _dcy_log = f'{_dcy_data}/logs/climount.log'
-                if _os_wv.path.isfile(_dcy_log):
-                    _fsize = _os_wv.path.getsize(_dcy_log)
+                _broken_entries = {}
+                if os.path.isfile(_dcy_log):
+                    _fsize = os.path.getsize(_dcy_log)
                     # On first run, skip to end of log — don't reprocess old errors
                     if self._last_webdav_log_pos < 0:
                         self._last_webdav_log_pos = _fsize
@@ -1223,7 +1247,6 @@ class UsenetTasks:
                         _cache_warm_pattern = _re_wv.compile(
                             r'(?:\[dfs\] stream error.*?entry="([^"]+)"|\[manager\] cache warm failed error="read [^/]+/[^/]+/([^/"]+)[^"]*: input/output error")'
                         )
-                        _broken_entries = {}
                         for _m in _dfs_pattern.finditer(_new_lines):
                             _entry_name = _m.group(1).strip()
                             if _entry_name and _entry_name not in _broken_entries and _entry_name not in self._webdav_repaired_entries:
@@ -1238,151 +1261,158 @@ class UsenetTasks:
                             if _entry_name and _entry_name not in _broken_entries and _entry_name not in self._webdav_repaired_entries:
                                 _broken_entries[_entry_name] = 'cache_warm'
 
-                        if _broken_entries:
-                            _webdav_count = sum(1 for v in _broken_entries.values() if v is True)
-                            _cache_count = sum(1 for v in _broken_entries.values() if v == 'cache_warm')
-                            logging.warning(
-                                f'[NZBHealthCheck] Detected {len(_broken_entries)} dead entry(ies) '
-                                f'from cli_mount log ({_webdav_count} ARTICLE_NOT_FOUND, {_cache_count} cache warm I/O error) '
-                                f'— triggering immediate repair'
-                            )
-                            # Trigger repair immediately for these specific entries
-                            try:
-                                from usenet.repair_engine import (
-                                    _find_db_items_by_entry_name,
-                                    _delete_from_provider,
-                                    _move_to_wanted,
-                                    _blacklist_broken_nzb,
-                                    _resolve_info_hash_from_provider,
-                                )
-                                from database.nzb_repair_activity import log_repair_activity
-                                from usenet.repair_engine import _backfill_hash_for_item
-                                for _ename in _broken_entries:
-                                    try:
-                                        # Resolve info_hash for provider deletion
-                                        _ihash = _resolve_info_hash_from_provider(_ename)
-                                        # Find DB items
-                                        from usenet.repair_engine import AMBIGUOUS as _AMBIGUOUS_WD
-                                        _items = _find_db_items_by_entry_name(_ename)
-                                        if _items is _AMBIGUOUS_WD:
-                                            # Multiple versions ambiguously matched — do not delete
-                                            # from provider, a live row we can't identify may need it.
-                                            logging.warning(f'[NZBHealthCheck] {_ename!r} — ambiguous multi-version match, skipping without deleting')
-                                            self._webdav_repaired_entries.add(_ename)
-                                            continue
-                                        _items = [i for i in _items
-                                                  if i.get('state') in ('Collected', 'Checking', 'Upgrading')]
-                                        if not _items:
-                                            # Also try hash lookup
-                                            if _ihash:
-                                                from usenet.repair_engine import _find_db_item_by_info_hash
-                                                _single = _find_db_item_by_info_hash(_ihash)
-                                                if _single and _single.get('state') in ('Collected', 'Checking', 'Upgrading'):
-                                                    _items = [_single]
-                                        # If hash still empty but we have DB items, run targeted backfill
-                                        if not _ihash and _items:
-                                            _ihash = _backfill_hash_for_item(_items[0])
-                                            if _ihash:
-                                                logging.info(f'[NZBHealthCheck] Targeted backfill resolved hash for {_ename!r}: {_ihash!r}')
-                                        if not _items:
-                                            logging.debug(f'[NZBHealthCheck] No DB items for broken webdav entry {_ename!r} — deleting from provider only')
-                                            _delete_from_provider(_ihash, _ename)
-                                            self._webdav_repaired_entries.add(_ename)
-                                            continue
-                                        logging.warning(
-                                            f'[NZBHealthCheck] Immediate repair: {_ename!r} — '
-                                            f'{len(_items)} item(s), hash={_ihash!r}'
-                                        )
-                                        # Blacklist all unique NZB URLs + segment IDs across all items in this entry
-                                        _seen_urls = set()
-                                        for _bi in _items:
-                                            _nzb_url = _bi.get('filled_by_magnet', '') or ''
-                                            _seg_id = _bi.get('nzb_segment_id', '') or ''
-                                            if _nzb_url and _nzb_url not in _seen_urls:
-                                                _blacklist_broken_nzb(_nzb_url, segment_id=_seg_id)
-                                                _seen_urls.add(_nzb_url)
-                                            elif _seg_id and _nzb_url in _seen_urls:
-                                                # URL already seen but still blacklist segment if different item
-                                                from database.not_wanted_magnets import add_to_not_wanted_nzb_segment as _add_seg
-                                                _add_seg(_seg_id)
-                                        # Delete from Plex using folder path directly — works even if Plex never indexed the file.
-                                        # Primary: os.path.dirname(location_on_disk)
-                                        # Fallback: construct path from mount + entry name when location_on_disk is NULL
-                                        try:
-                                            from utilities.plex_functions import scan_and_empty_plex_trash
-                                            from utilities.settings import get_setting as _gs_plx
-                                            import os as _osp
-                                            _seen_folders = set()
-                                            for _dbi in _items:
-                                                _loc = _dbi.get('location_on_disk') or ''
-                                                _is_ep = _dbi.get('type') == 'episode'
-                                                if _loc:
-                                                    _folder = _osp.path.dirname(_loc)
-                                                else:
-                                                    # Fallback: build path from symlink/mount base + entry name
-                                                    _mode = _gs_plx('File Management', 'file_collection_management', 'Plex')
-                                                    if _mode == 'Symlinked/Local':
-                                                        _base = _gs_plx('File Management', 'symlinked_files_path', '').rstrip('/')
-                                                        _sub = 'TV Shows' if _is_ep else 'Movies'
-                                                        _folder = f'{_base}/{_sub}/{_ename}' if _base else ''
-                                                    else:
-                                                        _mount = _gs_plx('Usenet Provider', 'mount_path', '/debrid').rstrip('/')
-                                                        _sub = 'shows' if _is_ep else 'movies'
-                                                        _folder = f'{_mount}/{_sub}/{_ename}' if _mount else ''
-                                                if _folder and _folder not in _seen_folders:
-                                                    _seen_folders.add(_folder)
-                                                    scan_and_empty_plex_trash(
-                                                        paths=[_folder],
-                                                        section_type='show' if _is_ep else 'movie',
-                                                        empty_trash=True,
-                                                    )
-                                                    logging.info(f'[NZBHealthCheck] Plex cleanup via path: {_folder!r}')
-                                        except Exception as _plx_err:
-                                            logging.debug(f'[NZBHealthCheck] Plex path cleanup error: {_plx_err}')
-                                        # Delete from provider once (hash → name search → path fallback)
-                                        _provider_deleted = _delete_from_provider(_ihash, _ename)
-                                        if not _provider_deleted:
-                                            # Path-based deletion fallback: remove file directly from mount
-                                            for _dbi in _items:
-                                                _loc = _dbi.get('location_on_disk', '') or ''
-                                                if _loc and not _provider_deleted:
-                                                    try:
-                                                        import os as _os
-                                                        from utilities.settings import get_setting as _gs
-                                                        _mount = _gs('Usenet Provider', 'mount_path', default='').rstrip('/')
-                                                        if _mount and _loc.startswith('/debrid/'):
-                                                            _rel = _loc[len('/debrid/'):]
-                                                            _full = f'{_mount}/{_rel}'
-                                                            if _os.path.exists(_full):
-                                                                _os.remove(_full)
-                                                                logging.info(f'[NZBHealthCheck] Path-deleted broken file: {_full!r}')
-                                                                _provider_deleted = True
-                                                            else:
-                                                                logging.debug(f'[NZBHealthCheck] Path delete: file not found at {_full!r}')
-                                                    except Exception as _pd_err:
-                                                        logging.debug(f'[NZBHealthCheck] Path delete error for {_loc!r}: {_pd_err}')
-                                        for _dbi in _items:
-                                            _move_to_wanted(_dbi)
-                                            log_repair_activity(
-                                                item_id=_dbi.get('id'),
-                                                title=_dbi.get('title'),
-                                                media_type=_dbi.get('type'),
-                                                season_number=_dbi.get('season_number'),
-                                                episode_number=_dbi.get('episode_number'),
-                                                broken_nzb_id=_ihash,
-                                                broken_nzb_title=_ename,
-                                                outcome='plex_deleted',
-                                                triggered_by='cache_warm_error' if _broken_entries.get(_ename) == 'cache_warm' else 'webdav_error',
-                                            )
-                                        # Mark as handled — avoid infinite re-processing this session
-                                        self._webdav_repaired_entries.add(_ename)
-                                    except Exception as _ename_err:
-                                        logging.error(f'[NZBHealthCheck] Webdav repair error for {_ename!r}: {_ename_err}')
-                                        self._webdav_repaired_entries.add(_ename)
-                            except Exception as _wr_err:
-                                logging.error(f'[NZBHealthCheck] Webdav repair import error: {_wr_err}')
+                # These are streaming errors (someone was playing the file), so they are
+                # playback repairs: repaired right away, never held for the repair window.
+                # Deferring them by entry name for hours risks matching a row that a
+                # manual repair has since given a new, healthy job.
+                if _broken_entries:
+                    self._repair_webdav_entries(_broken_entries)
         except Exception as _watcher_err:
             logging.debug(f'[NZBHealthCheck] Webdav log watcher error: {_watcher_err}')
+
+    def _repair_webdav_entries(self, _broken_entries):
+        _webdav_count = sum(1 for v in _broken_entries.values() if v is True)
+        _cache_count = sum(1 for v in _broken_entries.values() if v == 'cache_warm')
+        logging.warning(
+            f'[NZBHealthCheck] Detected {len(_broken_entries)} dead entry(ies) '
+            f'from cli_mount log ({_webdav_count} ARTICLE_NOT_FOUND, {_cache_count} cache warm I/O error) '
+            f'— triggering immediate repair'
+        )
+        # Trigger repair immediately for these specific entries
+        try:
+            from usenet.repair_engine import (
+                _find_db_items_by_entry_name,
+                _delete_from_provider,
+                _move_to_wanted,
+                _blacklist_broken_nzb,
+                _resolve_info_hash_from_provider,
+            )
+            from database.nzb_repair_activity import log_repair_activity
+            from usenet.repair_engine import _backfill_hash_for_item
+            for _ename in _broken_entries:
+                try:
+                    # Resolve info_hash for provider deletion
+                    _ihash = _resolve_info_hash_from_provider(_ename)
+                    # Find DB items
+                    from usenet.repair_engine import AMBIGUOUS as _AMBIGUOUS_WD
+                    _items = _find_db_items_by_entry_name(_ename)
+                    if _items is _AMBIGUOUS_WD:
+                        # Multiple versions ambiguously matched — do not delete
+                        # from provider, a live row we can't identify may need it.
+                        logging.warning(f'[NZBHealthCheck] {_ename!r} — ambiguous multi-version match, skipping without deleting')
+                        self._webdav_repaired_entries.add(_ename)
+                        continue
+                    _items = [i for i in _items
+                              if i.get('state') in ('Collected', 'Checking', 'Upgrading')]
+                    if not _items:
+                        # Also try hash lookup
+                        if _ihash:
+                            from usenet.repair_engine import _find_db_item_by_info_hash
+                            _single = _find_db_item_by_info_hash(_ihash)
+                            if _single and _single.get('state') in ('Collected', 'Checking', 'Upgrading'):
+                                _items = [_single]
+                    # If hash still empty but we have DB items, run targeted backfill
+                    if not _ihash and _items:
+                        _ihash = _backfill_hash_for_item(_items[0])
+                        if _ihash:
+                            logging.info(f'[NZBHealthCheck] Targeted backfill resolved hash for {_ename!r}: {_ihash!r}')
+                    if not _items:
+                        logging.debug(f'[NZBHealthCheck] No DB items for broken webdav entry {_ename!r} — deleting from provider only')
+                        _delete_from_provider(_ihash, _ename)
+                        self._webdav_repaired_entries.add(_ename)
+                        continue
+                    logging.warning(
+                        f'[NZBHealthCheck] Immediate repair: {_ename!r} — '
+                        f'{len(_items)} item(s), hash={_ihash!r}'
+                    )
+                    # Blacklist all unique NZB URLs + segment IDs across all items in this entry
+                    _seen_urls = set()
+                    for _bi in _items:
+                        _nzb_url = _bi.get('filled_by_magnet', '') or ''
+                        _seg_id = _bi.get('nzb_segment_id', '') or ''
+                        if _nzb_url and _nzb_url not in _seen_urls:
+                            _blacklist_broken_nzb(_nzb_url, segment_id=_seg_id)
+                            _seen_urls.add(_nzb_url)
+                        elif _seg_id and _nzb_url in _seen_urls:
+                            # URL already seen but still blacklist segment if different item
+                            from database.not_wanted_magnets import add_to_not_wanted_nzb_segment as _add_seg
+                            _add_seg(_seg_id)
+                    # Delete from Plex using folder path directly — works even if Plex never indexed the file.
+                    # Primary: os.path.dirname(location_on_disk)
+                    # Fallback: construct path from mount + entry name when location_on_disk is NULL
+                    try:
+                        from utilities.plex_functions import scan_and_empty_plex_trash
+                        from utilities.settings import get_setting as _gs_plx
+                        import os as _osp
+                        _seen_folders = set()
+                        for _dbi in _items:
+                            _loc = _dbi.get('location_on_disk') or ''
+                            _is_ep = _dbi.get('type') == 'episode'
+                            if _loc:
+                                _folder = _osp.path.dirname(_loc)
+                            else:
+                                # Fallback: build path from symlink/mount base + entry name
+                                _mode = _gs_plx('File Management', 'file_collection_management', 'Plex')
+                                if _mode == 'Symlinked/Local':
+                                    _base = _gs_plx('File Management', 'symlinked_files_path', '').rstrip('/')
+                                    _sub = 'TV Shows' if _is_ep else 'Movies'
+                                    _folder = f'{_base}/{_sub}/{_ename}' if _base else ''
+                                else:
+                                    _mount = _gs_plx('Usenet Provider', 'mount_path', '/debrid').rstrip('/')
+                                    _sub = 'shows' if _is_ep else 'movies'
+                                    _folder = f'{_mount}/{_sub}/{_ename}' if _mount else ''
+                            if _folder and _folder not in _seen_folders:
+                                _seen_folders.add(_folder)
+                                scan_and_empty_plex_trash(
+                                    paths=[_folder],
+                                    section_type='show' if _is_ep else 'movie',
+                                    empty_trash=True,
+                                )
+                                logging.info(f'[NZBHealthCheck] Plex cleanup via path: {_folder!r}')
+                    except Exception as _plx_err:
+                        logging.debug(f'[NZBHealthCheck] Plex path cleanup error: {_plx_err}')
+                    # Delete from provider once (hash → name search → path fallback)
+                    _provider_deleted = _delete_from_provider(_ihash, _ename)
+                    if not _provider_deleted:
+                        # Path-based deletion fallback: remove file directly from mount
+                        for _dbi in _items:
+                            _loc = _dbi.get('location_on_disk', '') or ''
+                            if _loc and not _provider_deleted:
+                                try:
+                                    import os as _os
+                                    from utilities.settings import get_setting as _gs
+                                    _mount = _gs('Usenet Provider', 'mount_path', default='').rstrip('/')
+                                    if _mount and _loc.startswith('/debrid/'):
+                                        _rel = _loc[len('/debrid/'):]
+                                        _full = f'{_mount}/{_rel}'
+                                        if _os.path.exists(_full):
+                                            _os.remove(_full)
+                                            logging.info(f'[NZBHealthCheck] Path-deleted broken file: {_full!r}')
+                                            _provider_deleted = True
+                                        else:
+                                            logging.debug(f'[NZBHealthCheck] Path delete: file not found at {_full!r}')
+                                except Exception as _pd_err:
+                                    logging.debug(f'[NZBHealthCheck] Path delete error for {_loc!r}: {_pd_err}')
+                    for _dbi in _items:
+                        _move_to_wanted(_dbi)
+                        log_repair_activity(
+                            item_id=_dbi.get('id'),
+                            title=_dbi.get('title'),
+                            media_type=_dbi.get('type'),
+                            season_number=_dbi.get('season_number'),
+                            episode_number=_dbi.get('episode_number'),
+                            broken_nzb_id=_ihash,
+                            broken_nzb_title=_ename,
+                            outcome='plex_deleted',
+                            triggered_by='cache_warm_error' if _broken_entries.get(_ename) == 'cache_warm' else 'webdav_error',
+                        )
+                    # Mark as handled — avoid infinite re-processing this session
+                    self._webdav_repaired_entries.add(_ename)
+                except Exception as _ename_err:
+                    logging.error(f'[NZBHealthCheck] Webdav repair error for {_ename!r}: {_ename_err}')
+                    self._webdav_repaired_entries.add(_ename)
+        except Exception as _wr_err:
+            logging.error(f'[NZBHealthCheck] Webdav repair import error: {_wr_err}')
 
     def task_backfill_nzb_torrent_ids(self):
         """Backfill filled_by_torrent_id for collected items on cli_mount mount that have no torrent ID.
@@ -1527,6 +1557,130 @@ class UsenetTasks:
         except Exception as exc:
             logging.error('[NZBPlayback] Cleanup retry task failed: %s', exc, exc_info=True)
 
+    def _defer_scheduled_repair(self, task_name, log_prefix):
+        next_run = next_repair_window_opening(log_prefix=log_prefix)
+        if next_run is None:
+            return False
+
+        with self.scheduler_lock:
+            job = self.scheduler.get_job(task_name)
+            if job is not None:
+                if job.next_run_time is not None:
+                    job.modify(next_run_time=next_run)
+                # If the queue was paused mid-dispatch, resume restores this time.
+                self._save_task_schedule(task_name, next_run.timestamp())
+        return True
+
+    def task_rolling_repair_scan(self):
+        """Dispatch rolling repair without occupying the scheduler executor."""
+        if not repair_window_configured() or not is_within_repair_window():
+            return
+        if not self._rolling_repair_scan_lock.acquire(blocking=False):
+            return
+        scheduler = self.scheduler
+
+        def run():
+            try:
+                self._run_rolling_repair_scan(scheduler)
+            except Exception:
+                logging.exception('[RepairScan] Rolling scan failed')
+            finally:
+                self._rolling_repair_scan_lock.release()
+
+        try:
+            Thread(target=run, name='rolling-repair-scan', daemon=True).start()
+        except Exception:
+            self._rolling_repair_scan_lock.release()
+            raise
+
+    def _run_rolling_repair_scan(self, scheduler):
+        """Re-check mount files inside the repair window. Repairs go through the
+        established paths: task_nzb_health_check repairs NZBs the mount marks broken,
+        and the debrid repair cycle (run here, in-window) repairs debrid torrents."""
+        bounds = current_repair_window_bounds()
+        if bounds is None:
+            return
+        window_start, window_end = bounds
+
+        from usenet.base import REPAIR_API, supports
+        from usenet import debrid_repair_engine
+        from usenet.repair_engine import RollingRepairScan, _client as nzb_client
+
+        task_name = 'task_rolling_repair_scan'
+
+        def window_open():
+            return (not self._stopping and self.scheduler is scheduler and scheduler.running
+                    and window_start <= time() < window_end
+                    and task_name in self.enabled_tasks
+                    and task_name not in self.paused_jobs_by_queue
+                    and repair_window_configured() and is_within_repair_window())
+
+        debrid_state = {'broken_seen': False, 'last_run': 0.0}
+
+        def run_debrid_cycle(force=False):
+            # The established debrid repair cycle, without its pre-scan: the rolling
+            # scan is doing the checking. At most every 5 minutes while broken
+            # torrents keep turning up, plus once per window.
+            if not window_open():
+                return
+            if not force and not (debrid_state['broken_seen'] and time() - debrid_state['last_run'] >= 300):
+                return
+            had_broken = debrid_state['broken_seen']
+            debrid_state.update(broken_seen=False, last_run=time())
+            try:
+                summary = debrid_repair_engine.run_repair(triggered_by='scheduled')
+                if summary.get('skipped') == 'already_running':
+                    # Another debrid repair holds the lock and may have listed before the
+                    # new break; try again on a later check.
+                    debrid_state['broken_seen'] = had_broken or force
+                logging.info('[RepairScan] Debrid repair cycle: %s', summary)
+            except Exception as exc:
+                logging.error('[RepairScan] Debrid repair cycle failed: %s', exc, exc_info=True)
+
+        def debrid_broken(entry):
+            debrid_state['broken_seen'] = True
+
+        sources = {}
+        for protocol, get_client, on_broken in (
+            ('nzb', nzb_client, None),
+            ('torrent', debrid_repair_engine._client, debrid_broken),
+        ):
+            try:
+                client = get_client()
+            except Exception as exc:
+                logging.warning('[RepairScan] No %s client: %s', protocol, exc)
+                continue
+            if supports(client, REPAIR_API) and client.is_enabled():
+                sources[protocol] = client, on_broken
+
+        if not sources:
+            if getattr(self, '_rolling_no_sources_logged', None) != bounds:
+                logging.info(
+                    '[RepairScan] Repair window is open but no mount with health checks is set up'
+                )
+                self._rolling_no_sources_logged = bounds
+            return
+
+        if 'torrent' in sources and getattr(self, '_debrid_cycle_window', None) != bounds:
+            # Debrid files already marked broken (e.g. during the day) wait for the window.
+            self._debrid_cycle_window = bounds
+            run_debrid_cycle(force=True)
+
+        window_key = (bounds, tuple(
+            (protocol, type(client), getattr(client, 'base_url', None))
+            for protocol, (client, _) in sources.items()
+        ))
+        if window_open() and window_key != getattr(self, '_completed_rolling_window', None):
+            if not hasattr(self, '_rolling_repair_scan'):
+                self._rolling_repair_scan = RollingRepairScan()
+            finished = self._rolling_repair_scan.run(
+                sources, window_open, window_start=window_start, between_checks=run_debrid_cycle,
+            )
+            if debrid_state['broken_seen']:
+                run_debrid_cycle(force=True)
+            if finished:
+                self._completed_rolling_window = window_key
+
     def task_repair_broken_nzbs(self, triggered_by: str = 'scheduled'):
         """Scheduled repair scan: re-check every usenet file, then repair the broken ones.
 
@@ -1536,6 +1690,9 @@ class UsenetTasks:
         provider after the 5-minute wait; files it marks broken later are picked up by
         task_nzb_health_check.
         """
+        if triggered_by == 'scheduled':
+            if self._defer_scheduled_repair('task_repair_broken_nzbs', 'NZBRepair') or repair_window_configured():
+                return
         logging.info('[NZBRepair] Starting scheduled repair scan')
         try:
             try:
@@ -1560,6 +1717,9 @@ class UsenetTasks:
 
     def task_repair_broken_debrids(self, triggered_by: str = 'scheduled'):
         """Scan cli_mount for broken torrent entries and attempt to repair them via CLI re-insertion."""
+        if triggered_by == 'scheduled':
+            if self._defer_scheduled_repair('task_repair_broken_debrids', 'DebridRepair') or repair_window_configured():
+                return
         logging.info('[DebridRepair] Starting broken debrid repair task')
         try:
             # Clean ghost health records first so repair doesn't waste time on them

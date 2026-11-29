@@ -556,6 +556,8 @@ def update_settings():
         if not isinstance(_existing_colls, dict):
             _existing_colls = {}
 
+        _old_repairs = dict(config.get('Repairs') or {})
+
         # Update the main config object with the new settings
         update_nested_dict(config, new_settings)
 
@@ -594,6 +596,14 @@ def update_settings():
         # Save the updated main config object atomically (assuming save_config does this)
         save_config(config)
         logging.info("Main configuration saved successfully.")
+
+        # Setting the repair window switches the legacy repair scans off; clearing it restores them.
+        try:
+            from usenet.repair_window import sync_legacy_repair_toggles
+            from routes.program_operation_routes import get_program_runner
+            sync_legacy_repair_toggles(_old_repairs, config.get('Repairs') or {}, runner=get_program_runner())
+        except Exception as e:
+            logging.warning(f"Could not sync repair scan toggles with the repair window: {e}")
 
         # Clear smart collection poster hash if those settings changed
         if 'Plex Smart Collections' in new_settings:

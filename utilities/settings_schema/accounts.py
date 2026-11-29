@@ -364,4 +364,17 @@ SECTIONS = {
             "default": ""
         },
     },
+    "Repairs": {
+        "tab": "Additional Settings",
+        "window_start": {
+            "type": "string",
+            "description": "Daily start time (HH:MM) for automatic usenet and debrid repairs, using the home-screen timezone (change it with Timezone Override under Performance & Logging → System & Logging). While a window is set, Clyde re-checks your mount files one at a time inside it (never-checked first, then oldest), repairs any that are broken, and carries on the next night where it stopped. Setting a window switches off the Automation tasks 'Scheduled repair scan' and 'Repair broken debrid files', which this replaces; clearing it switches them back to how they were. You can still run repairs by hand from the usenet and debrid manager screens. Works with the built-in mount and cli_mount. Leave blank to allow repairs at any hour.",
+            "default": ""
+        },
+        "window_end": {
+            "type": "string",
+            "description": "Daily end time (HH:MM). An end before the start spans midnight (e.g. 22:00 to 06:00). Repairs you start by hand still run at any hour, and so do usenet files that break while someone is watching them. Broken debrid files wait for the window.",
+            "default": ""
+        },
+    },
 }

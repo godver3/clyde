@@ -169,8 +169,14 @@ class BuiltinClient(UnsupportedFeaturesMixin):
         folder = (folder or '').strip()
         if not folder:
             return None
-        for j in (self._usenet_jobs() if usenet_only else self._jobs()):
-            if _folder(j) == folder or (j.get('name') or '').strip() == folder:
+        jobs = self._usenet_jobs() if usenet_only else self._jobs()
+        # An exact folder match wins over a name match: "Movie (2)" can share the
+        # name "Movie" with an older job whose folder is "Movie".
+        for j in jobs:
+            if _folder(j) == folder:
+                return j
+        for j in jobs:
+            if (j.get('name') or '').strip() == folder:
                 return j
         return None
 
@@ -442,27 +448,40 @@ class BuiltinClient(UnsupportedFeaturesMixin):
         code, body = self._call('GET', '/health', params={'status': 'broken'})
         if code != 200 or not isinstance(body, list):
             return []
-        out = []
-        for j in body:
-            health = j.get('health') or {}
-            h = self._hash(j)
-            files = [{'file_name': b.get('file_name', ''), 'info_hash': h,
-                      'cli_debrid_id': (j.get('cli_ids') or {}).get(b.get('file_name', '')),
-                      'reason': b.get('reason', '')} for b in health.get('broken_files') or []]
-            out.append({'entry_name': _folder(j) or j.get('name', ''), 'name': _folder(j) or j.get('name', ''),
-                        'info_hash': h, 'job_id': j.get('id', ''), 'protocol': self._protocol(j), 'status': 'broken',
-                        'failure_reason': files[0]['reason'] if files else '', 'broken_files': files})
-        return out
+        return [self._repair_scan_entry(j) for j in body]
 
     def list_repair_health(self, timeout: int = 60, status: str = '') -> Optional[list]:
+        if status == 'all':
+            code, body = self._call('GET', '/jobs', timeout=timeout)
+            if code != 200 or not isinstance(body, list):
+                return None
+            return [self._repair_scan_entry(j) for j in body if j.get('status') == 'ready' or j.get('health')]
         code, body = self._call('GET', '/health', timeout=timeout, params={'status': status} if status else None)
         if code != 200 or not isinstance(body, list):
             return None
         if status == 'broken':
             return self._broken_entries()
-        return [{'entry_name': _folder(j) or j.get('name', ''), 'info_hash': self._hash(j), 'job_id': j.get('id', ''),
-                 'protocol': self._protocol(j), 'status': (j.get('health') or {}).get('status', 'unknown')}
-                for j in body]
+        # Full entries, like cli_mount's /api/repair/health: the debrid repair reads
+        # failure_reason and broken_files from this listing (missing_provider_link means
+        # re-insert, not replace; packs need the exact broken files).
+        return [self._repair_scan_entry(j) for j in body]
+
+    def _repair_scan_entry(self, job: dict) -> dict:
+        health = job.get('health') or {}
+        name = _folder(job) or job.get('name', '')
+        info_hash = self._hash(job)
+        files = [
+            {'file_name': f.get('file_name', ''), 'info_hash': info_hash,
+             'cli_debrid_id': (job.get('cli_ids') or {}).get(f.get('file_name', '')),
+             'reason': f.get('reason', ''), 'via': f.get('via', '')}
+            for f in health.get('broken_files') or []
+        ]
+        return {
+            'entry_name': name, 'name': name, 'info_hash': info_hash, 'job_id': job.get('id', ''),
+            'protocol': self._protocol(job), 'status': health.get('status', 'unknown'),
+            'last_checked_at': health.get('checked_at'),
+            'failure_reason': files[0]['reason'] if files else '', 'broken_files': files,
+        }
 
     def fetch_broken_items(self) -> list:
         """One item per broken file, like CliMountClient.fetch_broken_items."""
@@ -476,6 +495,7 @@ class BuiltinClient(UnsupportedFeaturesMixin):
                 item['info_hash'] = f.get('info_hash') or e['info_hash']
                 item['cli_debrid_id'] = f.get('cli_debrid_id')
                 item['failure_reason'] = f.get('reason') or e['failure_reason']
+                item['via'] = f.get('via', '')  # check, playback or prewarm
                 item['hash_is_authoritative'] = bool(item['info_hash'])
                 items.append(item)
         logging.info(f'{_LOG} fetch_broken_items: {len(items)} broken')
@@ -604,11 +624,13 @@ class BuiltinClient(UnsupportedFeaturesMixin):
         code, _ = self._call('DELETE', f'/jobs/{job["id"]}/health')
         return 200 if code == 204 else code
 
-    def recheck_entry_health(self, entry_name: str, timeout: int = 30) -> Optional[int]:
-        job = self._job_by_folder(entry_name)
-        if not job:
-            return 404
-        code, _ = self._call('POST', f'/jobs/{job["id"]}/health', timeout=timeout)
+    def recheck_entry_health(self, entry_name: str, timeout: int = 30, job_id: str = '') -> Optional[int]:
+        if not job_id:
+            job = self._job_by_folder(entry_name)
+            if not job:
+                return 404
+            job_id = job['id']
+        code, _ = self._call('POST', f'/jobs/{job_id}/health', timeout=timeout)
         return 200 if code == 202 else code
 
     def post_repair_replacement(self, action: str, payload: dict, timeout: int = 20):
