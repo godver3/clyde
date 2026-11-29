@@ -1,5 +1,5 @@
 // Clyde 1.0 one-time contributors/credits popup.
-// GET /base/api/credits -> {success, show, version, data}; POST /base/api/credits/seen once on close.
+// GET /base/api/credits -> {success, show, version, data}; POST /base/api/credits/seen when auto-opened (retried on close).
 // The "Credits" nav link opens it with ?force=1 and does not post "seen".
 (function () {
     'use strict';
@@ -58,11 +58,11 @@
             var pct = Math.max(2, Math.round(((c.commits || 0) / max) * 100));
             var top = opts.highlight && i < 3 ? ' credits-top credits-top-' + (i + 1) : '';
             var meta = (c.first || c.last) ? '<span class="credits-meta">' + esc(fmtDate(c.first)) +
-                (c.last && c.last !== c.first ? ' – ' + esc(fmtDate(c.last)) : '') + '</span>' : '';
+                (c.last && c.last !== c.first ? ' \u2013 ' + esc(fmtDate(c.last)) : '') + '</span>' : '';
             return '<li class="credits-row' + top + '">' +
                 '<span class="credits-rank">' + (i + 1) + '</span>' + avatar(c) +
                 '<span class="credits-row-main"><span class="credits-row-top">' + who(c) +
-                '<span class="credits-count">' + num(c.commits) + ' <small>commits</small></span></span>' +
+                '<span class="credits-count">' + num(c.commits) + ' <small>' + (c.commits === 1 ? 'commit' : 'commits') + '</small></span></span>' +
                 '<span class="credits-bar"><span class="credits-bar-fill" style="width:' + pct + '%"></span></span>' +
                 meta + '</span></li>';
         }).join('') + '</ol>';
@@ -95,7 +95,7 @@
                 html: '<div class="credits-era-head">' +
                     '<h4 class="credits-era-title">' + esc(era.title) + '</h4>' +
                     '<div class="credits-era-sub">Maintained by ' + maintainer + '</div>' +
-                    '<div class="credits-era-dates">' + esc(fmtDate(era.start)) + ' – ' + esc(end) + '</div>' +
+                    '<div class="credits-era-dates">' + esc(fmtDate(era.start)) + ' \u2013 ' + esc(end) + '</div>' +
                     (era.blurb ? '<p class="credits-blurb">' + esc(era.blurb) + '</p>' : '') +
                     '<div class="credits-era-total"><strong>' + esc(num(era.total_commits)) + '</strong> commits in this era</div>' +
                     '</div>' + contributorList(era.contributors)
@@ -115,7 +115,7 @@
         var page = state.pages[state.index];
         if (!page) return;
         var last = state.index === state.pages.length - 1;
-        $('creditsTitle').textContent = state.index === 0 ? 'Clyde 1.0' : 'Clyde 1.0 · Credits';
+        $('creditsTitle').textContent = state.index === 0 ? 'Clyde 1.0' : 'Clyde 1.0 \u00b7 Credits';
         var body = $('creditsBody');
         body.innerHTML = page.html;
         body.scrollTop = 0;
@@ -146,9 +146,11 @@
         if (!state.markSeen || state.seenSent) return;
         state.seenSent = true;
         try {
-            fetch(API + '/seen', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: '{}' })
-                .catch(function () {});
-        } catch (e) { /* non-fatal */ }
+            // keepalive so a quick navigation away doesn't cancel it; on failure allow a retry on close
+            fetch(API + '/seen', { method: 'POST', credentials: 'same-origin', keepalive: true, headers: { 'Content-Type': 'application/json' }, body: '{}' })
+                .then(function (r) { if (!r.ok) state.seenSent = false; })
+                .catch(function () { state.seenSent = false; });
+        } catch (e) { state.seenSent = false; }
     }
 
     function open(data, markSeen) {
@@ -165,6 +167,9 @@
         document.body.classList.add('modal-open');
         render();
         $('creditsNext').focus();
+        // Record "seen" as soon as it is shown (not only on dismiss) so a reload or a
+        // second tab doesn't show it again; close() retries if this POST failed.
+        postSeen();
     }
 
     function close() {
