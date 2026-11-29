@@ -516,7 +516,7 @@ def _is_orphan_entry(db_item: dict, info_hash: str) -> bool:
     return False
 
 
-def reinsert_entry(entry_name: str, info_hash: str, *, recheck: bool = True) -> dict:
+def reinsert_entry(entry_name: str, info_hash: str) -> dict:
     """
     Re-insert a broken torrent directly to the enabled debrid provider.
     After re-insertion triggers immediate cli_mount sync via the new /sync endpoint.
@@ -683,14 +683,13 @@ def reinsert_entry(entry_name: str, info_hash: str, *, recheck: bool = True) -> 
                         logger.warning(f'[DebridRepair] cli_mount sync returned HTTP {_sync_status} for {info_hash}')
                 except Exception as _se:
                     logger.debug(f'[DebridRepair] cli_mount sync error (non-critical): {_se}')
-                if recheck:
-                    # Re-probe health so cli_mount re-validates the file link immediately
-                    # (health cache has next_check_due_at next week — recheck forces it now)
-                    try:
-                        _rr_status = _client().recheck_entry_health(entry_name, timeout=30)
-                        logger.info(f'[DebridRepair] Recheck triggered for {entry_name!r}: HTTP {_rr_status}')
-                    except Exception as _re:
-                        logger.debug(f'[DebridRepair] Recheck error (non-critical): {_re}')
+                # Re-probe health so cli_mount re-validates the file link immediately
+                # (health cache has next_check_due_at next week — recheck forces it now)
+                try:
+                    _rr_status = _client().recheck_entry_health(entry_name, timeout=30)
+                    logger.info(f'[DebridRepair] Recheck triggered for {entry_name!r}: HTTP {_rr_status}')
+                except Exception as _re:
+                    logger.debug(f'[DebridRepair] Recheck error (non-critical): {_re}')
                 # Trigger Plex scan so Plex picks up the re-inserted file
                 try:
                     from utilities.settings import get_setting as _gs
@@ -1155,41 +1154,6 @@ def replace_entry(entry_name: str, info_hash: str, version_override: str = None,
 # Full repair cycle
 # ---------------------------------------------------------------------------
 
-def _repair_broken_entry(entry, version_override, *, rolling=False):
-    entry_name = entry.get('entry_name') or entry.get('name') or entry.get('title') or ''
-    if not entry_name:
-        logger.debug('[DebridRepair] Skipping entry with no name')
-        return None
-    broken_files = entry.get('broken_files') or []
-    first_file = broken_files[0] if broken_files else {}
-    info_hash = entry.get('info_hash') or entry.get('hash') or first_file.get('info_hash') or ''
-    failure_reason = (entry.get('failure_reason') or first_file.get('reason')
-                      or first_file.get('failure_reason') or '')
-
-    if failure_reason == 'missing_provider_link':
-        result = reinsert_entry(entry_name, info_hash, recheck=False) if rolling else reinsert_entry(entry_name, info_hash)
-        return 'reinserted' if result.get('outcome') == 'reinserted' else 'errors'
-
-    result = replace_entry(entry_name, info_hash, version_override=version_override, broken_files=broken_files)
-    outcome = result.get('outcome')
-    if outcome in ('replaced', 'skipped_junk_source', 'not_found'):
-        return outcome
-    return 'ambiguous' if outcome in ('ambiguous', 'kept_shared') else 'errors'
-
-
-def repair_rolling_broken_entry(entry, window_open):
-    if not _repair_lock.acquire(blocking=False):
-        return False
-    try:
-        if not window_open():
-            return False
-        outcome = _repair_broken_entry(entry, None, rolling=True)
-        logger.info('[DebridRepair] Rolling repair for %r: %s', entry.get('entry_name'), outcome)
-        return True
-    finally:
-        _repair_lock.release()
-
-
 def run_repair(triggered_by: str = 'scheduled', version_override: str = None) -> dict:
     """
     Full repair cycle for broken torrent entries.
@@ -1221,13 +1185,44 @@ def run_repair(triggered_by: str = 'scheduled', version_override: str = None) ->
         logger.info(f'[DebridRepair] Processing {len(broken)} broken torrent entries')
 
         for entry in broken:
+            entry_name = entry.get('entry_name') or entry.get('name') or entry.get('title') or ''
+            broken_files = entry.get('broken_files') or []
+            info_hash = (entry.get('info_hash') or entry.get('hash') or
+                         (broken_files[0].get('info_hash') if broken_files else '') or '')
+            failure_reason = (entry.get('failure_reason')
+                              or (broken_files[0].get('reason') or broken_files[0].get('failure_reason') if broken_files else '')
+                              or '')
+
+            if not entry_name:
+                logger.debug('[DebridRepair] Skipping entry with no name')
+                continue
+
             try:
-                outcome = _repair_broken_entry(entry, version_override)
-                if outcome is None:
-                    continue
-                summary[outcome] += 1
+                if failure_reason == 'missing_provider_link':
+                    result = reinsert_entry(entry_name, info_hash)
+                    if result.get('outcome') == 'reinserted':
+                        summary['reinserted'] += 1
+                    else:
+                        summary['errors'] += 1
+                else:
+                    result = replace_entry(
+                        entry_name, info_hash,
+                        version_override=version_override,
+                        broken_files=broken_files,
+                    )
+                    outcome = result.get('outcome', 'error')
+                    if outcome == 'replaced':
+                        summary['replaced'] += 1
+                    elif outcome == 'skipped_junk_source':
+                        summary['skipped_junk_source'] += 1
+                    elif outcome == 'not_found':
+                        summary['not_found'] += 1
+                    elif outcome in ('ambiguous', 'kept_shared'):
+                        summary['ambiguous'] += 1
+                    else:
+                        summary['errors'] += 1
             except Exception as e:
-                logger.error('[DebridRepair] Error processing %r: %s', entry.get('entry_name'), e, exc_info=True)
+                logger.error(f'[DebridRepair] Error processing {entry_name!r}: {e}', exc_info=True)
                 summary['errors'] += 1
             # Small delay between entries to avoid RD 429 rate limiting
             time.sleep(2)

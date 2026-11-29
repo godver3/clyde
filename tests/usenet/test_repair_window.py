@@ -246,10 +246,11 @@ def test_playback_breaks_repair_outside_window_others_wait(settings, monkeypatch
                         lambda **kwargs: within(local_now, **kwargs))
     played = {'entry_name': 'A', 'info_hash': 'a', 'via': 'playback'}
     checked = {'entry_name': 'B', 'info_hash': 'b', 'via': 'check'}
+    warmed = {'entry_name': 'C', 'info_hash': 'c', 'via': 'prewarm'}
     engine = import_module('usenet.repair_engine')
-    monkeypatch.setattr(engine, 'fetch_broken_items', Mock(return_value=[played, checked]))
+    monkeypatch.setattr(engine, 'fetch_broken_items', Mock(return_value=[played, checked, warmed]))
     run = Mock(return_value={})
     monkeypatch.setattr(engine, 'run_repair', run)
     runner = UsenetTasks()
     runner._nzb_broken_watch()
-    run.assert_called_once_with(triggered_by='auto_detected', broken_entries=[played])
+    run.assert_called_once_with(triggered_by='auto_detected', broken_entries=[played, warmed])

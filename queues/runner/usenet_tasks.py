@@ -1179,8 +1179,9 @@ class UsenetTasks:
                         run_repair(triggered_by='auto_detected')
                     elif _truly_broken:
                         # Outside the repair window, still repair files that broke while
-                        # someone was watching them; everything else waits for the window.
-                        _playback = [e for e in _truly_broken if e.get('via') == 'playback']
+                        # someone was watching (playback) or about to (prewarm of the next
+                        # episode) — the engine's read-proof sources. Everything else waits.
+                        _playback = [e for e in _truly_broken if e.get('via') in ('playback', 'prewarm')]
                         if _playback:
                             logging.warning(
                                 f'[NZBHealthCheck] {len(_playback)} file(s) broke during playback — '
@@ -1593,24 +1594,19 @@ class UsenetTasks:
             raise
 
     def _run_rolling_repair_scan(self, scheduler):
+        """Re-check mount files inside the repair window. Repairs go through the
+        established paths: task_nzb_health_check repairs NZBs the mount marks broken,
+        and the debrid repair cycle (run here, in-window) repairs debrid torrents."""
         bounds = current_repair_window_bounds()
         if bounds is None:
             return
         window_start, window_end = bounds
 
         from usenet.base import REPAIR_API, supports
-        from usenet.debrid_repair_engine import _client as debrid_client
-        from usenet.debrid_repair_engine import repair_rolling_broken_entry as repair_debrid
+        from usenet import debrid_repair_engine
         from usenet.repair_engine import RollingRepairScan, _client as nzb_client
-        from usenet.repair_engine import repair_rolling_broken_entry as repair_nzb
 
         task_name = 'task_rolling_repair_scan'
-        # The rolling scan is its own Automation switch. It covers every protocol the
-        # active mount can health-check; the legacy scan toggles don't gate it.
-        repair_sources = {
-            'nzb': (nzb_client, repair_nzb),
-            'torrent': (debrid_client, repair_debrid),
-        }
 
         def window_open():
             return (not self._stopping and self.scheduler is scheduler and scheduler.running
@@ -1619,15 +1615,38 @@ class UsenetTasks:
                     and task_name not in self.paused_jobs_by_queue
                     and repair_window_configured() and is_within_repair_window())
 
+        debrid_state = {'broken_seen': False, 'last_run': 0.0}
+
+        def run_debrid_cycle(force=False):
+            # The established debrid repair cycle, without its pre-scan: the rolling
+            # scan is doing the checking. At most every 5 minutes while broken
+            # torrents keep turning up, plus once per window.
+            if not window_open():
+                return
+            if not force and not (debrid_state['broken_seen'] and time() - debrid_state['last_run'] >= 300):
+                return
+            debrid_state.update(broken_seen=False, last_run=time())
+            try:
+                summary = debrid_repair_engine.run_repair(triggered_by='scheduled')
+                logging.info('[RepairScan] Debrid repair cycle: %s', summary)
+            except Exception as exc:
+                logging.error('[RepairScan] Debrid repair cycle failed: %s', exc, exc_info=True)
+
+        def debrid_broken(entry):
+            debrid_state['broken_seen'] = True
+
         sources = {}
-        for protocol, (get_client, repair) in repair_sources.items():
+        for protocol, get_client, on_broken in (
+            ('nzb', nzb_client, None),
+            ('torrent', debrid_repair_engine._client, debrid_broken),
+        ):
             try:
                 client = get_client()
             except Exception as exc:
-                logging.warning('[RepairScan] No %s repair client: %s', protocol, exc)
+                logging.warning('[RepairScan] No %s client: %s', protocol, exc)
                 continue
             if supports(client, REPAIR_API) and client.is_enabled():
-                sources[protocol] = client, repair
+                sources[protocol] = client, on_broken
 
         if not sources:
             if getattr(self, '_rolling_no_sources_logged', None) != bounds:
@@ -1637,14 +1656,24 @@ class UsenetTasks:
                 self._rolling_no_sources_logged = bounds
             return
 
+        if 'torrent' in sources and getattr(self, '_debrid_cycle_window', None) != bounds:
+            # Debrid files already marked broken (e.g. during the day) wait for the window.
+            self._debrid_cycle_window = bounds
+            run_debrid_cycle(force=True)
+
         window_key = (bounds, tuple(
             (protocol, type(client), getattr(client, 'base_url', None))
             for protocol, (client, _) in sources.items()
         ))
-        if sources and window_open() and window_key != getattr(self, '_completed_rolling_window', None):
+        if window_open() and window_key != getattr(self, '_completed_rolling_window', None):
             if not hasattr(self, '_rolling_repair_scan'):
                 self._rolling_repair_scan = RollingRepairScan()
-            if self._rolling_repair_scan.run(sources, window_open, window_start=window_start):
+            finished = self._rolling_repair_scan.run(
+                sources, window_open, window_start=window_start, between_checks=run_debrid_cycle,
+            )
+            if debrid_state['broken_seen']:
+                run_debrid_cycle(force=True)
+            if finished:
                 self._completed_rolling_window = window_key
 
     def task_repair_broken_nzbs(self, triggered_by: str = 'scheduled'):

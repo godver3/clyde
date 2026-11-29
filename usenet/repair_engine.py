@@ -231,7 +231,12 @@ class _PendingHealthCheck(NamedTuple):
 
 
 class RollingRepairScan:
-    """Check one mount entry at a time across both repair protocols."""
+    """Re-check one mount entry at a time across both protocols.
+
+    It only checks: the mount marks a failed file broken, and the established repair
+    paths pick it up (the NZB broken-list watcher, the debrid repair cycle). Each
+    source is (client, on_broken); on_broken(entry) is an optional notification.
+    """
 
     def __init__(self):
         self._pending = None
@@ -257,11 +262,13 @@ class RollingRepairScan:
                     self._pending = None
                     logger.warning('[RepairScan] No fresh health result for %r', check.name)
                 return False
-            checked_at = wall_time()
-            repair = repairs.get(check.protocol)
-            if entry.get('status') == 'broken' and repair and not repair(entry, window_open):
-                return False
-            record_repair_scan_check(check.protocol, check.name, checked_at=checked_at)
+            record_repair_scan_check(check.protocol, check.name, checked_at=wall_time())
+            on_broken = repairs.get(check.protocol)
+            if entry.get('status') == 'broken' and on_broken:
+                try:
+                    on_broken(entry)
+                except Exception as exc:
+                    logger.warning('[RepairScan] Broken-file notification failed: %s', exc)
             logger.info('[RepairScan] %s: %s', check.name, entry.get('status') or 'unknown')
         self._pending = None
         return True
@@ -274,8 +281,11 @@ class RollingRepairScan:
                 time.sleep(3)
         return False
 
-    def run(self, sources, window_open, *, window_start):
-        """Check the entries that still need a check in this window."""
+    def run(self, sources, window_open, *, window_start, between_checks=None):
+        """Check the entries that still need a check in this window.
+
+        between_checks() runs after each finished check (e.g. to start a repair cycle).
+        """
         from database.repair_scan import load_repair_scan_checks
 
         repairs = {protocol: repair for protocol, (_, repair) in sources.items()}
@@ -348,7 +358,9 @@ class RollingRepairScan:
                 complete = False
                 continue
             # A failed transport can still leave a probe running on the mount.
-            retry_after = time.monotonic() + 60 if status is None or status >= 500 else None
+            # Give up on a probe after 60s if the request failed, or 10 min if the mount
+            # accepted it but never reported a result (e.g. it restarted mid-check).
+            retry_after = time.monotonic() + (60 if status is None or status >= 500 else 600)
             self._pending = _PendingHealthCheck(
                 client, protocol, name, entry.get('last_checked_at'), retry_after,
             )
@@ -358,32 +370,12 @@ class RollingRepairScan:
                     return closed()
             else:
                 done += 1
+                if between_checks is not None:
+                    between_checks()
         if total:
             logger.info('[RepairScan] Pass finished: %d of %d checked%s', done, total,
                         '' if complete else ' (some will be retried)')
         return complete
-
-
-def repair_rolling_broken_entry(entry, window_open):
-    """Feed one confirmed broken mount entry into the existing NZB repair."""
-    if not _repair_lock.acquire(blocking=False):
-        return False
-    try:
-        entries = []
-        for broken_file in entry.get('broken_files') or ():
-            info_hash = broken_file.get('info_hash') or entry.get('info_hash') or ''
-            entries.append({
-                **entry, 'file_name': broken_file.get('file_name', ''), 'info_hash': info_hash,
-                'cli_debrid_id': broken_file.get('cli_debrid_id'),
-                'failure_reason': broken_file.get('reason') or entry.get('failure_reason', ''),
-                'hash_is_authoritative': bool(info_hash),
-            })
-        summary = _run_repair_inner(
-            broken_entries=entries or [entry], can_repair=window_open,
-        )
-        return not summary.get('window_closed')
-    finally:
-        _repair_lock.release()
 
 
 def trigger_health_scan(full: bool = False, wait: bool = False, timeout: int = 300) -> bool:
@@ -2148,7 +2140,7 @@ def run_repair(triggered_by: str = 'scheduled', version_override: str = None,
 
 
 def _run_repair_inner(triggered_by: str = 'scheduled', version_override: str = None,
-                      *, broken_entries=None, can_repair=None) -> dict:
+                      *, broken_entries=None) -> dict:
     """Inner repair logic — called only when _repair_lock is held."""
     if version_override is None:
         saved = get_repair_version()
@@ -2180,9 +2172,6 @@ def _run_repair_inner(triggered_by: str = 'scheduled', version_override: str = N
     logger.info(f'[NZBRepair] Processing {len(broken_entries)} broken entries')
 
     for entry in broken_entries:
-        if can_repair is not None and not can_repair():
-            summary['window_closed'] = True
-            break
         entry_name = _entry_name(entry)
         info_hash = entry.get('info_hash') or entry.get('hash') or ''
         nzb_url = entry.get('nzb_url') or entry.get('url') or ''

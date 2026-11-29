@@ -212,6 +212,8 @@ def test_scheduler_selects_legacy_or_rolling_scan(configured, monkeypatch):
     client.CAPABILITIES = BuiltinClient.CAPABILITIES
     monkeypatch.setattr(repair_engine, '_client', lambda: client)
     monkeypatch.setattr(debrid_repair_engine, '_client', lambda: client)
+    debrid_cycle = Mock(return_value={})
+    monkeypatch.setattr(debrid_repair_engine, 'run_repair', debrid_cycle)
     scanner = Mock()
     monkeypatch.setattr(repair_engine, 'RollingRepairScan', lambda: scanner)
 
@@ -222,11 +224,12 @@ def test_scheduler_selects_legacy_or_rolling_scan(configured, monkeypatch):
     assert scanner.run.called is configured
     if configured:
         sources, window_open = scanner.run.call_args.args
-        assert sources == {
-            'nzb': (client, repair_engine.repair_rolling_broken_entry),
-            'torrent': (client, debrid_repair_engine.repair_rolling_broken_entry),
-        }
-        assert scanner.run.call_args.kwargs == {'window_start': bounds[0]}
+        assert set(sources) == {'nzb', 'torrent'}
+        assert sources['nzb'] == (client, None)  # NZBs: the broken-list watcher repairs them
+        assert sources['torrent'][0] is client and callable(sources['torrent'][1])
+        assert scanner.run.call_args.kwargs['window_start'] == bounds[0]
+        assert callable(scanner.run.call_args.kwargs['between_checks'])
+        debrid_cycle.assert_called_once_with(triggered_by='scheduled')  # once, at window open
         runner._run_rolling_repair_scan(runner.scheduler)
         scanner.run.assert_called_once()
         assert window_open()
@@ -254,7 +257,7 @@ def test_dispatch_returns_while_scan_runs_and_shutdown_stops_it(monkeypatch):
     started, stop, finished = Event(), Event(), Event()
     window_checks = []
 
-    def scan(sources, window_open, *, window_start):
+    def scan(sources, window_open, *, window_start, between_checks=None):
         window_checks.append(window_open())
         started.set()
         stop.wait(timeout=5)
@@ -285,31 +288,31 @@ def test_dispatch_returns_while_scan_runs_and_shutdown_stops_it(monkeypatch):
     assert window_checks == [True, False]
 
 
-def test_rolling_nzb_repair_uses_exact_broken_file_identity(monkeypatch):
-    broken = entry('pack', status='broken', checked='fresh')
-    broken['broken_files'] = [
-        {'file_name': 'episode.mkv', 'info_hash': 'job-id', 'cli_debrid_id': 42,
-         'reason': 'usenet_segment_missing'},
-    ]
-    inner = Mock(return_value={})
-    monkeypatch.setattr(repair_engine, '_run_repair_inner', inner)
-    window_open = lambda: True
-    assert repair_engine.repair_rolling_broken_entry(broken, window_open)
-    inner.assert_called_once_with(
-        broken_entries=[{**broken, 'file_name': 'episode.mkv', 'info_hash': 'job-id',
-                         'cli_debrid_id': 42, 'failure_reason': 'usenet_segment_missing',
-                         'hash_is_authoritative': True}],
-        can_repair=window_open,
+def test_scan_only_checks_and_notifies_on_broken(scan_db, monkeypatch):
+    # The scan never repairs: a broken result is recorded and reported through
+    # on_broken, and the established repair paths take it from there.
+    monkeypatch.setattr(repair_engine.time, 'sleep', lambda _: None)
+    state = {'checked': None}
+
+    class Mount:
+        def list_repair_health(self, timeout=60, status=''):
+            if state['checked'] is None:
+                return [entry('bad', protocol='torrent', status='unknown')]
+            return [entry('bad', protocol='torrent', status='broken', checked='fresh')]
+
+        def recheck_entry_health(self, name, timeout=30, job_id=''):
+            state['checked'] = name
+            return 200
+
+    seen, between = [], []
+    run_inner = Mock(side_effect=AssertionError('scan must not repair'))
+    monkeypatch.setattr(repair_engine, '_run_repair_inner', run_inner)
+    assert repair_engine.RollingRepairScan().run(
+        {'torrent': (Mount(), seen.append)}, lambda: True,
+        window_start=float('inf'), between_checks=lambda: between.append(1),
     )
-
-
-def test_rolling_debrid_reinsertion_does_not_launch_another_probe(monkeypatch):
-    reinsert = Mock(return_value={'outcome': 'reinserted'})
-    monkeypatch.setattr(debrid_repair_engine, 'reinsert_entry', reinsert)
-    broken = entry('bad', protocol='torrent', status='broken')
-    broken.update(failure_reason='missing_provider_link', info_hash='torrent-id')
-    assert debrid_repair_engine.repair_rolling_broken_entry(broken, lambda: True)
-    reinsert.assert_called_once_with('bad', 'torrent-id', recheck=False)
+    assert [e['entry_name'] for e in seen] == ['bad']
+    assert between == [1]
 
 
 def test_pack_with_authoritative_hash_is_never_deleted_as_orphan(monkeypatch):
