@@ -1673,6 +1673,7 @@ class UsenetTasks:
         if window_open() and window_key != getattr(self, '_completed_rolling_window', None):
             if not hasattr(self, '_rolling_repair_scan'):
                 self._rolling_repair_scan = RollingRepairScan()
+            self._rolling_repair_scan.window_end = window_end
             finished = self._rolling_repair_scan.run(
                 sources, window_open, window_start=window_start, between_checks=run_debrid_cycle,
             )

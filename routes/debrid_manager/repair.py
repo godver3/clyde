@@ -72,6 +72,32 @@ def usenet_repair_activity_clear():
         return jsonify(success=False, error=str(e))
 
 
+@debrid_manager_bp.route('/api/repair/scan/runs')
+def repair_scan_runs():
+    """Return paginated rolling scan history and the current repair window."""
+    try:
+        from database.repair_scan import REPAIR_SCAN_RUN_LIMIT, get_repair_scan_history
+        from metadata.metadata import _get_local_timezone
+        from usenet.repair_window import _configured_window, next_repair_window_opening
+
+        limit = min(REPAIR_SCAN_RUN_LIMIT, max(1, request.args.get('limit', 20, type=int)))
+        offset = min(REPAIR_SCAN_RUN_LIMIT, max(0, request.args.get('offset', 0, type=int)))
+        runs, total, status = get_repair_scan_history(limit, offset)
+        window = _configured_window()
+        next_opening = next_repair_window_opening()
+        status.update(
+            configured=window is not None,
+            window_start=window[0].isoformat(timespec='minutes') if window else '',
+            window_end=window[1].isoformat(timespec='minutes') if window else '',
+            timezone=str(_get_local_timezone()),
+            next_window_at=next_opening.timestamp() if next_opening else None,
+        )
+        return jsonify(success=True, total=total, status=status, runs=runs)
+    except Exception as exc:
+        logging.exception('[RepairScan] Could not load scan history')
+        return jsonify(success=False, error=str(exc))
+
+
 @debrid_manager_bp.route('/api/usenet/repair/scan_status')
 def usenet_scan_status():
     """Check if cli_mount is currently running a health sweep (active_run != null and running)."""

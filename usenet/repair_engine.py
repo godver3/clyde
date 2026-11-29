@@ -238,11 +238,21 @@ class RollingRepairScan:
     source is (client, on_broken); on_broken(entry) is an optional notification.
     """
 
+    window_end = None
+
     def __init__(self):
         self._pending = None
+        self._pending_run_id = None
+
+    @staticmethod
+    def _write_history(operation, *args):
+        try:
+            return operation(*args)
+        except Exception:
+            logger.exception('[RepairScan] Could not save scan history')
 
     def _finish_check(self, repairs, listings, window_open):
-        from database.repair_scan import record_repair_scan_check
+        from database.repair_scan import record_repair_scan_check, record_repair_scan_result
 
         check = self._pending
         entries = _scan_health_snapshot(check.client)
@@ -260,9 +270,14 @@ class RollingRepairScan:
                 # A dispatched request may have failed before the provider received it.
                 if check.retry_after is not None and time.monotonic() >= check.retry_after:
                     self._pending = None
+                    self._pending_run_id = None
                     logger.warning('[RepairScan] No fresh health result for %r', check.name)
                 return False
             record_repair_scan_check(check.protocol, check.name, checked_at=wall_time())
+            # A result may arrive on a later pass. Attribute it to the dispatch.
+            if self._pending_run_id is not None:
+                self._write_history(record_repair_scan_result, self._pending_run_id, check.protocol,
+                                    entry.get('status') == 'broken')
             on_broken = repairs.get(check.protocol)
             if entry.get('status') == 'broken' and on_broken:
                 try:
@@ -271,6 +286,7 @@ class RollingRepairScan:
                     logger.warning('[RepairScan] Broken-file notification failed: %s', exc)
             logger.info('[RepairScan] %s: %s', check.name, entry.get('status') or 'unknown')
         self._pending = None
+        self._pending_run_id = None
         return True
 
     def _wait_for_check(self, repairs, listings, window_open):
@@ -286,12 +302,35 @@ class RollingRepairScan:
 
         between_checks() runs after each finished check (e.g. to start a repair cycle).
         """
-        from database.repair_scan import load_repair_scan_checks
+        from database.repair_scan import finish_repair_scan_run
+
+        self._run_id = None
+        self._interrupted = False
+        status, message = 'error', 'The scan encountered an error.'
+        try:
+            complete = self._run(sources, window_open, window_start, between_checks)
+            if complete:
+                status, message = 'finished', 'All listed entries checked for this window.'
+            elif self._interrupted:
+                if self.window_end is None or time.time() >= self.window_end:
+                    status, message = 'window_closed', 'The repair window closed.'
+                else:
+                    status, message = 'stopped', 'The rolling repair scan was stopped.'
+            else:
+                message = 'Some entries could not be checked and will be retried.'
+            return complete
+        finally:
+            if self._run_id is not None:
+                self._write_history(finish_repair_scan_run, self._run_id, status, message)
+
+    def _run(self, sources, window_open, window_start, between_checks):
+        from database.repair_scan import load_repair_scan_checks, start_repair_scan_run
 
         repairs = {protocol: repair for protocol, (_, repair) in sources.items()}
         listings = {}
         self._wait_for_check(repairs, listings, window_open)
         candidates = []
+        library_total = 0
         complete = True
         for protocol, (client, _) in sources.items():
             if not window_open():
@@ -316,6 +355,7 @@ class RollingRepairScan:
             self._busy_logged = False
             for kind, name in entries:
                 if kind == protocol:
+                    library_total += 1
                     checked_at = checks.get(name, float('-inf'))
                     if checked_at < window_start:
                         candidates.append((checked_at, protocol, name))
@@ -326,11 +366,13 @@ class RollingRepairScan:
         done = 0
 
         def closed():
+            self._interrupted = True
             logger.info('[RepairScan] Window closed after %d check(s); %d left for the next window',
                         done, total - done)
             return False
 
         previous_client = None
+        history_started = False
         for _, protocol, name in sorted(candidates):
             if not window_open():
                 return closed()
@@ -350,6 +392,9 @@ class RollingRepairScan:
                 continue
             if not window_open():
                 return closed()
+            if not history_started:
+                history_started = True
+                self._run_id = self._write_history(start_repair_scan_run, library_total, total)
             logger.info('[RepairScan] Checking %s (%d/%d)', name, done + 1, total)
             status = (client.recheck_entry_health(name, timeout=30, job_id=entry['job_id'])
                       if entry.get('job_id') else client.recheck_entry_health(name, timeout=30))
@@ -364,6 +409,7 @@ class RollingRepairScan:
             self._pending = _PendingHealthCheck(
                 client, protocol, name, entry.get('last_checked_at'), retry_after,
             )
+            self._pending_run_id = self._run_id
             if not self._wait_for_check(repairs, listings, window_open):
                 complete = False
                 if not window_open():

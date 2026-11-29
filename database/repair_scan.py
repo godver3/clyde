@@ -1,24 +1,116 @@
-"""Persist Clyde's last completed rolling health check for each mount entry."""
+"""Persist rolling repair scan runs and the last check for each mount entry."""
 
+from contextlib import closing
+import time as clock
 from time import time
 
 from database.core import get_db_connection
 
+REPAIR_SCAN_RUN_LIMIT = 200
+
 
 def create_repair_scan_table():
-    conn = get_db_connection()
-    try:
-        with conn:
-            conn.execute("""
-                CREATE TABLE IF NOT EXISTS repair_scan_checks (
-                    entry_name TEXT NOT NULL,
-                    protocol TEXT NOT NULL,
-                    last_checked_at REAL NOT NULL,
-                    PRIMARY KEY (protocol, entry_name)
-                )
-            """)
-    finally:
-        conn.close()
+    """Ensure the scan tables exist and reconcile history during startup."""
+    with closing(get_db_connection()) as conn, conn:
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS repair_scan_checks (
+                entry_name TEXT NOT NULL,
+                protocol TEXT NOT NULL,
+                last_checked_at REAL NOT NULL,
+                PRIMARY KEY (protocol, entry_name)
+            )
+        """)
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS repair_scan_runs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                started_at REAL NOT NULL,
+                ended_at REAL,
+                status TEXT NOT NULL DEFAULT 'running',
+                total INTEGER NOT NULL,
+                remaining INTEGER NOT NULL,
+                nzb_checked INTEGER NOT NULL DEFAULT 0,
+                nzb_broken INTEGER NOT NULL DEFAULT 0,
+                torrent_checked INTEGER NOT NULL DEFAULT 0,
+                torrent_broken INTEGER NOT NULL DEFAULT 0,
+                message TEXT NOT NULL DEFAULT ''
+            )
+        """)
+        conn.execute("""
+            UPDATE repair_scan_runs
+            SET status = 'stopped', ended_at = ?, message = 'Interrupted by Clyde restart.'
+            WHERE status = 'running'
+        """, (clock.time(),))
+
+
+def start_repair_scan_run(total, remaining):
+    with closing(get_db_connection()) as conn, conn:
+        cursor = conn.execute("""
+            INSERT INTO repair_scan_runs (started_at, total, remaining)
+            VALUES (?, ?, ?)
+        """, (clock.time(), total, remaining))
+        conn.execute("""
+            DELETE FROM repair_scan_runs
+            WHERE id <= (SELECT id FROM repair_scan_runs ORDER BY id DESC LIMIT 1 OFFSET ?)
+        """, (REPAIR_SCAN_RUN_LIMIT,))
+        return cursor.lastrowid
+
+
+def record_repair_scan_result(run_id, protocol, broken):
+    with closing(get_db_connection()) as conn, conn:
+        conn.execute("""
+            UPDATE repair_scan_runs
+            SET remaining = remaining - 1,
+                nzb_checked = nzb_checked + (? = 'nzb'),
+                nzb_broken = nzb_broken + (? = 'nzb' AND ?),
+                torrent_checked = torrent_checked + (? = 'torrent'),
+                torrent_broken = torrent_broken + (? = 'torrent' AND ?)
+            WHERE id = ?
+        """, (protocol, protocol, broken, protocol, protocol, broken, run_id))
+
+
+def finish_repair_scan_run(run_id, status, message):
+    with closing(get_db_connection()) as conn, conn:
+        conn.execute("""
+            UPDATE repair_scan_runs
+            SET status = ?, ended_at = ?, message = ?,
+                remaining = CASE WHEN ? = 'finished' THEN 0 ELSE remaining END
+            WHERE id = ? AND status = 'running'
+        """, (status, clock.time(), message, status, run_id))
+
+
+def get_repair_scan_history(limit, offset):
+    with closing(get_db_connection()) as conn, conn:
+        conn.execute("BEGIN")
+        total, running = conn.execute("""
+            SELECT COUNT(*), MAX(status = 'running') FROM repair_scan_runs
+        """).fetchone()
+        latest = conn.execute("SELECT total FROM repair_scan_runs ORDER BY id DESC LIMIT 1").fetchone()
+        checked_ever, oldest_check_at = conn.execute("""
+            SELECT COUNT(*), MIN(last_checked_at) FROM repair_scan_checks
+        """).fetchone()
+        rows = conn.execute("""
+            SELECT id, started_at, ended_at, status, total, remaining, message,
+                   nzb_checked, nzb_broken, torrent_checked, torrent_broken
+            FROM repair_scan_runs ORDER BY id DESC LIMIT ? OFFSET ?
+        """, (limit, offset)).fetchall()
+
+    runs = []
+    for row in map(dict, rows):
+        by_protocol = {
+            protocol: {metric: row.pop(f'{protocol}_{metric}') for metric in ('checked', 'broken')}
+            for protocol in ('nzb', 'torrent')
+        }
+        row['by_protocol'] = by_protocol
+        row['checked'] = sum(counts['checked'] for counts in by_protocol.values())
+        row['broken'] = sum(counts['broken'] for counts in by_protocol.values())
+        runs.append(row)
+
+    return runs, total, {
+        'running': bool(running),
+        'library_total': latest['total'] if latest else 0,
+        'checked_ever': checked_ever,
+        'oldest_check_at': oldest_check_at,
+    }
 
 
 def load_repair_scan_checks(protocol, listed_names):
