@@ -156,6 +156,18 @@ MILESTONES = [
     {"date": "2026-11-24", "era": "zab1996", "title": "Clyde", "detail": "cli_debrid is renamed Clyde."},
 ]
 
+# Honorary credit: people who shaped cli_debrid without (many) commits. Named by godver3.
+FOUNDERS = {
+    "title": "The founding fathers",
+    "blurb": "Before there were contributors there were users. The original user group ran cli_debrid "
+             "while it was still a terminal script, broke it, reported it, and helped decide what it should become.",
+    "members": [
+        {"name": "mash2k3", "github": "mash2k3", "note": "Original user group, later maintainer"},
+        {"name": "gear", "github": None, "note": "Original user group"},
+        {"name": "3barsilent", "github": None, "note": "Original user group"},
+    ],
+}
+
 _NOREPLY_RE = re.compile(r"^(?:\d+\+)?([^@]+)@users\.noreply\.github\.com$", re.I)
 _SEP = "\x1f"
 
@@ -406,6 +418,7 @@ def build(ref, commits=None):
         "timeline": build_timeline(monthly, first, last),
         "ai_models": [{"name": n, "commits": k} for n, k in sorted(models.items(), key=lambda kv: (-kv[1], kv[0]))],
         "milestones": MILESTONES,
+        "founders": FOUNDERS,
     }
 
 

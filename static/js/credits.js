@@ -275,6 +275,21 @@
             });
         }
 
+        // Founding fathers (honorary, from data.founders)
+        var fo = data.founders;
+        if (fo && fo.members && fo.members.length) {
+            pages.push({
+                title: fo.title || 'The founding fathers',
+                html: '<h4 class="credits-era-title">' + esc(fo.title || 'The founding fathers') + '</h4>' +
+                    (fo.blurb ? '<p class="credits-blurb">' + esc(fo.blurb) + '</p>' : '') +
+                    '<div class="credits-founders">' + fo.members.map(function (m, i) {
+                        return '<div class="credits-founder" style="--i:' + i + '">' + avatar(m) +
+                            '<div class="credits-founder-name">' + who(m) + '</div>' +
+                            (m.note ? '<div class="credits-founder-note">' + esc(m.note) + '</div>' : '') + '</div>';
+                    }).join('') + '</div>'
+            });
+        }
+
         // 3.. era pages
         eras.forEach(function (era, ei) {
             var end = era.end ? fmtDate(era.end) : 'Present';

@@ -306,3 +306,11 @@ def test_snapshot_v2_fields(snapshot):
     assert [m['date'] for m in snapshot['milestones']] == sorted(m['date'] for m in snapshot['milestones'])
     # Noise (committed logs, nohup.out) must not inflate line counts.
     assert t['lines_added'] < 2_000_000
+
+
+def test_founders_block_present():
+    import json
+    from pathlib import Path
+    data = json.loads((Path(__file__).resolve().parent.parent / "static/data/contributors.json").read_text())
+    names = [m["name"] for m in data["founders"]["members"]]
+    assert names == ["mash2k3", "gear", "3barsilent"]
