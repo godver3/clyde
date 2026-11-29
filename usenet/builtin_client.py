@@ -169,8 +169,14 @@ class BuiltinClient(UnsupportedFeaturesMixin):
         folder = (folder or '').strip()
         if not folder:
             return None
-        for j in (self._usenet_jobs() if usenet_only else self._jobs()):
-            if _folder(j) == folder or (j.get('name') or '').strip() == folder:
+        jobs = self._usenet_jobs() if usenet_only else self._jobs()
+        # An exact folder match wins over a name match: "Movie (2)" can share the
+        # name "Movie" with an older job whose folder is "Movie".
+        for j in jobs:
+            if _folder(j) == folder:
+                return j
+        for j in jobs:
+            if (j.get('name') or '').strip() == folder:
                 return j
         return None
 
@@ -466,7 +472,7 @@ class BuiltinClient(UnsupportedFeaturesMixin):
         files = [
             {'file_name': f.get('file_name', ''), 'info_hash': info_hash,
              'cli_debrid_id': (job.get('cli_ids') or {}).get(f.get('file_name', '')),
-             'reason': f.get('reason', '')}
+             'reason': f.get('reason', ''), 'via': f.get('via', '')}
             for f in health.get('broken_files') or []
         ]
         return {
@@ -488,6 +494,7 @@ class BuiltinClient(UnsupportedFeaturesMixin):
                 item['info_hash'] = f.get('info_hash') or e['info_hash']
                 item['cli_debrid_id'] = f.get('cli_debrid_id')
                 item['failure_reason'] = f.get('reason') or e['failure_reason']
+                item['via'] = f.get('via', '')  # check, playback or prewarm
                 item['hash_is_authoritative'] = bool(item['info_hash'])
                 items.append(item)
         logging.info(f'{_LOG} fetch_broken_items: {len(items)} broken')
@@ -616,11 +623,13 @@ class BuiltinClient(UnsupportedFeaturesMixin):
         code, _ = self._call('DELETE', f'/jobs/{job["id"]}/health')
         return 200 if code == 204 else code
 
-    def recheck_entry_health(self, entry_name: str, timeout: int = 30) -> Optional[int]:
-        job = self._job_by_folder(entry_name)
-        if not job:
-            return 404
-        code, _ = self._call('POST', f'/jobs/{job["id"]}/health', timeout=timeout)
+    def recheck_entry_health(self, entry_name: str, timeout: int = 30, job_id: str = '') -> Optional[int]:
+        if not job_id:
+            job = self._job_by_folder(entry_name)
+            if not job:
+                return 404
+            job_id = job['id']
+        code, _ = self._call('POST', f'/jobs/{job_id}/health', timeout=timeout)
         return 200 if code == 202 else code
 
     def post_repair_replacement(self, action: str, payload: dict, timeout: int = 20):

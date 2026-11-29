@@ -145,7 +145,7 @@ def test_in_flight_result_is_repaired_after_next_opening(scan_db, monkeypatch):
     monkeypatch.setattr(repair_engine.time, 'sleep', sleep)
     sources = {'nzb': (mount, repair)}
     scanner.run(sources, lambda: open_now, window_start=0)
-    mount.recheck_entry_health.assert_called_once_with('first', timeout=5)
+    mount.recheck_entry_health.assert_called_once_with('first', timeout=30)
     repair.assert_not_called()
 
     scanner.run(sources, lambda: mount.recheck_entry_health.call_count < 2, window_start=0)
@@ -310,3 +310,44 @@ def test_rolling_debrid_reinsertion_does_not_launch_another_probe(monkeypatch):
     broken.update(failure_reason='missing_provider_link', info_hash='torrent-id')
     assert debrid_repair_engine.repair_rolling_broken_entry(broken, lambda: True)
     reinsert.assert_called_once_with('bad', 'torrent-id', recheck=False)
+
+
+def test_pack_with_authoritative_hash_is_never_deleted_as_orphan(monkeypatch):
+    # A broken file in a 10-episode pack with no per-file id: the hash lookup refuses to
+    # pick one of the 10 rows, so the repair finds no single item. It must not treat the
+    # job as an orphan and delete the whole pack.
+    deletes = []
+    monkeypatch.setattr(repair_engine, '_find_db_item_by_info_hash', lambda h: None)
+    monkeypatch.setattr(repair_engine, '_count_live_items_for_hash', lambda h: 10)
+    monkeypatch.setattr(repair_engine, '_delete_from_provider', lambda *a, **k: deletes.append(a) or True)
+    monkeypatch.setattr(repair_engine, 'log_repair_activity', lambda **k: None)
+    entry = {'entry_name': 'Show.S01.1080p', 'file_name': 'Show.S01E03.mkv', 'info_hash': 'pack',
+             'reason': 'media_header_invalid', 'failure_reason': 'media_header_invalid',
+             'hash_is_authoritative': True, 'broken_files': []}
+    summary = repair_engine._run_repair_inner(triggered_by='scheduled', broken_entries=[entry])
+    assert deletes == []
+    assert summary.get('not_found', 0) == 0
+
+
+def test_true_orphan_is_still_deleted(monkeypatch):
+    deletes = []
+    monkeypatch.setattr(repair_engine, '_find_db_item_by_info_hash', lambda h: None)
+    monkeypatch.setattr(repair_engine, '_count_live_items_for_hash', lambda h: 0)
+    monkeypatch.setattr(repair_engine, '_delete_from_provider', lambda *a, **k: deletes.append(a) or True)
+    monkeypatch.setattr(repair_engine, 'log_repair_activity', lambda **k: None)
+    entry = {'entry_name': 'Gone.Movie', 'info_hash': 'gone', 'reason': 'usenet_segment_missing',
+             'failure_reason': 'usenet_segment_missing', 'hash_is_authoritative': True, 'broken_files': []}
+    repair_engine._run_repair_inner(triggered_by='scheduled', broken_entries=[entry])
+    assert deletes == [('gone', 'Gone.Movie')]
+
+
+def test_builtin_recheck_uses_job_id_and_prefers_exact_folder(monkeypatch):
+    client = BuiltinClient.__new__(BuiltinClient)
+    calls = []
+    jobs = [{'id': 'new', 'name': 'Movie', 'path': '/x/Movie (2)'},
+            {'id': 'old', 'name': 'Movie', 'path': '/x/Movie'}]
+    monkeypatch.setattr(client, '_jobs', lambda status='': jobs, raising=False)
+    monkeypatch.setattr(client, '_call', lambda method, path, **k: calls.append(path) or (202, None), raising=False)
+    assert client.recheck_entry_health('Movie') == 200
+    assert client.recheck_entry_health('ignored', job_id='abc') == 200
+    assert calls == ['/jobs/old/health', '/jobs/abc/health']

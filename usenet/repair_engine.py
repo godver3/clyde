@@ -213,7 +213,7 @@ def _health_check_active(entry):
 
 
 def _scan_health_snapshot(client):
-    entries = client.list_repair_health(timeout=5, status='all')
+    entries = client.list_repair_health(timeout=60, status='all')
     if entries is None:
         return None
     return {
@@ -271,7 +271,7 @@ class RollingRepairScan:
             if self._finish_check(repairs, listings, window_open):
                 return True
             if window_open():
-                time.sleep(1)
+                time.sleep(3)
         return False
 
     def run(self, sources, window_open, *, window_start):
@@ -341,7 +341,8 @@ class RollingRepairScan:
             if not window_open():
                 return closed()
             logger.info('[RepairScan] Checking %s (%d/%d)', name, done + 1, total)
-            status = client.recheck_entry_health(name, timeout=5)
+            status = (client.recheck_entry_health(name, timeout=30, job_id=entry['job_id'])
+                      if entry.get('job_id') else client.recheck_entry_health(name, timeout=30))
             if status is not None and status < 500 and not 200 <= status < 300:
                 logger.warning('[RepairScan] Recheck failed for %r (HTTP %s)', name, status)
                 complete = False
@@ -504,6 +505,24 @@ def _backfill_hash_for_item(item: dict) -> str:
     except Exception as e:
         logger.debug(f'[NZBRepair] _backfill_hash_for_item error: {e}')
     return ''
+
+
+def _count_live_items_for_hash(info_hash: str) -> int:
+    """How many live media_items rows use nzb:{info_hash}. -1 when the lookup fails."""
+    if not info_hash:
+        return 0
+    conn = get_db_connection()
+    try:
+        return conn.execute(
+            "SELECT COUNT(*) FROM media_items WHERE filled_by_torrent_id = ? "
+            "AND state IN ('Collected','Checking','Upgrading','Adding')",
+            (f'nzb:{info_hash}',),
+        ).fetchone()[0]
+    except Exception as e:
+        logger.debug(f'[NZBRepair] live-row count error for {info_hash}: {e}')
+        return -1
+    finally:
+        conn.close()
 
 
 def _find_db_item_by_info_hash(info_hash: str) -> Optional[dict]:
@@ -2104,7 +2123,8 @@ def _repair_single_entry_inner(entry: dict, version_override: str = None) -> dic
 # Main repair loop
 # ---------------------------------------------------------------------------
 
-def run_repair(triggered_by: str = 'scheduled', version_override: str = None) -> dict:
+def run_repair(triggered_by: str = 'scheduled', version_override: str = None,
+               broken_entries=None) -> dict:
     """
     Full repair cycle. Returns summary dict with counts.
     Uses a module-level lock to prevent concurrent runs from the automated
@@ -2121,7 +2141,8 @@ def run_repair(triggered_by: str = 'scheduled', version_override: str = None) ->
         return {'skipped': 'already_running'}
 
     try:
-        return _run_repair_inner(triggered_by=triggered_by, version_override=version_override)
+        return _run_repair_inner(triggered_by=triggered_by, version_override=version_override,
+                                 broken_entries=broken_entries)
     finally:
         _repair_lock.release()
 
@@ -2291,6 +2312,22 @@ def _run_repair_inner(triggered_by: str = 'scheduled', version_override: str = N
                                 f'[NZBPlayback] Skipping provider delete for {info_hash!r} — '
                                 f'{sibling_count} sibling(s) still rely on it'
                             )
+                elif info_hash and _count_live_items_for_hash(info_hash) != 0:
+                    # Several live rows share this job (a season pack, or two versions), or
+                    # the lookup failed. It is not an orphan: deleting it would take every
+                    # sibling's file with it, so leave it for a file-level repair.
+                    logger.warning(
+                        f'[NZBRepair] {entry_name!r} — job {info_hash} is still used by live items; '
+                        f'not deleting it as an orphan'
+                    )
+                    log_repair_activity(
+                        broken_nzb_id=info_hash,
+                        broken_nzb_title=entry_name,
+                        outcome='ambiguous',
+                        triggered_by=triggered_by,
+                    )
+                    summary['errors'] += 1
+                    continue
                 elif info_hash:
                     logger.warning(f'[NZBRepair] No repairable DB items for {entry_name!r} — orphan, deleting from provider')
                     _delete_from_provider(info_hash, entry_name)

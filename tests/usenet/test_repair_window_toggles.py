@@ -66,3 +66,16 @@ def test_invalid_or_equal_times_do_not_count_as_a_window(db):
 def test_works_without_a_live_runner(db):
     repair_window.sync_legacy_repair_toggles({}, WINDOW, None, _settings)
     assert _toggles(db)[NZB] is False and _toggles(db)[DEBRID] is False
+
+
+def test_stopped_program_updates_enabled_tasks_directly(db):
+    runner = Runner({NZB, DEBRID})
+    runner.scheduler = None
+
+    def boom(name):
+        raise AttributeError("'NoneType' object has no attribute 'get_job'")
+    runner.enable_task = runner.disable_task = boom
+    repair_window.sync_legacy_repair_toggles({}, WINDOW, runner, _settings)
+    assert runner.enabled_tasks == set()
+    repair_window.sync_legacy_repair_toggles(WINDOW, {}, runner, _settings)
+    assert runner.enabled_tasks == {NZB, DEBRID}

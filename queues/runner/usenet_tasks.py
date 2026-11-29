@@ -3,10 +3,8 @@
 Methods of ProgramRunner (queues/run_program.py), kept here to keep that file manageable.
 """
 from datetime import datetime
-import json
 import logging
 import os
-from pathlib import Path
 from threading import Lock, Thread
 from time import time
 
@@ -1173,12 +1171,24 @@ class UsenetTasks:
                         e for e in _broken
                         if (e.get('info_hash') or e.get('hash') or '') not in _inflight_hashes
                     ]
-                    if _truly_broken and is_within_repair_window(log_prefix='NZBRepair'):
+                    if _truly_broken and is_within_repair_window():
                         logging.warning(
                             f'[NZBHealthCheck] Detected {len(_truly_broken)} broken item(s) '
                             f'(excluded {len(_broken)-len(_truly_broken)} in-flight) — triggering repair'
                         )
                         run_repair(triggered_by='auto_detected')
+                    elif _truly_broken:
+                        # Outside the repair window, still repair files that broke while
+                        # someone was watching them; everything else waits for the window.
+                        _playback = [e for e in _truly_broken if e.get('via') == 'playback']
+                        if _playback:
+                            logging.warning(
+                                f'[NZBHealthCheck] {len(_playback)} file(s) broke during playback — '
+                                f'repairing now, outside the repair window'
+                            )
+                            run_repair(triggered_by='auto_detected', broken_entries=_playback)
+                        if len(_playback) < len(_truly_broken):
+                            is_within_repair_window(log_prefix='NZBRepair')
                     elif not _truly_broken:
                         logging.debug(
                             f'[NZBHealthCheck] {len(_broken)} broken item(s) all in-flight — skipping repair'
@@ -1196,19 +1206,7 @@ class UsenetTasks:
         # Rate-limited to every 30s.
         try:
             _now_watcher = _time.monotonic()
-            pending_file = Path(os.environ.get('USER_DB_CONTENT', '/user/db_content')) / 'webdav_repair_pending.json'
             if not hasattr(self, '_last_webdav_check_ts'):
-                try:
-                    saved = json.loads(pending_file.read_text())
-                    if not isinstance(saved, dict):
-                        raise ValueError('expected a mapping of entry names to error types')
-                except FileNotFoundError:
-                    saved = {}
-                except (OSError, ValueError) as err:
-                    logging.warning('[NZBRepair] Could not read deferred WebDAV entries: %s', err)
-                    saved = {}
-                self._webdav_saved_entries = saved
-                self._webdav_pending_entries = saved.copy()
                 self._last_webdav_check_ts = 0.0
                 self._last_webdav_log_pos = -1  # -1 = uninitialized, seek to EOF on first run
                 self._webdav_repaired_entries = set()  # entries processed this session
@@ -1218,8 +1216,6 @@ class UsenetTasks:
                 from utilities.settings import get_setting as _gs_wv
                 _dcy_data = _gs_wv('Usenet Provider', 'data_path', '/climount_data').rstrip('/')
                 _dcy_log = f'{_dcy_data}/logs/climount.log'
-                pending = self._webdav_pending_entries
-                was_empty = not pending
                 _broken_entries = {}
                 if os.path.isfile(_dcy_log):
                     _fsize = os.path.getsize(_dcy_log)
@@ -1264,22 +1260,12 @@ class UsenetTasks:
                             if _entry_name and _entry_name not in _broken_entries and _entry_name not in self._webdav_repaired_entries:
                                 _broken_entries[_entry_name] = 'cache_warm'
 
-                # The provider's broken list may omit log-only detections. Keep
-                # them after advancing the log cursor, even if the log rotates.
-                pending.update(_broken_entries)
-                if pending and is_within_repair_window(log_prefix='NZBRepair' if was_empty else None):
-                    self._repair_webdav_entries(pending)
-                    for entry in self._webdav_repaired_entries.intersection(pending):
-                        del pending[entry]
-
-                if pending != self._webdav_saved_entries:
-                    if pending:
-                        temporary = pending_file.with_suffix('.tmp')
-                        temporary.write_text(json.dumps(pending))
-                        temporary.replace(pending_file)
-                    else:
-                        pending_file.unlink(missing_ok=True)
-                    self._webdav_saved_entries = pending.copy()
+                # These are streaming errors (someone was playing the file), so they are
+                # playback repairs: repaired right away, never held for the repair window.
+                # Deferring them by entry name for hours risks matching a row that a
+                # manual repair has since given a new, healthy job.
+                if _broken_entries:
+                    self._repair_webdav_entries(_broken_entries)
         except Exception as _watcher_err:
             logging.debug(f'[NZBHealthCheck] Webdav log watcher error: {_watcher_err}')
 

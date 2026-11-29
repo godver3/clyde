@@ -183,13 +183,18 @@ def sync_legacy_repair_toggles(old_section, new_section, runner=None, get_settin
 
     for task, on in target.items():
         if runner is not None and hasattr(runner, 'enabled_tasks'):
-            try:
-                if on and task not in runner.enabled_tasks:
-                    runner.enable_task(task)
-                elif not on and task in runner.enabled_tasks:
-                    runner.disable_task(task)
-            except Exception as exc:
-                logging.warning('[RepairWindow] Could not switch %s live: %s', task, exc)
+            if getattr(runner, 'scheduler', None) is None:
+                # Program stopped: Start schedules from enabled_tasks, so update it directly.
+                (runner.enabled_tasks.add if on else runner.enabled_tasks.discard)(task)
+            else:
+                try:
+                    if on and task not in runner.enabled_tasks:
+                        runner.enable_task(task)
+                    elif not on and task in runner.enabled_tasks:
+                        runner.disable_task(task)
+                except Exception as exc:
+                    logging.warning('[RepairWindow] Could not switch %s live: %s', task, exc)
+                    (runner.enabled_tasks.add if on else runner.enabled_tasks.discard)(task)
         if on == (task in defaults):
             overrides.pop(task, None)
         else:

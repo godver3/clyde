@@ -211,7 +211,8 @@ def test_broken_poll_retries_on_next_five_minute_tick(settings, monkeypatch, tmp
     repair.assert_called_once_with(triggered_by='auto_detected')
 
 
-def test_webdav_only_entries_survive_log_rotation_and_restart(settings, monkeypatch, tmp_path):
+def test_webdav_streaming_errors_repair_immediately_outside_window(settings, monkeypatch, tmp_path):
+    # Streaming errors are playback repairs: never held for the window, never persisted by name.
     set_window(settings, '22:00', '06:00')
     settings['Usenet Provider', 'data_path'] = str(tmp_path)
     monkeypatch.setenv('USER_DB_CONTENT', str(tmp_path))
@@ -221,7 +222,7 @@ def test_webdav_only_entries_survive_log_rotation_and_restart(settings, monkeypa
     clock = Mock(return_value=300)
     monkeypatch.setattr('time.monotonic', clock)
     within = repair_window.is_within_repair_window
-    local_now = datetime(2026, 11, 28, 21, 59)
+    local_now = datetime(2026, 11, 28, 12, 0)
     monkeypatch.setattr('queues.runner.usenet_tasks.is_within_repair_window',
                         lambda **kwargs: within(local_now, **kwargs))
     monkeypatch.setattr(import_module('usenet.repair_engine'), 'fetch_broken_items', Mock(return_value=[]))
@@ -231,21 +232,24 @@ def test_webdav_only_entries_survive_log_rotation_and_restart(settings, monkeypa
     log.write_text('[webdav] Error streaming file: Broken.Show/video.mkv error="NNTP ARTICLE_NOT_FOUND"\n')
     clock.return_value += 30
     runner._nzb_broken_watch()
-    runner._repair_webdav_entries.assert_not_called()
-
-    log.unlink()
-    clock.return_value += 30
-    local_now += timedelta(minutes=1)
-    restarted = UsenetTasks()
-    repaired = []
-
-    def repair(entries):
-        repaired.append(entries.copy())
-        restarted._webdav_repaired_entries.update(entries)
-
-    monkeypatch.setattr(restarted, '_repair_webdav_entries', repair)
-    restarted._nzb_broken_watch()
-    clock.return_value += 30
-    restarted._nzb_broken_watch()
-    assert repaired == [{'Broken.Show': True}]
+    runner._repair_webdav_entries.assert_called_once_with({'Broken.Show': True})
     assert not (tmp_path / 'webdav_repair_pending.json').exists()
+
+
+def test_playback_breaks_repair_outside_window_others_wait(settings, monkeypatch, tmp_path):
+    set_window(settings, '22:00', '06:00')
+    settings['Usenet Provider', 'data_path'] = str(tmp_path)
+    monkeypatch.setenv('USER_DB_CONTENT', str(tmp_path))
+    within = repair_window.is_within_repair_window
+    local_now = datetime(2026, 11, 28, 12, 0)
+    monkeypatch.setattr('queues.runner.usenet_tasks.is_within_repair_window',
+                        lambda **kwargs: within(local_now, **kwargs))
+    played = {'entry_name': 'A', 'info_hash': 'a', 'via': 'playback'}
+    checked = {'entry_name': 'B', 'info_hash': 'b', 'via': 'check'}
+    engine = import_module('usenet.repair_engine')
+    monkeypatch.setattr(engine, 'fetch_broken_items', Mock(return_value=[played, checked]))
+    run = Mock(return_value={})
+    monkeypatch.setattr(engine, 'run_repair', run)
+    runner = UsenetTasks()
+    runner._nzb_broken_watch()
+    run.assert_called_once_with(triggered_by='auto_detected', broken_entries=[played])

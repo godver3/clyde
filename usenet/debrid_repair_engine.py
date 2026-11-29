@@ -1163,7 +1163,8 @@ def _repair_broken_entry(entry, version_override, *, rolling=False):
     broken_files = entry.get('broken_files') or []
     first_file = broken_files[0] if broken_files else {}
     info_hash = entry.get('info_hash') or entry.get('hash') or first_file.get('info_hash') or ''
-    failure_reason = entry.get('failure_reason') or first_file.get('failure_reason') or ''
+    failure_reason = (entry.get('failure_reason') or first_file.get('reason')
+                      or first_file.get('failure_reason') or '')
 
     if failure_reason == 'missing_provider_link':
         result = reinsert_entry(entry_name, info_hash, recheck=False) if rolling else reinsert_entry(entry_name, info_hash)
