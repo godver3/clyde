@@ -225,3 +225,13 @@ def test_api_validation_and_undo_skip(scan):
     scan.settings.clear()
     response = scan.control('skip')
     assert response.status_code == 400 and 'Set a repair window' in response.get_json()['error']
+
+
+def test_damaged_control_file_is_ignored(tmp_path, monkeypatch):
+    from database import repair_scan
+    monkeypatch.setenv('USER_DB_CONTENT', str(tmp_path))
+    for content in ('{not json', '[]', '{"action": "paused"}', '{"action": "nope", "window_start": 1}'):
+        (tmp_path / 'repair_scan_control.json').write_text(content)
+        assert repair_scan.read_repair_scan_control() is None
+        assert not repair_scan.repair_scan_blocked(1)
+        assert not (tmp_path / 'repair_scan_control.json').exists()

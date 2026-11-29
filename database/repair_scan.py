@@ -19,10 +19,22 @@ def _control_path():
 
 
 def read_repair_scan_control():
+    """The saved pause/skip, or None. A damaged file is ignored (and removed) rather
+    than breaking the scan and the history page."""
     try:
-        return json.loads(_control_path().read_text())
+        control = json.loads(_control_path().read_text())
     except FileNotFoundError:
         return None
+    except (OSError, ValueError):
+        control = None
+    if (isinstance(control, dict) and control.get('action') in ('paused', 'skipped')
+            and isinstance(control.get('window_start'), (int, float))):
+        return control
+    try:
+        _control_path().unlink(missing_ok=True)
+    except OSError:
+        pass
+    return None
 
 
 def _write_repair_scan_control(control):
