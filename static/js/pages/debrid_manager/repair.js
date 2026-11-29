@@ -8,8 +8,9 @@ let _debridActivityFilter  = null;
 let _debridRepairPollTimer = null;
 
 async function loadDebridTab() {
-    window._debridLoaded = true;
     const loadEl  = document.getElementById('dr-loading');
+    if (!loadEl) return;
+    window._debridLoaded = true;
     const content = document.getElementById('dr-content');
     const errEl   = document.getElementById('dr-error');
     if (loadEl)  loadEl.style.display  = 'block';

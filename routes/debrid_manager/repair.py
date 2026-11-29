@@ -72,6 +72,88 @@ def usenet_repair_activity_clear():
         return jsonify(success=False, error=str(e))
 
 
+class _RepairScanWindowChanged(Exception):
+    pass
+
+
+def _repair_scan_history(limit, offset, *, action=None, window_start=None, started_only=False):
+    from database.repair_scan import change_repair_scan_control, get_repair_scan_history, repair_scan_control_lock
+    from usenet.repair_window import _configured_window, repair_scan_window
+
+    with repair_scan_control_lock:
+        now, bounds, window_open, control = repair_scan_window()
+        target_window_start = bounds[0] if bounds else None
+        if action is not None:
+            if window_start != target_window_start:
+                raise _RepairScanWindowChanged
+            state = control['action'] if control else None
+            if action == 'pause':
+                if not window_open:
+                    raise ValueError('You can only pause while the repair window is open.')
+                if state:
+                    raise ValueError(f'This repair window is already {state}.')
+            if action == 'resume' and (not window_open or state != 'paused'):
+                raise ValueError('You can only resume a paused scan while its window is open.')
+            if action == 'skip' and state == 'skipped':
+                raise ValueError('This repair window is already skipped.')
+            if action == 'unskip' and (window_open or state != 'skipped'):
+                raise ValueError('You can only undo a skip before the skipped window opens.')
+            control = change_repair_scan_control(action, control, bounds, now, window_open)
+        runs, total, status = get_repair_scan_history(
+            limit, offset, started_before=now.timestamp() if started_only else None,
+        )
+        window = _configured_window()
+        status.update(
+            configured=window is not None,
+            window_start=window[0].isoformat(timespec='minutes') if window else '',
+            window_end=window[1].isoformat(timespec='minutes') if window else '',
+            timezone=str(now.tzinfo),
+            next_window_at=bounds[0] if bounds and not window_open else None,
+            target_window_start=target_window_start,
+            window_open=window_open,
+            control={key: control[key] for key in ('action', 'window_start')} if control else None,
+        )
+    return runs, total, status
+
+
+@debrid_manager_bp.route('/api/repair/scan/runs')
+def repair_scan_runs():
+    """Return paginated rolling scan history and the current repair window."""
+    from database.repair_scan import REPAIR_SCAN_RUN_LIMIT
+
+    try:
+        limit = min(REPAIR_SCAN_RUN_LIMIT, max(1, request.args.get('limit', 20, type=int)))
+        offset = min(REPAIR_SCAN_RUN_LIMIT, max(0, request.args.get('offset', 0, type=int)))
+        runs, total, status = _repair_scan_history(
+            limit, offset, started_only=request.args.get('started_only') == '1',
+        )
+        return jsonify(success=True, total=total, status=status, runs=runs)
+    except Exception as exc:
+        logging.exception('[RepairScan] Could not load scan history')
+        return jsonify(success=False, error=str(exc))
+
+
+@debrid_manager_bp.route('/api/repair/scan/control', methods=['POST'])
+def repair_scan_control():
+    data = request.get_json(silent=True)
+    action = data.get('action') if isinstance(data, dict) else None
+    if action not in ('pause', 'resume', 'skip', 'unskip'):
+        return jsonify(success=False, error='Choose pause, resume, skip, or unskip.'), 400
+    window_start = data.get('window_start')
+    if type(window_start) not in (int, float):
+        return jsonify(success=False, error='Choose a target repair window. Refresh and try again.'), 400
+    try:
+        _, _, status = _repair_scan_history(0, 0, action=action, window_start=window_start)
+        return jsonify(success=True, status=status)
+    except _RepairScanWindowChanged:
+        return jsonify(success=False, error='The window changed; refresh and try again.'), 409
+    except ValueError as exc:
+        return jsonify(success=False, error=str(exc)), 400
+    except Exception:
+        logging.exception('[RepairScan] Could not change scan control')
+        return jsonify(success=False, error='Could not change the nightly scan.'), 500
+
+
 @debrid_manager_bp.route('/api/usenet/repair/scan_status')
 def usenet_scan_status():
     """Check if cli_mount is currently running a health sweep (active_run != null and running)."""

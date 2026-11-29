@@ -126,6 +126,19 @@ def next_repair_window_opening(now=None, *, log_prefix=None) -> datetime | None:
             return local_candidate
 
 
+def repair_scan_window():
+    """Return the current or upcoming bounds and expire stale scan controls."""
+    from database.repair_scan import expire_repair_scan_control, read_repair_scan_control
+    from metadata.metadata import _get_local_timezone
+
+    now = datetime.now(_get_local_timezone())
+    current = current_repair_window_bounds(now)
+    next_opening = next_repair_window_opening(now) if current is None else None
+    bounds = current or (current_repair_window_bounds(next_opening) if next_opening else None)
+    control = expire_repair_scan_control(read_repair_scan_control(), bounds[0] if bounds else None)
+    return now, bounds, current is not None, control
+
+
 # ---- legacy scan toggles ----------------------------------------------------------
 # Setting a window switches the monthly NZB scan and the debrid scan off (the rolling
 # scan replaces them); clearing it puts them back the way they were. Manual repairs
