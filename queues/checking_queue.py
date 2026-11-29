@@ -354,8 +354,15 @@ class CheckingQueue:
                         )
                         logging.info(f"Successfully reverted failed upgrade for {item_identifier}")
                     else:
-                        logging.error(f"Failed to restore previous state for {item_identifier} after missing torrent detection")
-                        # Fallback: Maybe move to wanted or keep in checking? For now, just log.
+                        # No snapshot to restore. Leaving the row in Checking made it reload
+                        # every cycle and re-send the failed-upgrade notification, so fall back
+                        # like the stalled path: send it back to Wanted (unless ghostlisted /
+                        # blacklisted, which stay where they are).
+                        if item.get('ghostlisted') == 1 or item.get('state', '') == 'Blacklisted':
+                            logging.info(f"⛔ Skipping item {item_id} - ghostlisted/blacklisted, not moving back to Wanted (missing torrent, no upgrade snapshot)")
+                        else:
+                            logging.error(f"Failed to restore previous state for {item_identifier} after missing torrent detection. Moving to Wanted as fallback.")
+                            queue_manager.move_to_wanted(item, "Checking")
 
                     # Remove the item from the checking queue since state is restored
                     if item in self.items:
