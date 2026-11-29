@@ -382,12 +382,14 @@ class RollingRepairScan:
             raise
 
         with repair_scan_control_lock:
+            if complete:
+                # Also when paused/skipped during the last in-flight check: every file got checked.
+                self._close_history('finished', 'All listed entries checked for this window.')
+                return True
             if repair_scan_blocked(window_start):
                 self._watch_history_until_close(window_open)
                 return False
-            if complete:
-                self._close_history('finished', 'All listed entries checked for this window.')
-            elif not window_open():
+            if not window_open():
                 self._close_history(*self._stop_status(self._history_window_end))
             else:
                 self._watch_history_until_close(window_open)

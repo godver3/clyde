@@ -235,3 +235,46 @@ def test_damaged_control_file_is_ignored(tmp_path, monkeypatch):
         assert repair_scan.read_repair_scan_control() is None
         assert not repair_scan.repair_scan_blocked(1)
         assert not (tmp_path / 'repair_scan_control.json').exists()
+
+
+def test_pause_during_last_check_still_records_finished(scan):
+    scan.now = scan.now.replace(hour=23, minute=15)
+    calls = []
+
+    def pause_on_last(name, **kwargs):
+        calls.append(name)
+        if name == 'second':
+            assert scan.control('pause').status_code == 200
+        return scan.recheck(name, **kwargs)
+
+    scan.mount.recheck_entry_health.side_effect = pause_on_last
+    scan.runner.task_rolling_repair_scan()
+    [run] = scan.history()['runs']
+    assert calls == ['first', 'second']
+    assert (run['status'], run['checked'], run['remaining']) == ('finished', 2, 0)
+
+
+def test_pause_after_a_stopped_run_shows_in_history_and_resume_continues(scan):
+    scan.now = scan.now.replace(hour=23, minute=15)
+    first_only = []
+
+    def stop_after_first(name, **kwargs):
+        first_only.append(name)
+        return scan.recheck(name, **kwargs)
+
+    scan.mount.recheck_entry_health.side_effect = stop_after_first
+    # A run that a restart marked stopped in this window.
+    run_id = repair_scan.start_repair_scan_run(2, 2, scan.now.replace(hour=23, minute=0).timestamp())
+    repair_scan.create_repair_scan_table()  # startup: running -> stopped
+    assert scan.history()['runs'][0]['status'] == 'stopped'
+
+    assert scan.control('pause').status_code == 200
+    runs = scan.history()['runs']
+    assert [r['status'] for r in runs] == ['paused', 'stopped']
+    assert runs[1]['id'] == run_id
+
+    assert scan.control('resume').status_code == 200
+    scan.runner.task_rolling_repair_scan()
+    runs = scan.history()['runs']
+    assert [r['status'] for r in runs] == ['finished', 'stopped']
+    assert runs[0]['checked'] == 2

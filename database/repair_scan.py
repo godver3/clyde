@@ -105,7 +105,9 @@ def change_repair_scan_control(action, control, bounds, now, window_open):
                 row = conn.execute("""
                     SELECT id, status FROM repair_scan_runs WHERE window_start = ? ORDER BY id DESC LIMIT 1
                 """, (window_start,)).fetchone()
-                if row is None:
+                if row is None or row['status'] not in ('running', 'paused'):
+                    # No run yet this window, or it already ended (stopped by a restart,
+                    # error): record the pause/skip as its own row so history matches.
                     conn.execute("""
                         INSERT INTO repair_scan_runs
                             (window_start, started_at, ended_at, status, total, remaining, message)
@@ -206,11 +208,12 @@ def finish_repair_scan_run(run_id, status, message):
         conn.execute("""
             UPDATE repair_scan_runs
             SET status = ?, ended_at = ?,
-                message = CASE WHEN status = 'paused'
+                message = CASE WHEN status = 'paused' AND ? = 'window_closed'
                     THEN 'The repair window closed while the scan was paused.' ELSE ? END,
                 remaining = CASE WHEN ? = 'finished' THEN 0 ELSE remaining END
-            WHERE id = ? AND (status = 'running' OR (status = 'paused' AND ? = 'window_closed'))
-        """, (status, clock.time(), message, status, run_id, status))
+            WHERE id = ? AND (status = 'running'
+                              OR (status = 'paused' AND ? IN ('window_closed', 'finished')))
+        """, (status, clock.time(), status, message, status, run_id, status))
 
 
 def get_repair_scan_history(limit, offset):
