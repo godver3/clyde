@@ -71,7 +71,7 @@ KNOWN_GITHUB = {
     "chefboyrdave21": "chefboyrdave21",
     "bivem": "BIVEM",
     "wiz1991": "Wiz1991",
-    "wesley": None,
+    "wesley": "wesley-pattison",  # PR author login for the same person
     "jauntiness": "Jauntiness",
     "caleb brown": None,
     "yaknar": "Yaknar",
@@ -288,7 +288,7 @@ def _bucket(people, key, name, github, date):
     if p is None:
         p = people[key] = {
             "name": name, "github": github, "commits": 0, "first": date, "last": date,
-            "ai_assisted": 0, "lines_added": 0, "lines_removed": 0, "prs_merged": 0,
+            "ai_assisted": 0, "lines_added": 0, "lines_removed": 0, "prs_merged": 0, "prs_opened": 0,
         }
     if date < p["first"]:
         p["first"] = date
@@ -336,8 +336,64 @@ def build_timeline(monthly, first, last):
     ]
 
 
-def build(ref, commits=None):
-    """Build the full document. `commits` (iterable of read_log dicts) is injectable for tests."""
+def _login_index(people):
+    return {p["github"].lower(): p for p in people.values() if p.get("github")}
+
+
+def apply_github_prs(prs, all_people, era_people, era_totals, totals):
+    """Count merged PRs per person from GitHub data: merged_by -> prs_merged, author -> prs_opened.
+
+    Logins that match nobody with commits still count toward the totals.
+    """
+    all_ix = _login_index(all_people)
+    era_ix = {k: _login_index(v) for k, v in era_people.items()}
+    for pr in prs:
+        date = (pr.get("merged_at") or "")[:10]
+        era_id = era_for(date) if date else None
+        for field, login in (("prs_merged", pr.get("merged_by")), ("prs_opened", pr.get("author"))):
+            totals[field] += 1
+            if era_id:
+                era_totals[era_id][field] += 1
+            if not login:
+                continue
+            person = all_ix.get(login.lower())
+            if person:
+                person[field] += 1
+            if era_id:
+                ep = era_ix[era_id].get(login.lower())
+                if ep is None and person is not None:
+                    # Merged/opened a PR in an era where they made no commits: list them there too.
+                    key = next(k for k, v in all_people.items() if v is person)
+                    ep = _bucket(era_people[era_id], key, person["name"], person["github"], date)
+                    era_ix[era_id][login.lower()] = ep
+                if ep is not None:
+                    ep[field] += 1
+
+
+def fetch_github_prs(repo):
+    """All merged PRs of owner/name via the gh CLI (needs `gh auth login`)."""
+    owner, name = repo.split("/", 1)
+    q = ("query($endCursor:String){repository(owner:\"%s\",name:\"%s\"){pullRequests(states:MERGED,first:100,"
+         "after:$endCursor){pageInfo{hasNextPage endCursor} nodes{mergedAt author{login} mergedBy{login}}}}}") % (owner, name)
+    out = subprocess.run(
+        ["gh", "api", "graphql", "--paginate", "-f", "query=" + q,
+         "--jq", ".data.repository.pullRequests.nodes[]|[.mergedAt,(.author.login//\"\"),(.mergedBy.login//\"\")]|@tsv"],
+        check=True, capture_output=True, text=True,
+    ).stdout
+    prs = []
+    for line in out.splitlines():
+        merged_at, author, merged_by = (line.split("\t") + ["", "", ""])[:3]
+        prs.append({"merged_at": merged_at, "author": author or None, "merged_by": merged_by or None})
+    return prs
+
+
+def build(ref, commits=None, prs=None):
+    """Build the full document. `commits` (iterable of read_log dicts) is injectable for tests.
+
+    `prs`: optional list of merged GitHub PRs ({"merged_at", "author", "merged_by"} logins). When given,
+    PR counts come from GitHub (exact: includes squash/rebase merges, which leave no merge commit);
+    otherwise they fall back to counting local "Merge pull request" commits.
+    """
     if commits is None:
         commits = read_log(ref)
     all_people = {}
@@ -357,7 +413,7 @@ def build(ref, commits=None):
         if era_id:
             targets.append(_bucket(era_people[era_id], key, display, github, date))
         if c["merge"]:
-            if c["subject"].startswith("Merge pull request"):
+            if prs is None and c["subject"].startswith("Merge pull request"):
                 for t in targets:
                     t["prs_merged"] += 1
                 totals["prs_merged"] += 1
@@ -387,6 +443,8 @@ def build(ref, commits=None):
             et["lines_added"] += c["added"]
             et["lines_removed"] += c["removed"]
             et["ai_assisted"] += 1 if ai else 0
+    if prs is not None:
+        apply_github_prs(prs, all_people, era_people, era_totals, totals)
     first, last = (min(dates), max(dates)) if dates else (None, None)
     all_list = _sorted(all_people)
     totals["contributors"] = len(all_list)
@@ -396,7 +454,8 @@ def build(ref, commits=None):
         "total_commits": totals["commits"],
         "first_commit_date": first,
         "last_commit_date": last,
-        "totals": {k: totals[k] for k in ("commits", "contributors", "ai_assisted", "lines_added", "lines_removed", "prs_merged")},
+        "totals": {k: totals[k] for k in ("commits", "contributors", "ai_assisted", "lines_added", "lines_removed", "prs_merged", "prs_opened")},
+        "prs_source": "github" if prs is not None else "git",
         "eras": [
             {
                 "id": e["id"],
@@ -411,6 +470,7 @@ def build(ref, commits=None):
                 "lines_added": era_totals[e["id"]]["lines_added"],
                 "lines_removed": era_totals[e["id"]]["lines_removed"],
                 "prs_merged": era_totals[e["id"]]["prs_merged"],
+                "prs_opened": era_totals[e["id"]]["prs_opened"],
                 "contributors": _sorted(era_people[e["id"]]),
             }
             for e in ERAS
@@ -426,8 +486,13 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--ref", default="origin/dev", help="git ref to read (default: origin/dev)")
     ap.add_argument("--out", default=str(DEFAULT_OUT), help="output JSON path")
+    ap.add_argument("--github", default="godver3/clyde",
+                    help="owner/repo to read merged PRs from with the gh CLI; '' to count local merge commits instead")
     args = ap.parse_args(argv)
-    data = build(args.ref)
+    prs = fetch_github_prs(args.github) if args.github else None
+    data = build(args.ref, prs=prs)
+    if prs is not None:
+        print("Merged PRs from GitHub %s: %d" % (args.github, len(prs)))
     out = Path(args.out)
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")

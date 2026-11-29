@@ -113,7 +113,8 @@
         }
         return '<span class="credits-meta">lines <b class="credits-plus">+' + esc(compact(c.lines_added)) +
             '</b> / <b class="credits-minus">-' + esc(compact(c.lines_removed)) + '</b> \u00b7 ' +
-            esc(num(c.prs_merged)) + ' ' + plural(n0(c.prs_merged), 'PR') + ' merged</span>';
+            (has(c.prs_opened) ? 'PRs ' + esc(num(c.prs_opened)) + ' opened / ' + esc(num(c.prs_merged)) + ' merged'
+                : esc(num(c.prs_merged)) + ' ' + plural(n0(c.prs_merged), 'PR') + ' merged') + '</span>';
     }
 
     // list: contributors; metric: key in METRICS; opts.highlight => top 3 styling; opts.stacked => human/AI split on commits

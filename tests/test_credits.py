@@ -36,7 +36,7 @@ def test_snapshot_shape(snapshot):
     for era in snapshot['eras']:
         assert sum(c['commits'] for c in era['contributors']) == era['total_commits']
         for c in era['contributors']:
-            assert set(c) == {'name', 'github', 'commits', 'first', 'last', 'ai_assisted', 'lines_added', 'lines_removed', 'prs_merged'}
+            assert set(c) == {'name', 'github', 'commits', 'first', 'last', 'ai_assisted', 'lines_added', 'lines_removed', 'prs_merged', 'prs_opened'}
 
 
 def test_snapshot_merged_identities(snapshot):
@@ -262,7 +262,7 @@ def test_lines_and_prs_and_bots_in_build():
     mash = next(c for c in top if c['name'] == 'mash2k3')
     assert mash['prs_merged'] == 1 and mash['commits'] == 1
     assert data['totals'] == {'commits': 3, 'contributors': 2, 'ai_assisted': 0,
-                              'lines_added': 22, 'lines_removed': 3, 'prs_merged': 1}
+                              'lines_added': 22, 'lines_removed': 3, 'prs_merged': 1, 'prs_opened': 0}
     era = {e['id']: e for e in data['eras']}
     assert era['mash2k3']['prs_merged'] == 1 and era['godver3']['lines_added'] == 15
 
@@ -319,3 +319,23 @@ def test_first_milestone_has_terminal_and_original_users():
     imgs = [m["image"] for m in data["milestones"] if m.get("image")]
     root = Path(__file__).resolve().parent.parent / "static"
     assert imgs and all((root / i).is_file() for i in imgs)
+
+
+def test_github_prs_override_merge_commit_counting():
+    import importlib.util
+    from pathlib import Path
+    spec = importlib.util.spec_from_file_location("gen", Path(__file__).resolve().parent.parent / "scripts/generate_contributors.py")
+    gen = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(gen)
+    commit = {"name": "godver3", "email": "godver3@users.noreply.github.com", "date": "2024-08-01",
+              "subject": "x", "message": "x", "merge": False, "added": 1, "removed": 0}
+    merge = dict(commit, merge=True, subject="Merge pull request #1 from a/b")
+    prs = [{"merged_at": "2024-08-02T00:00:00Z", "author": "godver3", "merged_by": "godver3"},
+           {"merged_at": "2024-08-03T00:00:00Z", "author": "someone-else", "merged_by": "godver3"}]
+    d = gen.build("HEAD", commits=[commit, merge], prs=prs)
+    g = next(c for c in d["all_time"]["contributors"] if c["name"] == "godver3")
+    assert (g["prs_merged"], g["prs_opened"]) == (2, 1)
+    assert d["totals"]["prs_opened"] == 2 and d["prs_source"] == "github"
+    d2 = gen.build("HEAD", commits=[commit, merge])
+    assert d2["prs_source"] == "git"
+    assert next(c for c in d2["all_time"]["contributors"] if c["name"] == "godver3")["prs_merged"] == 1
