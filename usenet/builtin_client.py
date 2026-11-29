@@ -461,9 +461,10 @@ class BuiltinClient(UnsupportedFeaturesMixin):
             return None
         if status == 'broken':
             return self._broken_entries()
-        return [{'entry_name': _folder(j) or j.get('name', ''), 'info_hash': self._hash(j), 'job_id': j.get('id', ''),
-                 'protocol': self._protocol(j), 'status': (j.get('health') or {}).get('status', 'unknown')}
-                for j in body]
+        # Full entries, like cli_mount's /api/repair/health: the debrid repair reads
+        # failure_reason and broken_files from this listing (missing_provider_link means
+        # re-insert, not replace; packs need the exact broken files).
+        return [self._repair_scan_entry(j) for j in body]
 
     def _repair_scan_entry(self, job: dict) -> dict:
         health = job.get('health') or {}

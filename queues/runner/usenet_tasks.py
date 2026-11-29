@@ -1625,9 +1625,14 @@ class UsenetTasks:
                 return
             if not force and not (debrid_state['broken_seen'] and time() - debrid_state['last_run'] >= 300):
                 return
+            had_broken = debrid_state['broken_seen']
             debrid_state.update(broken_seen=False, last_run=time())
             try:
                 summary = debrid_repair_engine.run_repair(triggered_by='scheduled')
+                if summary.get('skipped') == 'already_running':
+                    # Another debrid repair holds the lock and may have listed before the
+                    # new break; try again on a later check.
+                    debrid_state['broken_seen'] = had_broken or force
                 logging.info('[RepairScan] Debrid repair cycle: %s', summary)
             except Exception as exc:
                 logging.error('[RepairScan] Debrid repair cycle failed: %s', exc, exc_info=True)

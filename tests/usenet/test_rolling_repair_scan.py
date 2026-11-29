@@ -354,3 +354,19 @@ def test_builtin_recheck_uses_job_id_and_prefers_exact_folder(monkeypatch):
     assert client.recheck_entry_health('Movie') == 200
     assert client.recheck_entry_health('ignored', job_id='abc') == 200
     assert calls == ['/jobs/old/health', '/jobs/abc/health']
+
+
+def test_builtin_health_listing_keeps_broken_file_details(monkeypatch):
+    # The debrid repair reads failure_reason/broken_files from list_repair_health():
+    # without them a missing_provider_link torrent is replaced instead of re-inserted.
+    client = BuiltinClient.__new__(BuiltinClient)
+    job = {'id': 'tb-1', 'name': 'Show.S01', 'path': '/x/Show.S01', 'protocol': 'debrid', 'hash': 'abc',
+           'health': {'status': 'broken', 'checked_at': 't',
+                      'broken_files': [{'file_name': 'e1.mkv', 'reason': 'missing_provider_link', 'via': 'check'}]}}
+    monkeypatch.setattr(client, '_call', lambda *a, **k: (200, [job]), raising=False)
+    monkeypatch.setattr(client, '_hash', lambda j: j['hash'], raising=False)
+    monkeypatch.setattr(client, '_protocol', lambda j: 'torrent', raising=False)
+    [entry] = client.list_repair_health()
+    assert entry['failure_reason'] == 'missing_provider_link'
+    assert [f['file_name'] for f in entry['broken_files']] == ['e1.mkv']
+    assert entry['status'] == 'broken' and entry['protocol'] == 'torrent'
