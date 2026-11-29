@@ -308,9 +308,14 @@ def test_snapshot_v2_fields(snapshot):
     assert t['lines_added'] < 2_000_000
 
 
-def test_founders_block_present():
+def test_first_milestone_has_terminal_and_original_users():
     import json
     from pathlib import Path
     data = json.loads((Path(__file__).resolve().parent.parent / "static/data/contributors.json").read_text())
-    names = [m["name"] for m in data["founders"]["members"]]
-    assert names == ["mash2k3", "gear", "3barsilent"]
+    assert "founders" not in data
+    first = data["milestones"][0]
+    assert first["terminal"]["choices"][0] == "Run Program"
+    assert [p["name"] for p in first["people"]] == ["mash2k3", "gear", "3barsilent"]
+    imgs = [m["image"] for m in data["milestones"] if m.get("image")]
+    root = Path(__file__).resolve().parent.parent / "static"
+    assert imgs and all((root / i).is_file() for i in imgs)

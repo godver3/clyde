@@ -71,6 +71,32 @@
             '" target="_blank" rel="noopener">' + esc(c.name) + '</a>';
     }
 
+    // Optional timeline extras: a recreated terminal, a people row, a bundled screenshot.
+    function tlExtras(m) {
+        var out = '';
+        var t = m.terminal;
+        if (t && t.choices && t.choices.length) {
+            out += '<div class="credits-term" aria-label="The original terminal menu">' +
+                '<div class="credits-term-bar"><span></span><span></span><span></span></div>' +
+                '<pre class="credits-term-body"><span class="credits-term-ps">$</span> ' + esc(t.command || '') + '\n' +
+                '<span class="credits-term-q">?</span> <b>' + esc(t.prompt || '') + '</b> <span class="credits-term-dim">(Use arrow keys)</span>\n' +
+                t.choices.map(function (c, i) {
+                    return i === 0 ? '<span class="credits-term-sel">\u00bb ' + esc(c) + '</span>' : '  ' + esc(c);
+                }).join('\n') + '</pre></div>';
+        }
+        if (m.people && m.people.length) {
+            out += '<div class="credits-tl-people">' +
+                (m.people_label ? '<span class="credits-tl-people-label">' + esc(m.people_label) + '</span>' : '') +
+                m.people.map(function (pp) { return '<span class="credits-tl-person">' + avatar(pp) + who(pp) + '</span>'; }).join('') +
+                '</div>';
+        }
+        if (m.image && /^[\w\/.-]+$/.test(m.image)) {
+            out += '<figure class="credits-tl-fig"><img src="/static/' + esc(m.image) + '" alt="' + esc(m.caption || m.title || '') +
+                '" loading="lazy">' + (m.caption ? '<figcaption>' + esc(m.caption) + '</figcaption>' : '') + '</figure>';
+        }
+        return out;
+    }
+
     function anyV2(list) {
         return (list || []).some(function (c) { return has(c.lines_added) || has(c.prs_merged) || has(c.ai_assisted); });
     }
@@ -264,29 +290,15 @@
             pages.push({
                 title: 'How it evolved',
                 html: '<h4 class="credits-era-title">How it evolved</h4>' +
-                    '<p class="credits-blurb">It started as a terminal program: a Python script with menus and prompts. This is how it grew from there.</p>' +
+                    '<p class="credits-blurb">It started as a terminal program: a Python script with arrow-key menus, run by a handful of users. This is how it grew from there.</p>' +
                     '<ol class="credits-tl">' + ms.map(function (m, i) {
                         return '<li class="credits-tl-item ' + (eraById[m.era] || 'era-c2') + (m.last ? ' credits-tl-last' : '') + '" style="--i:' + i + '">' +
                             '<span class="credits-tl-dot"></span><div class="credits-tl-card">' +
                             '<div class="credits-tl-date">' + esc(fmtDate(m.date)) + '</div>' +
                             '<div class="credits-tl-title">' + esc(m.title) + '</div>' +
-                            (m.detail ? '<div class="credits-tl-detail">' + esc(m.detail) + '</div>' : '') + '</div></li>';
+                            (m.detail ? '<div class="credits-tl-detail">' + esc(m.detail) + '</div>' : '') +
+                            tlExtras(m) + '</div></li>';
                     }).join('') + '</ol>'
-            });
-        }
-
-        // Founding fathers (honorary, from data.founders)
-        var fo = data.founders;
-        if (fo && fo.members && fo.members.length) {
-            pages.push({
-                title: fo.title || 'The founding fathers',
-                html: '<h4 class="credits-era-title">' + esc(fo.title || 'The founding fathers') + '</h4>' +
-                    (fo.blurb ? '<p class="credits-blurb">' + esc(fo.blurb) + '</p>' : '') +
-                    '<div class="credits-founders">' + fo.members.map(function (m, i) {
-                        return '<div class="credits-founder" style="--i:' + i + '">' + avatar(m) +
-                            '<div class="credits-founder-name">' + who(m) + '</div>' +
-                            (m.note ? '<div class="credits-founder-note">' + esc(m.note) + '</div>' : '') + '</div>';
-                    }).join('') + '</div>'
             });
         }
 

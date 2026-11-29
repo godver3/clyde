@@ -142,31 +142,32 @@ NOISE_ROOT_PATTERNS = ["*.json"]  # wanted_items_*.json and other data dumps
 # --- Milestones -------------------------------------------------------------
 MILESTONES = [
     {"date": "2024-07-19", "era": "godver3", "title": "A terminal program",
-     "detail": 'cli_debrid starts as a Python CLI: inquirer menus and prompts like input("Enter IMDb ID: ").'},
+     "detail": 'cli_debrid starts as a Python CLI: arrow-key menus and prompts like input("Enter IMDb ID: ").',
+     # Main menu from the first commit's main.py (questionary select), shown as a terminal.
+     "terminal": {"command": "python main.py", "prompt": "Select an action:",
+                  "choices": ["Run Program", "Edit Settings", "Manual Scrape", "Debug Commands", "Exit"]},
+     # The original user group, named by godver3.
+     "people_label": "The original user group",
+     "people": [{"name": "mash2k3", "github": "mash2k3"}, {"name": "gear", "github": None},
+                {"name": "3barsilent", "github": None}]},
     {"date": "2024-07-26", "era": "godver3", "title": "A web UI",
-     "detail": "Flask web server and the first web viewer (Jul 26-27)."},
+     "detail": "Flask web server and the first web viewer (Jul 26-27).",
+     "image": "images/credits/web-viewer-2024-07.jpg",
+     "caption": "The first web viewer, booted from the Jul 27, 2024 commit"},
     {"date": "2024-07-27", "era": "godver3", "title": "Docker", "detail": "First Dockerfile."},
     {"date": "2024-09-02", "era": "godver3", "title": "Onboarding", "detail": "Guided first-run setup."},
     {"date": "2024-09-24", "era": "godver3", "title": "cli_battery",
      "detail": "Metadata battery folded into the main app, switch to SQL."},
     {"date": "2024-10-04", "era": "godver3", "title": "Windows", "detail": "First Windows build."},
+    {"date": "2025-01-16", "era": "godver3", "title": "The dashboard",
+     "detail": "A full web dashboard, queues, a scraper tester and a discover page.",
+     "image": "images/credits/dashboard-2025-01.jpg",
+     "caption": "The cli_debrid dashboard, from the README in January 2025"},
     {"date": "2026-05-15", "era": "mash2k3", "title": "Usenet", "detail": "Usenet support lands."},
     {"date": "2026-11-16", "era": "zab1996", "title": "Built-in mount engine", "detail": "No external mount needed."},
     {"date": "2026-11-20", "era": "zab1996", "title": "AI Assistant (MCP)", "detail": "Read-only MCP endpoint."},
     {"date": "2026-11-24", "era": "zab1996", "title": "Clyde", "detail": "cli_debrid is renamed Clyde."},
 ]
-
-# Honorary credit: people who shaped cli_debrid without (many) commits. Named by godver3.
-FOUNDERS = {
-    "title": "The founding fathers",
-    "blurb": "Before there were contributors there were users. The original user group ran cli_debrid "
-             "while it was still a terminal script, broke it, reported it, and helped decide what it should become.",
-    "members": [
-        {"name": "mash2k3", "github": "mash2k3", "note": "Original user group, later maintainer"},
-        {"name": "gear", "github": None, "note": "Original user group"},
-        {"name": "3barsilent", "github": None, "note": "Original user group"},
-    ],
-}
 
 _NOREPLY_RE = re.compile(r"^(?:\d+\+)?([^@]+)@users\.noreply\.github\.com$", re.I)
 _SEP = "\x1f"
@@ -418,7 +419,6 @@ def build(ref, commits=None):
         "timeline": build_timeline(monthly, first, last),
         "ai_models": [{"name": n, "commits": k} for n, k in sorted(models.items(), key=lambda kv: (-kv[1], kv[0]))],
         "milestones": MILESTONES,
-        "founders": FOUNDERS,
     }
 
 

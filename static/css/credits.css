@@ -267,16 +267,18 @@
     .credits-era-head { padding-left: 10px; }
 }
 
-/* Founding fathers */
-.credits-founders { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin-top: 18px; }
-.credits-founder {
-    display: flex; flex-direction: column; align-items: center; text-align: center; gap: 10px;
-    padding: 22px 12px 18px; border-radius: 12px; border: 1px solid var(--st-border, #2d2d2d);
-    background: var(--st-surf, #232323); animation: credits-rise .45s ease both; animation-delay: calc(var(--i, 0) * 90ms);
-}
-.credits-founder .credits-avatar { width: 64px; height: 64px; font-size: 20px; }
-.credits-founder-name { font-weight: 600; font-size: 15px; }
-.credits-founder-note { font-size: 12px; color: var(--st-text2, #9a9a9a); }
-@keyframes credits-rise { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
-@media (prefers-reduced-motion: reduce) { .credits-founder { animation: none; } }
-@media (max-width: 600px) { .credits-founders { gap: 8px; } .credits-founder { padding: 14px 6px 12px; } .credits-founder .credits-avatar { width: 48px; height: 48px; } .credits-founder-name { font-size: 13px; } .credits-founder-note { font-size: 11px; } }
+/* Timeline extras: recreated terminal, people row, screenshot */
+.credits-term { margin-top: 10px; border-radius: 8px; overflow: hidden; border: 1px solid var(--st-border2, #3d3d3d); background: #0c0c0c; max-width: 440px; }
+.credits-term-bar { display: flex; gap: 6px; padding: 7px 10px; background: #1b1b1b; border-bottom: 1px solid #2a2a2a; }
+.credits-term-bar span { width: 9px; height: 9px; border-radius: 50%; background: #3a3a3a; }
+.credits-term-bar span:nth-child(1) { background: #ff5f57; } .credits-term-bar span:nth-child(2) { background: #febc2e; } .credits-term-bar span:nth-child(3) { background: #28c840; }
+.credits-term-body { margin: 0; padding: 10px 12px; font: 12.5px/1.55 var(--st-mono, ui-monospace, SFMono-Regular, Menlo, monospace); color: #d6d6d6; white-space: pre; overflow-x: auto; }
+.credits-term-ps { color: #8a8a8a; } .credits-term-q { color: #5f87af; } .credits-term-dim { color: #7a7a7a; }
+.credits-term-sel { color: inherit; }
+.credits-tl-people { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; margin-top: 10px; }
+.credits-tl-people-label { width: 100%; font-size: 11px; letter-spacing: .06em; text-transform: uppercase; color: var(--st-text2, #9a9a9a); }
+.credits-tl-person { display: inline-flex; align-items: center; gap: 7px; padding: 3px 10px 3px 3px; border-radius: 999px; border: 1px solid var(--st-border, #2d2d2d); background: var(--st-surf, #232323); font-size: 13px; }
+.credits-tl-person .credits-avatar { width: 24px; height: 24px; font-size: 10px; }
+.credits-tl-fig { margin: 10px 0 0; max-width: 520px; }
+.credits-tl-fig img { display: block; width: 100%; height: auto; border-radius: 8px; border: 1px solid var(--st-border2, #3d3d3d); }
+.credits-tl-fig figcaption { margin-top: 6px; font-size: 11.5px; color: var(--st-text2, #9a9a9a); }

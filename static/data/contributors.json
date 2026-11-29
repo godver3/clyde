@@ -642,13 +642,41 @@
       "date": "2024-07-19",
       "era": "godver3",
       "title": "A terminal program",
-      "detail": "cli_debrid starts as a Python CLI: inquirer menus and prompts like input(\"Enter IMDb ID: \")."
+      "detail": "cli_debrid starts as a Python CLI: arrow-key menus and prompts like input(\"Enter IMDb ID: \").",
+      "terminal": {
+        "command": "python main.py",
+        "prompt": "Select an action:",
+        "choices": [
+          "Run Program",
+          "Edit Settings",
+          "Manual Scrape",
+          "Debug Commands",
+          "Exit"
+        ]
+      },
+      "people_label": "The original user group",
+      "people": [
+        {
+          "name": "mash2k3",
+          "github": "mash2k3"
+        },
+        {
+          "name": "gear",
+          "github": null
+        },
+        {
+          "name": "3barsilent",
+          "github": null
+        }
+      ]
     },
     {
       "date": "2024-07-26",
       "era": "godver3",
       "title": "A web UI",
-      "detail": "Flask web server and the first web viewer (Jul 26-27)."
+      "detail": "Flask web server and the first web viewer (Jul 26-27).",
+      "image": "images/credits/web-viewer-2024-07.jpg",
+      "caption": "The first web viewer, booted from the Jul 27, 2024 commit"
     },
     {
       "date": "2024-07-27",
@@ -675,6 +703,14 @@
       "detail": "First Windows build."
     },
     {
+      "date": "2025-01-16",
+      "era": "godver3",
+      "title": "The dashboard",
+      "detail": "A full web dashboard, queues, a scraper tester and a discover page.",
+      "image": "images/credits/dashboard-2025-01.jpg",
+      "caption": "The cli_debrid dashboard, from the README in January 2025"
+    },
+    {
       "date": "2026-05-15",
       "era": "mash2k3",
       "title": "Usenet",
@@ -698,26 +734,5 @@
       "title": "Clyde",
       "detail": "cli_debrid is renamed Clyde."
     }
-  ],
-  "founders": {
-    "title": "The founding fathers",
-    "blurb": "Before there were contributors there were users. The original user group ran cli_debrid while it was still a terminal script, broke it, reported it, and helped decide what it should become.",
-    "members": [
-      {
-        "name": "mash2k3",
-        "github": "mash2k3",
-        "note": "Original user group, later maintainer"
-      },
-      {
-        "name": "gear",
-        "github": null,
-        "note": "Original user group"
-      },
-      {
-        "name": "3barsilent",
-        "github": null,
-        "note": "Original user group"
-      }
-    ]
-  }
+  ]
 }
