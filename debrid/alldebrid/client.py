@@ -20,7 +20,7 @@ from .api import make_request
 from database.not_wanted_magnets import add_to_not_wanted
 from utilities.phalanx_db_cache_manager import PhalanxDBClassManager
 from utilities.settings import get_setting
-from .exceptions import AllDebridAuthError, AllDebridAPIError
+from .exceptions import AllDebridAuthError, AllDebridAPIError, AllDebridNotFoundError
 
 from debrid.status import TorrentInfoStatus, TorrentFetchStatus
 
@@ -958,7 +958,7 @@ class AllDebridProvider(DebridProvider):
             return info
 
         except Exception as e:
-            if "404" in str(e):
+            if "404" in str(e) or isinstance(e, AllDebridNotFoundError):
                 self.update_status(torrent_id, TorrentStatus.REMOVED)
                 for hash_value, tid in self._cached_torrent_ids.items():
                     if tid == torrent_id:
@@ -1064,11 +1064,21 @@ class AllDebridProvider(DebridProvider):
             data = {'id': torrent_id}
             result = make_request('POST', '/magnet/delete', self.api_key, data=data, use_query_auth=True)
 
-            if result and result.get('status') == 'success':
-                logging.info(f"Successfully removed torrent {torrent_id} from AllDebrid")
-            else:
-                error_msg = result.get('error', {}).get('message', 'Unknown error') if result else 'No response'
-                logging.warning(f"Removal request returned: {error_msg}")
+            # make_request returns None once its retries are exhausted (429/503/
+            # network): the delete did not happen, so this must not be reported
+            # as a removal. An already-gone magnet raises AllDebridNotFoundError
+            # (handled below as success).
+            if not result:
+                # The "429" marker is deliberate: callers (stalled handling, upgrade
+                # cleanup) treat it as "abort and retry later".
+                raise ProviderUnavailableError(
+                    f"Failed to remove torrent {torrent_id} from AllDebrid: no response after retries "
+                    f"(HTTP 429/503 or network error)"
+                )
+            if not isinstance(result, dict) or not (result.get('status') == 'success' or result.get('success')):
+                error_msg = (result.get('error') or {}).get('message', 'Unknown error') if isinstance(result, dict) else 'Unexpected response'
+                raise ProviderUnavailableError(f"AllDebrid delete of {torrent_id} failed: {error_msg}")
+            logging.info(f"Successfully removed torrent {torrent_id} from AllDebrid")
 
             # Update status and tracking
             self.update_status(torrent_id, TorrentStatus.REMOVED)
@@ -1086,13 +1096,15 @@ class AllDebridProvider(DebridProvider):
                     del self._all_torrent_ids[hash_value]
 
         except Exception as e:
-            if "404" in str(e) or "MAGNET_INVALID_ID" in str(e):
+            if isinstance(e, AllDebridNotFoundError) or "404" in str(e) or "MAGNET_INVALID_ID" in str(e):
+                # Already gone from the account: that is the state the caller wanted.
                 logging.warning(f"Torrent {torrent_id} already removed from AllDebrid")
+                self.update_status(torrent_id, TorrentStatus.REMOVED)
                 if hash_value:
                     from database.torrent_tracking import mark_torrent_removed
                     mark_torrent_removed(hash_value, f"{removal_reason} (already removed)")
-            else:
-                logging.error(f"Error removing torrent {torrent_id}: {str(e)}", exc_info=True)
+                return
+            logging.error(f"Error removing torrent {torrent_id}: {str(e)}", exc_info=True)
             raise
 
     def cleanup(self) -> None:
