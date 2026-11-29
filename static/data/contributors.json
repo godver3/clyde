@@ -1,0 +1,231 @@
+{
+  "generated_at": "2026-11-29T00:56:27Z",
+  "source_ref": "origin/dev@c96b973a",
+  "total_commits": 2842,
+  "first_commit_date": "2024-07-19",
+  "last_commit_date": "2026-11-28",
+  "eras": [
+    {
+      "id": "godver3",
+      "title": "cli_debrid",
+      "maintainer": "godver3",
+      "maintainer_github": "godver3",
+      "start": "2024-07-19",
+      "end": "2025-11-30",
+      "blurb": "Where it all began",
+      "total_commits": 1678,
+      "contributors": [
+        {
+          "name": "godver3",
+          "github": "godver3",
+          "commits": 1624,
+          "first": "2024-07-19",
+          "last": "2025-10-20"
+        },
+        {
+          "name": "mash2k3",
+          "github": "mash2k3",
+          "commits": 53,
+          "first": "2024-08-07",
+          "last": "2025-03-22"
+        },
+        {
+          "name": "BIVEM",
+          "github": "BIVEM",
+          "commits": 1,
+          "first": "2025-02-03",
+          "last": "2025-02-03"
+        }
+      ]
+    },
+    {
+      "id": "mash2k3",
+      "title": "cli_debrid, maintained",
+      "maintainer": "mash2k3",
+      "maintainer_github": "mash2k3",
+      "start": "2025-12-01",
+      "end": "2026-08-12",
+      "blurb": "Keeping the lights on",
+      "total_commits": 132,
+      "contributors": [
+        {
+          "name": "mash2k3",
+          "github": "mash2k3",
+          "commits": 92,
+          "first": "2025-12-22",
+          "last": "2026-08-10"
+        },
+        {
+          "name": "godver3",
+          "github": "godver3",
+          "commits": 17,
+          "first": "2025-12-24",
+          "last": "2026-02-25"
+        },
+        {
+          "name": "Wiz1991",
+          "github": "Wiz1991",
+          "commits": 16,
+          "first": "2026-02-12",
+          "last": "2026-02-14"
+        },
+        {
+          "name": "Jauntiness",
+          "github": "Jauntiness",
+          "commits": 7,
+          "first": "2026-06-16",
+          "last": "2026-06-17"
+        }
+      ]
+    },
+    {
+      "id": "zab1996",
+      "title": "Clyde",
+      "maintainer": "zab1996",
+      "maintainer_github": "zab1996",
+      "start": "2026-08-13",
+      "end": null,
+      "blurb": "Becoming Clyde",
+      "total_commits": 1032,
+      "contributors": [
+        {
+          "name": "zab1996",
+          "github": "zab1996",
+          "commits": 998,
+          "first": "2026-08-13",
+          "last": "2026-11-28"
+        },
+        {
+          "name": "Wesley",
+          "github": null,
+          "commits": 18,
+          "first": "2026-08-30",
+          "last": "2026-09-02"
+        },
+        {
+          "name": "Caleb Brown",
+          "github": null,
+          "commits": 7,
+          "first": "2026-09-21",
+          "last": "2026-09-22"
+        },
+        {
+          "name": "AI Knight",
+          "github": "aiknight-labs",
+          "commits": 3,
+          "first": "2026-09-05",
+          "last": "2026-10-04"
+        },
+        {
+          "name": "godver3",
+          "github": "godver3",
+          "commits": 2,
+          "first": "2026-09-01",
+          "last": "2026-10-22"
+        },
+        {
+          "name": "chefboyrdave21",
+          "github": "chefboyrdave21",
+          "commits": 2,
+          "first": "2026-10-01",
+          "last": "2026-11-09"
+        },
+        {
+          "name": "mash2k3",
+          "github": "mash2k3",
+          "commits": 1,
+          "first": "2026-08-18",
+          "last": "2026-08-18"
+        },
+        {
+          "name": "Yaknar",
+          "github": "Yaknar",
+          "commits": 1,
+          "first": "2026-11-12",
+          "last": "2026-11-12"
+        }
+      ]
+    }
+  ],
+  "all_time": {
+    "contributors": [
+      {
+        "name": "godver3",
+        "github": "godver3",
+        "commits": 1643,
+        "first": "2024-07-19",
+        "last": "2026-10-22"
+      },
+      {
+        "name": "zab1996",
+        "github": "zab1996",
+        "commits": 998,
+        "first": "2026-08-13",
+        "last": "2026-11-28"
+      },
+      {
+        "name": "mash2k3",
+        "github": "mash2k3",
+        "commits": 146,
+        "first": "2024-08-07",
+        "last": "2026-08-18"
+      },
+      {
+        "name": "Wesley",
+        "github": null,
+        "commits": 18,
+        "first": "2026-08-30",
+        "last": "2026-09-02"
+      },
+      {
+        "name": "Wiz1991",
+        "github": "Wiz1991",
+        "commits": 16,
+        "first": "2026-02-12",
+        "last": "2026-02-14"
+      },
+      {
+        "name": "Jauntiness",
+        "github": "Jauntiness",
+        "commits": 7,
+        "first": "2026-06-16",
+        "last": "2026-06-17"
+      },
+      {
+        "name": "Caleb Brown",
+        "github": null,
+        "commits": 7,
+        "first": "2026-09-21",
+        "last": "2026-09-22"
+      },
+      {
+        "name": "AI Knight",
+        "github": "aiknight-labs",
+        "commits": 3,
+        "first": "2026-09-05",
+        "last": "2026-10-04"
+      },
+      {
+        "name": "chefboyrdave21",
+        "github": "chefboyrdave21",
+        "commits": 2,
+        "first": "2026-10-01",
+        "last": "2026-11-09"
+      },
+      {
+        "name": "BIVEM",
+        "github": "BIVEM",
+        "commits": 1,
+        "first": "2025-02-03",
+        "last": "2025-02-03"
+      },
+      {
+        "name": "Yaknar",
+        "github": "Yaknar",
+        "commits": 1,
+        "first": "2026-11-12",
+        "last": "2026-11-12"
+      }
+    ]
+  }
+}

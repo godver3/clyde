@@ -49,6 +49,7 @@ from .ai_routes import ai_bp
 from .tracker_account_routes import tracker_account_bp
 from .mcp_routes import mcp_bp
 from .oidc_routes import oidc_bp
+from .credits_routes import credits_bp
 
 tooltip_bp = Blueprint('tooltip', __name__)
 
@@ -135,6 +136,7 @@ def register_blueprints(app):
         (content_requestor_bp, '/content'),
         (mount_bp, '/mount'),
         (base_bp, '/base'),
+        (credits_bp, '/base'),  # /base/api/credits (Clyde 1.0 credits popup)
         (root_bp, '/'),
         (library_management, '/library_management'),
         (library_bp, '/library'),
