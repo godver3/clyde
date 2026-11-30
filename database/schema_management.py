@@ -501,12 +501,6 @@ def migrate_schema():
             ''')
             logging.info("Successfully executed CREATE INDEX for idx_media_items_upcoming_releases.")
 
-        # Index for fast state-based queries (get_item_count_by_state)
-        if 'idx_media_items_state' not in existing_indexes:
-            logging.info("Attempting to create index idx_media_items_state...")
-            conn.execute('CREATE INDEX IF NOT EXISTS idx_media_items_state ON media_items(state);')
-            logging.info("Successfully executed CREATE INDEX for idx_media_items_state.")
-
         # Composite index for Blacklisted queries (state + ghostlisted for covering index)
         if 'idx_media_items_state_ghostlisted' not in existing_indexes:
             logging.info("Attempting to create index idx_media_items_state_ghostlisted...")
@@ -895,13 +889,15 @@ def verify_database():
         logging.error(f"Error ensuring overlay_removal_queue table: {e}")
     
     # Add statistics indexes
-    from .migrations import add_statistics_indexes, add_search_performance_indexes, add_statistics_composite_indexes, add_database_page_indexes, add_library_covering_index
+    from .migrations import add_statistics_indexes, add_search_performance_indexes, add_statistics_composite_indexes, add_database_page_indexes, add_library_covering_index, drop_redundant_media_items_indexes
     add_statistics_indexes()
     add_statistics_composite_indexes()
 
     # PHASE 1.3: Add search performance indexes
     add_search_performance_indexes()
     add_database_page_indexes()
+    # Drop indexes made redundant by wider ones (also removes them from existing installs)
+    drop_redundant_media_items_indexes()
 
     # Library page covering index for GROUP BY query performance
     add_library_covering_index()
