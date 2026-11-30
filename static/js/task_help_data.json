@@ -321,7 +321,7 @@
       "runs": "Daily, only when Clyde Recommends is switched on in Settings → Media Server. Does nothing otherwise."
     },
     "task_library_cleanup": {
-      "description": "Curtain Call. Flags movies and shows nobody watches (watched long ago, never watched, fully watched) into a Leaving Soon collection, then deletes the ones that were flagged for the whole grace period and still match. Titles still on a watchlist or other content source are never touched, and neither are titles you excluded.",
+      "description": "Curtain Call. Flags movies and shows nobody watches (watched long ago, never watched, fully watched) into a Leaving Soon collection, then deletes the ones that were flagged for the whole grace period and still match. Being on a watchlist or other content source doesn't protect a title; titles you excluded are never touched. Each deleted title is blacklisted so no content source adds it back (a new Seerr request lifts that).",
       "action": "Update the Leaving Soon list and delete expired titles.",
       "runs": "Daily, only when Curtain Call is switched on in Tools. Does nothing otherwise."
     },

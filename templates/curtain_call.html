@@ -26,11 +26,16 @@
 .cc .stat b{display:block;font-size:1.5em}
 .cc .bar{display:flex;height:16px;border-radius:4px;overflow:hidden;background:#333;margin:4px 0 10px}
 .cc .bar i{display:block;background:#2d6cdf}
+.cc .beta{display:inline-block;vertical-align:middle;margin-left:6px;padding:1px 8px;border-radius:10px;background:#e0a040;color:#111;font-size:.55em;font-weight:700;letter-spacing:.04em;text-transform:uppercase}
+.cc .betanote{background:#2b2213;border:1px solid #6b4e1a;border-radius:8px;padding:10px 14px;margin:6px 0 14px;color:#e8d2a8}
 </style>
 {% endblock %}
 {% block content %}
 <div class="cc">
-  <h2>Curtain Call</h2>
+  <h2>Curtain Call <span class="beta">Beta</span></h2>
+  <div class="betanote"><b>Beta.</b> Curtain Call deletes titles from your media server, your files and your debrid or usenet service, and that can't be undone.
+    Back up everything before you switch it on (Clyde's database and config, your media server, and your debrid library with Debrid Manager's backup),
+    and use <b>Preview</b> first to see what it would remove.</div>
   <p class="sub">Retire titles nobody watches. Titles that match a rule go into a <b>Leaving Soon</b> collection
     (Plex, Jellyfin and Emby; Silo has no collections, so the list below is the display). After the grace period, a title
     that <b>still matches</b> is deleted everywhere (media server, files and symlinks, the torrent on debrid or the NZB on the mount) and blacklisted
@@ -175,8 +180,11 @@
     return 'Leaving soon, ' + esc(i.days_left) + ' days left';
   }
   let lists = {p: [], f: [], n: []};
-  function render(st) {
-    fill(st.settings);
+  // The form is filled from the server only on first load and after Save, so Exclude,
+  // Allow again and Run now never wipe edits that haven't been saved yet.
+  let formFilled = false, savedJSON = '';
+  function render(st, refill) {
+    if (refill || !formFilled) { fill(st.settings); formFilled = true; savedJSON = JSON.stringify(collect()); }
     $('#server').textContent = 'Media server: ' + ({plex: 'Plex', jellyfin: 'Jellyfin/Emby', silo: 'Silo (no collection; list below)'}[st.server] || st.server);
     lists.f = st.flagged || [];
     $('#flagged').innerHTML = itemRows(lists.f, false);
@@ -197,9 +205,9 @@
     $('#last').innerHTML = st.last_run ? `Last run ${esc(st.last_run)}: ${ls.flagged || 0} leaving soon, ${ls.deleted || 0} deleted` +
       (ls.errors && ls.errors.length ? `<br><span class="bad">${ls.errors.map(esc).join('<br>')}</span>` : '') : 'Has not run yet.';
   }
-  function load() { return api('/curtain-call/api/status').then(render); }
+  function load(refill) { return api('/curtain-call/api/status').then(st => render(st, refill)); }
 
-  $('#save').onclick = () => { say('Saving…'); api('/curtain-call/api/settings', collect()).then(r => { say(r.success ? 'Saved' : 'Save failed', r.success ? 'ok' : 'bad'); setTimeout(load, 800); }); };
+  $('#save').onclick = () => { say('Saving…'); api('/curtain-call/api/settings', collect()).then(r => { say(r.success ? 'Saved' : 'Save failed', r.success ? 'ok' : 'bad'); setTimeout(() => load(r.success), 800); }); };
   $('#preview').onclick = () => { say('Working out the preview…'); api('/curtain-call/api/preview', collect()).then(r => {
     say(''); $('#previewCard').style.display = '';
     if (!r.success) { $('#previewWarn').innerHTML = `<span class="bad">${esc(r.message)}</span>`; $('#previewList').innerHTML = ''; return; }
@@ -208,7 +216,8 @@
     const sk = r.skipped || {};
     w += `<div class="muted">Skipped: ${sk.excluded || 0} excluded.</div>`;
     $('#previewWarn').innerHTML = w; $('#previewList').innerHTML = itemRows(lists.p, true); }); };
-  $('#run').onclick = () => { if (!confirm('Run now? Titles past their grace period that still match will be deleted.')) return;
+  $('#run').onclick = () => { const unsaved = JSON.stringify(collect()) !== savedJSON ? 'You have unsaved changes: Run now uses the SAVED settings. ' : '';
+    if (!confirm(unsaved + 'Run now? Titles past their grace period that still match will be deleted.')) return;
     api('/curtain-call/api/run', {}).then(r => { say(r.message, r.success ? 'ok' : 'bad'); if (r.success) setTimeout(load, 4000); }); };
   $('#exAdd').onclick = () => api('/curtain-call/api/exclusions', {type: $('#exType').value, imdb: $('#exImdb').value, tmdb: $('#exTmdb').value, title: $('#exTitle').value})
     .then(r => { say(r.success ? 'Excluded' : r.message, r.success ? 'ok' : 'bad'); load(); });

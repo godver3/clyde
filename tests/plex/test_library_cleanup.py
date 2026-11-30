@@ -269,6 +269,38 @@ class RunTests(_Env):
         self.assertEqual(lc._load_state()['flagged'][self.m['key']]['first_flagged'][:10],
                          (NOW + timedelta(days=20)).strftime('%Y-%m-%d'))
 
+    def test_exclusion_made_during_a_run_survives_and_blocks_the_delete(self):
+        self.run_at(0)
+        real_index = self.idx
+
+        def index_then_exclude():
+            # the page excludes the title after this run already read the state file
+            lc.add_exclusion('movie', imdb=self.m['imdb'], title='Kept')
+            return real_index
+        with mock.patch.object(lc, '_load_play_index', side_effect=index_then_exclude):
+            out = self.run_at(14)
+        self.manager.delete_multiple_items.assert_not_called()
+        self.assertEqual(out['deleted'], [])
+        self.assertEqual([f['action'] for f in out['flagged']], ['excluded'])
+        state = lc._load_state()
+        self.assertEqual([e['imdb'] for e in state['exclusions']], [self.m['imdb']])
+        self.assertNotIn(self.m['key'], state['flagged'])
+
+    def test_allow_again_during_a_run_is_not_overwritten(self):
+        lc._save_state({'deleted': [{'key': 'movie:tt9', 'title': 'Old', 'blocked_id': 'tt9'}]})
+        self.run_at(0)
+
+        def delete_and_allow(**kw):
+            lc.allow_again('movie:tt9')   # clicked on the page mid-run
+            return {'success': True, 'deleted_count': 1, 'errors': []}
+        self.manager.delete_multiple_items.side_effect = delete_and_allow
+        self.run_at(14)
+        deleted = lc._load_state()['deleted']
+        self.assertEqual([d['key'] for d in deleted], [self.m['key'], 'movie:tt9'])
+        old = deleted[1]
+        self.assertIsNone(old['blocked_id'])
+        self.assertIn('allowed_at', old)
+
     def test_deleted_title_is_blacklisted_so_sources_cannot_readd_it(self):
         self.run_at(0)
         out = self.run_at(14)

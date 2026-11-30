@@ -48,7 +48,7 @@ RULES = {
 }
 
 _STATE_FILE = os.path.join(os.environ.get('USER_CONFIG', '/user/config'), 'library_cleanup_state.json')
-_state_lock = threading.Lock()
+_state_lock = threading.RLock()  # re-entrant: _mutate holds it around load + save
 _run_lock = threading.Lock()
 
 
@@ -110,6 +110,33 @@ def _save_state(state: dict) -> None:
             logger.error(f"[LibraryCleanup] Failed to save state: {e}")
 
 
+def _mutate(fn):
+    """Read-modify-write of the state file under one lock, so the page (exclusions,
+    Allow again) and a run in progress never overwrite each other's changes."""
+    with _state_lock:
+        state = _load_state()
+        result = fn(state)
+        _save_state(state)
+        return result
+
+
+# Keys a run owns; everything else (exclusions, earlier deleted entries) is the page's.
+_RUN_KEYS = ('flagged', 'managed', 'jellyfin_collection_id', 'last_run', 'last_summary')
+
+
+def _commit(run_state: dict, new_deleted: Optional[List[dict]] = None) -> None:
+    """Write a run's own keys onto the CURRENT file; titles it deleted go on the front of the list."""
+    def apply(disk):
+        for k in _RUN_KEYS:
+            if k in run_state:
+                disk[k] = run_state[k]
+            else:
+                disk.pop(k, None)
+        if new_deleted:
+            disk['deleted'] = (list(new_deleted) + list(disk.get('deleted') or []))[:DELETED_HISTORY]
+    _mutate(apply)
+
+
 def get_status() -> dict:
     state = _load_state()
     cfg = load_config()
@@ -145,24 +172,26 @@ def add_exclusion(media_type, imdb=None, tmdb=None, title='') -> dict:
     if not imdb and not tmdb:
         raise ValueError('An IMDb or TMDB id is required')
     entry = {'type': _norm_type(media_type), 'imdb': imdb, 'tmdb': tmdb, 'title': title or ''}
-    state = _load_state()
-    excl = state.setdefault('exclusions', [])
-    if not any(is_excluded({'type': entry['type'], 'imdb': imdb, 'tmdb': tmdb}, [e]) for e in excl):
-        excl.append(entry)
-        _save_state(state)
+
+    def apply(state):
+        excl = state.setdefault('exclusions', [])
+        if not any(is_excluded({'type': entry['type'], 'imdb': imdb, 'tmdb': tmdb}, [e]) for e in excl):
+            excl.append(entry)
+    _mutate(apply)
     return entry
 
 
 def remove_exclusion(media_type, imdb=None, tmdb=None) -> bool:
-    state = _load_state()
-    excl = state.get('exclusions') or []
     probe = {'type': _norm_type(media_type), 'imdb': str(imdb or ''), 'tmdb': str(tmdb or '')}
-    keep = [e for e in excl if not is_excluded(probe, [e])]
-    if len(keep) == len(excl):
-        return False
-    state['exclusions'] = keep
-    _save_state(state)
-    return True
+
+    def apply(state):
+        excl = state.get('exclusions') or []
+        keep = [e for e in excl if not is_excluded(probe, [e])]
+        if len(keep) == len(excl):
+            return False
+        state['exclusions'] = keep
+        return True
+    return _mutate(apply)
 
 
 def is_excluded(item: dict, exclusions) -> bool:
@@ -743,17 +772,18 @@ def _deleted_with_block_state(state: dict) -> List[dict]:
 def allow_again(key: str) -> dict:
     """Undo the re-add block for a title Curtain Call deleted (removes it from the manual blacklist)."""
     from database.manual_blacklist import remove_from_manual_blacklist, get_manual_blacklist
-    state = _load_state()
-    entry = next((d for d in state.get('deleted') or [] if d.get('key') == key), None)
-    if not entry:
-        return {'success': False, 'message': 'Not in the deleted list'}
-    bl = get_manual_blacklist().get(str(entry.get('blocked_id') or ''))
-    if bl and bl.get('added_by') == BLACKLIST_LABEL:  # never remove an entry you added yourself
-        remove_from_manual_blacklist(entry['blocked_id'])
-    entry['blocked_id'] = None
-    entry['allowed_at'] = datetime.now().strftime('%Y-%m-%dT%H:%M:%S')
-    _save_state(state)
-    return {'success': True, 'message': f"{entry['title']} can be added again by content sources"}
+
+    def apply(state):
+        entry = next((d for d in state.get('deleted') or [] if d.get('key') == key), None)
+        if not entry:
+            return {'success': False, 'message': 'Not in the deleted list'}
+        bl = get_manual_blacklist().get(str(entry.get('blocked_id') or ''))
+        if bl and bl.get('added_by') == BLACKLIST_LABEL:  # never remove an entry you added yourself
+            remove_from_manual_blacklist(entry['blocked_id'])
+        entry['blocked_id'] = None
+        entry['allowed_at'] = datetime.now().strftime('%Y-%m-%dT%H:%M:%S')
+        return {'success': True, 'message': f"{entry.get('title') or key} can be added again by content sources"}
+    return _mutate(apply)
 
 
 def _make_manager():
@@ -798,7 +828,7 @@ def _run(dry_run: bool, now: datetime = None, overrides: Optional[dict] = None) 
     if not cfg['enabled'] and not dry_run:
         if state.get('flagged') or _has_display_state(state):
             _teardown(state, server)
-            _save_state(state)
+            _commit(state)
             logger.info("[LibraryCleanup] Turned off: Leaving Soon collection removed, flags cleared")
         return {'success': True, 'message': 'Library cleanup is off'}
 
@@ -867,16 +897,21 @@ def _run(dry_run: bool, now: datetime = None, overrides: Optional[dict] = None) 
 
     # 1. Flags first, so a failing display backend or deletion never loses a timer.
     state['flagged'] = plan['flagged']
-    _save_state(state)
+    _commit(state)
 
     # 2. Deletions: only titles past grace that matched on this very run.
-    deleted_keys = []
+    deleted_keys, excluded_now, new_deleted = [], [], []
     if due:
         try:
             manager = _make_manager()
             with _queue_paused('Library cleanup deleting expired Leaving Soon items'):
                 for key in due:
                     item = matches[key]['item']
+                    # excluded on the page while this run was going: keep it
+                    if is_excluded(item, _load_state().get('exclusions') or []):
+                        excluded_now.append(key)
+                        logger.info(f"[LibraryCleanup] '{item['title']}' was excluded during the run; not deleting")
+                        continue
                     ids = _rows_for_item(item)
                     if not ids:
                         logger.info(f"[LibraryCleanup] '{item['title']}' has no Clyde database rows; not deleting")
@@ -897,8 +932,7 @@ def _run(dry_run: bool, now: datetime = None, overrides: Optional[dict] = None) 
                                   'reasons': matches[key]['reasons'], 'deleted_at': summary['run_at'],
                                   'blocked_id': bid if by == 'curtain' else None,
                                   'blocked_by_you': by == 'you'}
-                        state.setdefault('deleted', []).insert(0, record)
-                        del state['deleted'][DELETED_HISTORY:]
+                        new_deleted.insert(0, record)
                         summary['deleted'].append({'title': item['title'], 'type': item['type'],
                                                    'rows': len(ids), 'blocked': bool(blocked)})
                         if not blocked:
@@ -911,14 +945,17 @@ def _run(dry_run: bool, now: datetime = None, overrides: Optional[dict] = None) 
         except Exception as e:
             summary['errors'].append(f"Deletion failed: {e}")
             logger.error(f"[LibraryCleanup] Deletion step failed: {e}", exc_info=True)
-    for key in deleted_keys:
+    for key in deleted_keys + excluded_now:
         state['flagged'].pop(key, None)
     for entry in listing:
         if entry['key'] in deleted_keys:
             entry['action'] = 'deleted'
+        elif entry['key'] in excluded_now:
+            entry['action'] = 'excluded'
+    skipped['excluded'] += len(excluded_now)
 
     # 3. Display. Failure here is logged and reported, flags already saved.
-    remaining = [matches[k]['item'] for k in matches if k not in deleted_keys]
+    remaining = [matches[k]['item'] for k in matches if k not in deleted_keys and k not in excluded_now]
     try:
         get_backend(server).sync(remaining, state) if (remaining or _has_display_state(state)) else None
     except Exception as e:
@@ -929,7 +966,7 @@ def _run(dry_run: bool, now: datetime = None, overrides: Optional[dict] = None) 
     state['last_summary'] = {k: summary[k] for k in
                              ('run_at', 'server', 'released', 'skipped', 'errors')}
     state['last_summary'].update({'flagged': len(remaining), 'deleted': len(summary['deleted'])})
-    _save_state(state)
+    _commit(state, new_deleted)
     logger.info(f"[LibraryCleanup] Done: {len(remaining)} leaving soon, {len(summary['deleted'])} deleted, "
                 f"{len(summary['errors'])} errors")
     return summary
