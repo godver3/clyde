@@ -214,7 +214,6 @@ class PlexSyncTests(unittest.TestCase):
         for p in (
             mock.patch.object(cr, '_STATE_FILE', os.path.join(tmp.name, 'rec.json')),
             mock.patch.object(cr, 'get_setting', side_effect=lambda s, k, d=None: self.settings.get(k, d)),
-            mock.patch.object(pcr, 'get_setting', side_effect=lambda s, k, d=None: self.settings.get(k, d)),
             mock.patch.object(pcr, 'requests', self.tv),
             mock.patch.object(ppc, 'requests', self.plex),
             mock.patch('database.plex_collections._get_plex_credentials', return_value=('http://plex', 't')),
