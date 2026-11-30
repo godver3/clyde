@@ -266,6 +266,42 @@
     </select>
 </div>
 
+<div class="settings-form-group">
+    <label class="settings-label" style="display:flex;align-items:center;gap:8px;">
+        <input type="checkbox" id="preset-coll-home-rotation" name="Plex Preset Collections.home_rotation_enabled"
+               data-section="Plex Preset Collections" data-key="home_rotation_enabled"
+               {% if _ppc.get('home_rotation_enabled') %}checked{% endif %}>
+        Rotate preset collections on the Plex Home screen
+    </label>
+    <div class="settings-description">Shows a few of the collections Clyde made on Plex Home and Recommended, and swaps them on a schedule. Seasonal ones (Christmas, Halloween...) go first while in season. Collections you made yourself, or that Clyde only added to, are never touched. Switching this off puts back everything Clyde promoted.</div>
+    <div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:8px;">
+        <label style="display:flex;align-items:center;gap:6px;padding:4px 10px;background:rgba(255,255,255,0.05);border-radius:6px;font-size:0.9em;">
+            Collections at a time
+            <select id="preset-coll-home-slots" name="Plex Preset Collections.home_slots"
+                    data-section="Plex Preset Collections" data-key="home_slots" class="settings-select">
+                {% set _pslots = _ppc.get('home_slots', 3)|int %}
+                {% for n in [1, 2, 3, 4, 5, 6] %}<option value="{{ n }}" {% if _pslots == n %}selected{% endif %}>{{ n }}</option>{% endfor %}
+            </select>
+        </label>
+        <label style="display:flex;align-items:center;gap:6px;padding:4px 10px;background:rgba(255,255,255,0.05);border-radius:6px;font-size:0.9em;">
+            Swap every
+            <select id="preset-coll-rotation-days" name="Plex Preset Collections.rotation_days"
+                    data-section="Plex Preset Collections" data-key="rotation_days" class="settings-select">
+                {% set _pdays = _ppc.get('rotation_days', 7)|int %}
+                {% for n in [1, 2, 3, 7, 14, 30] %}<option value="{{ n }}" {% if _pdays == n %}selected{% endif %}>{{ n }} day{{ 's' if n != 1 }}</option>{% endfor %}
+            </select>
+        </label>
+        {% for key, label in [('home_owner', "Owner's Home"), ('home_shared', "Shared users' Home"), ('home_recommended', 'Library Recommended')] %}
+        <label style="display:flex;align-items:center;gap:6px;padding:4px 10px;background:rgba(255,255,255,0.05);border-radius:6px;cursor:pointer;font-size:0.9em;">
+            <input type="checkbox" id="preset-coll-{{ key }}" name="Plex Preset Collections.{{ key }}"
+                   data-section="Plex Preset Collections" data-key="{{ key }}"
+                   {% if _ppc.get(key, True) %}checked{% endif %}>
+            {{ label }}
+        </label>
+        {% endfor %}
+    </div>
+</div>
+
 <div class="settings-form-group" style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;">
     <button type="button" id="preset-coll-run-btn" class="btn btn-secondary" style="white-space:nowrap;">Run Now</button>
     <span id="preset-coll-status" style="color:#aaa;font-size:0.85em;"></span>
@@ -284,6 +320,10 @@
                 var parts = [];
                 if (d.last_run) parts.push('Last run: ' + new Date(d.last_run + 'Z').toLocaleString());
                 if (d.collections_managed > 0) parts.push(d.collections_managed + ' collection' + (d.collections_managed !== 1 ? 's' : '') + ' managed');
+                var hr = d.home_rotation || {};
+                if (hr.enabled && hr.on_home && hr.on_home.length) {
+                    parts.push('On Home now: ' + hr.on_home.join(', ') + (hr.next_swap ? ', next swap on ' + hr.next_swap : ''));
+                }
                 var errs = (d.last_summary && d.last_summary.errors) || [];
                 if (errs.length) parts.push(errs.length + ' skipped: ' + errs.join('; '));
                 statusEl.textContent = parts.join(' · ') || 'Not yet run';
