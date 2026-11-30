@@ -162,9 +162,12 @@ def apply_filters(state: dict, token: str, friends: List[dict], wanted_ids: List
     for f in friends:
         uid = f['id']
         if f.get('profile'):
-            if wanted_ids:
+            if [i for i in wanted_ids if i != uid]:
+                # can't be filtered, so it would see everyone's rows: nobody gets one
                 messages.append(f"{f['name']}: managed user with the '{f['profile']}' parental preset; "
-                                f"Plex won't take label restrictions for it")
+                                f"Plex won't take label restrictions for it, so no rows are shown "
+                                f"(remove the preset or stop sharing with it)")
+                ok = False
             continue
         wanted = [label_for(i) for i in wanted_ids if i != uid]
         prev = tracked.get(uid) or {}
@@ -268,6 +271,10 @@ def _sync_collection(ctx, state, viewer, section, lib_type, ranked, existing) ->
             raise RuntimeError(f"a collection named '{name}' already exists and isn't Clyde's; left alone")
         rk = _create_collection(url, token, section, name, lib_type, sort_prefix='')
         existing[name] = rk
+        # Track and label it before anything goes in: an unlabelled row is visible to every
+        # friend, and an untracked one would look like someone else's on the next run.
+        state['plex'][skey] = {'rk': rk, 'section': section, 'name': name, 'user': viewer['id']}
+        ensure_label(url, token, section, rk, label_for(_uid(viewer)))
     current = _get_collection_items(url, token, rk)
     if set(desired) - set(current):
         _add_items_to_collection(url, token, ctx['machine_id'], rk, [x for x in desired if x not in current])
@@ -303,25 +310,32 @@ def sync(state: dict, viewers: List[dict], now: datetime, users: dict, messages:
     ctx = {'plex_url': plex_url, 'token': token, 'machine_id': None, 'sections': _get_library_sections(plex_url, token)}
     wanted_ids = [_uid(v) for v in viewers]
 
-    friends_ok = True
+    # Every row (the owner's too) is visible to anyone without the label filters, so rows are
+    # only made or refreshed once every friend is known to be filtered.
     try:
         friends = fetch_friends(token)
         friends_ok = apply_filters(state, token, friends, wanted_ids, messages)
     except Exception as e:
-        messages.append(f'Could not read or update sharing restrictions: {e}')
+        # plex.tv unreachable: the filters written on earlier runs still stand, so existing
+        # rows stay as they are; nothing new is made until it answers again
+        messages.append(f'Could not read or update sharing restrictions, rows left as they were: {e}')
         logger.warning(f"[ClydeRecommends] plex.tv step failed: {e}")
-        friends = []
-        friends_ok = not any(not v.get('is_main') for v in viewers)
+        for v in viewers:
+            users[v['id']] = {'name': v['name'], 'count': 0, 'last_refresh': None, 'error': True}
+        return
     friend_ids = {f['id'] for f in friends}
+    if not friends_ok and viewers:
+        messages.append('Rows removed: a user above can\'t be given the privacy filter, '
+                        'so they would see everyone\'s rows')
 
     keep = set()
-    if viewers:
+    if viewers and friends_ok:
         ctx['machine_id'] = _get_machine_id(plex_url, token)
     existing_by_section = {}
     for v in viewers:
         uid = _uid(v)
-        if not v.get('is_main') and (not friends_ok or uid not in friend_ids):
-            reason = 'sharing restrictions unavailable' if not friends_ok else 'not a plex.tv friend of this server'
+        if not friends_ok or (not v.get('is_main') and uid not in friend_ids):
+            reason = 'a user can\'t be filtered' if not friends_ok else 'not a plex.tv friend of this server'
             messages.append(f"{v['name']}: skipped ({reason})")
             continue
         try:

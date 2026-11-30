@@ -313,12 +313,62 @@ class PlexSyncTests(unittest.TestCase):
         cr.run(NOW)
         self.assertEqual(self.tv.puts, [])
 
-    def test_filter_failure_skips_friend_rows_but_owner_still_built(self):
+    def test_filter_failure_builds_no_rows_not_even_the_owners(self):
+        # Ann couldn't be filtered, so she would see the owner's row too
         self.tv.fail.add('2')
         self.tick('plex:1', 'plex:2')
         cr.run(NOW)
-        self.assertEqual(list(self.created.values()), ['Clyde Recommends'])
+        self.assertEqual(list(self.created.values()), [])
         self.assertTrue(any('Ann' in m for m in cr.get_status()['messages']))
+
+    def test_filter_failure_removes_rows_that_already_exist(self):
+        self.tick('plex:1', 'plex:2')
+        cr.run(NOW)
+        self.assertEqual(len(self.created), 2)
+        self.tv.users['3']['movies'] = 'contentRating=G|label!=x'   # Bob now uses OR: can't be filtered
+        cr.run(NOW)
+        self.assertEqual(sorted(self.deleted), sorted(self.created))
+
+    def test_parental_preset_user_blocks_every_row(self):
+        self.tv.profiles = {'3': 'little_kid'}
+        self.addCleanup(setattr, self.tv, 'profiles', {})
+        self.tick('plex:1')
+        cr.run(NOW)
+        self.assertEqual(list(self.created.values()), [])
+        self.assertTrue(any('parental preset' in m for m in cr.get_status()['messages']))
+
+    def test_plex_tv_down_leaves_existing_rows_alone(self):
+        self.tick('plex:1', 'plex:2')
+        cr.run(NOW)
+        made = dict(self.created)
+        with mock.patch.object(pcr, 'fetch_friends', side_effect=RuntimeError('plex.tv down')):
+            cr.run(NOW)
+        self.assertEqual(self.deleted, [])
+        self.assertEqual(self.created, made)
+        self.assertTrue(any('left as they were' in m for m in cr.get_status()['messages']))
+
+    def test_new_row_is_labelled_before_any_item_goes_in(self):
+        order = []
+        real_add = self._add
+
+        def add(url, token, machine, rk, keys):
+            order.append(('items', rk, list(self.tv.labels.get(rk, []))))
+            real_add(url, token, machine, rk, keys)
+        with mock.patch('database.plex_collections._add_items_to_collection', side_effect=add):
+            self.tick('plex:1')
+            cr.run(NOW)
+        self.assertTrue(order)
+        self.assertTrue(all(labels == ['clyde-rec-1'] for _, _, labels in order))
+
+    def test_row_failing_after_create_is_still_tracked(self):
+        self.tick('plex:1')
+        with mock.patch('database.plex_collections._add_items_to_collection', side_effect=RuntimeError('boom')):
+            cr.run(NOW)
+        with mock.patch.object(ppc, '_section_collections',
+                               side_effect=lambda u, t, sec: {n: rk for rk, n in self.created.items()}):
+            cr.run(NOW)   # must reuse it, not call it someone else's
+        self.assertEqual(list(self.created.values()), ['Clyde Recommends'])
+        self.assertFalse(any("isn't Clyde's" in m for m in cr.get_status()['messages']))
 
     def test_rotation_never_counts_or_demotes_recommends(self):
         self.tick('plex:1', 'plex:2')

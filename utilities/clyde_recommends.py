@@ -6,8 +6,9 @@ already in the library and the user hasn't watched them. Display lives in
 database/plex_clyde_recommends.py (Plex collections) and
 utilities/clyde_recommends_emby.py (Jellyfin/Emby playlists). Silo has no API.
 
-Settings (section 'Plex Preset Collections'): clyde_recommends_enabled (off by
-default) and one boolean per viewer, rec_user_<viewer id>, e.g. rec_user_plex:3.
+Settings (section 'Clyde Recommends', Settings → Media Server): clyde_recommends_enabled
+(off by default) and one boolean per viewer, rec_user_<viewer id>, e.g. rec_user_plex:3.
+Daily task: task_clyde_recommends.
 State: clyde_recommends_state.json (never mixed with the preset-collection state,
 so home rotation can't see or demote these rows).
 """
