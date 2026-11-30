@@ -143,6 +143,7 @@ def sync_plex():
     # Library items carry the guids; history entries only carry rating keys.
     by_key = {}
     by_title = None
+    lib_titles = {}   # (mt, title lower) -> [(year, hit)], for plays whose rating key is gone
     for section in plex.library.sections():
         if section.type not in ('movie', 'show'):
             continue
@@ -154,6 +155,8 @@ def sync_plex():
                     by_title = _library_ids_by_title()
                 ids = by_title.get((mt, (item.title or '').lower(), str(getattr(item, 'year', '') or '')), ids)
             by_key[str(item.ratingKey)] = (mt, ids, item.title)
+            lib_titles.setdefault((mt, (item.title or '').lower()), []).append(
+                (getattr(item, 'year', None), (mt, ids, item.title)))
 
     viewers = [(a.id, a.name, a.id == 1) for a in plex.systemAccounts() if a.id and a.name]
     plays = {}
@@ -168,12 +171,52 @@ def sync_plex():
                 str(getattr(entry, 'grandparentKey', None) or '').rsplit('/', 1)[-1] or None
         else:
             continue
-        hit = by_key.get(str(key))
+        hit = by_key.get(str(key)) or _history_title_hit(entry, lib_titles)
         if hit and entry.accountID:
-            _add_play(plays, entry.accountID, hit[0], hit[1], hit[2], entry.viewedAt, entry.ratingKey)
+            _add_play(plays, entry.accountID, hit[0], hit[1], hit[2], entry.viewedAt, _history_item_key(entry))
 
     _store('plex', viewers, plays)
     return len(viewers), len(plays)
+
+
+def _history_year(entry):
+    year = getattr(entry, 'year', None)
+    if not year:
+        aired = getattr(entry, 'originallyAvailableAt', None)
+        year = getattr(aired, 'year', None)
+    return year
+
+
+def _history_title_hit(entry, lib_titles):
+    """Match a play whose rating key no longer exists by title.
+
+    History entries keep the rating key the title had when it was played. When Plex makes a
+    new entry for the same title (a repair or a re-add deletes the old one), those plays
+    point at nothing and the title looked unwatched (Curtain Call would then call it "never
+    watched"). History entries carry no guids, so the play is matched to the library title
+    with the same name: a movie by title and year, a show by its title. A name that fits
+    more than one library title is left out rather than guessed.
+    """
+    if entry.type == 'movie':
+        found = lib_titles.get(('movie', (entry.title or '').lower())) or []
+        year = _history_year(entry)
+        if year:
+            found = [f for f in found if not f[0] or f[0] == year]
+    elif entry.type == 'episode':
+        found = lib_titles.get(('tv', (getattr(entry, 'grandparentTitle', None) or '').lower())) or []
+    else:
+        return None
+    return found[0][1] if len(found) == 1 else None
+
+
+def _history_item_key(entry):
+    """What counts as one distinct movie/episode watched. Episodes go by season and episode
+    number, so a play from before Plex recreated the show and one after count once."""
+    if entry.type == 'episode':
+        season, episode = getattr(entry, 'parentIndex', None), getattr(entry, 'index', None)
+        if season is not None and episode is not None:
+            return f's{season}e{episode}'
+    return entry.ratingKey
 
 
 def _emby_ids(provider_ids):
