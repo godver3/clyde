@@ -40,7 +40,7 @@
   <div class="cc-tabs"><a href="#leaving" data-tab="leaving">Leaving Soon</a><a href="#box-office" data-tab="box">Box Office</a></div>
 <div id="tab-leaving">
   <div class="card">
-    <div class="row"><label><input type="checkbox" id="enabled"> <b>Curtain Call is on</b></label>
+    <div class="row"><label><input type="checkbox" id="enabled"> <b>Curtain Call</b> <span id="enabled-state" class="muted">off</span></label>
       <span class="muted" id="server"></span></div>
     <p class="muted" style="margin:6px 0 0">Off by default. Switching it off removes the Leaving Soon collection and clears all flags.</p>
   </div>
@@ -80,7 +80,7 @@
       <button class="btn sec" id="run">Run now</button>
       <span id="msg" class="muted"></span>
     </div>
-    <p class="muted" style="margin:6px 0 0">Preview shows what would be flagged or deleted and why, and changes nothing. It uses the saved settings. The task also runs daily.</p>
+    <p class="muted" style="margin:6px 0 0">Preview shows what would be flagged or deleted and why, and changes nothing. It uses what's on screen, saved or not, and works while Curtain Call is off. The task also runs daily.</p>
     <div id="last" class="muted" style="margin-top:8px"></div>
   </div>
 
@@ -137,10 +137,17 @@
   const say = (t, cls) => { const m = $('#msg'); m.className = cls || 'muted'; m.textContent = t || ''; };
   let exData = [];
 
+  function showState() {
+    const on = $('#enabled').checked, el = $('#enabled-state');
+    el.textContent = on ? 'on' : 'off';
+    el.className = on ? 'warn' : 'muted';
+  }
   function fill(s) {
     FIELDS.forEach(f => { const el = document.getElementById(f); if (!el) return;
       if (el.type === 'checkbox') el.checked = !!s[f]; else el.value = s[f]; });
+    showState();
   }
+  document.getElementById('enabled').addEventListener('change', showState);
   function collect() {
     const o = {};
     FIELDS.forEach(f => { const el = document.getElementById(f);
@@ -179,7 +186,7 @@
   function load() { return api('/curtain-call/api/status').then(render); }
 
   $('#save').onclick = () => { say('Saving…'); api('/curtain-call/api/settings', collect()).then(r => { say(r.success ? 'Saved' : 'Save failed', r.success ? 'ok' : 'bad'); setTimeout(load, 800); }); };
-  $('#preview').onclick = () => { say('Working out the preview…'); api('/curtain-call/api/preview', {}).then(r => {
+  $('#preview').onclick = () => { say('Working out the preview…'); api('/curtain-call/api/preview', collect()).then(r => {
     say(''); $('#previewCard').style.display = '';
     if (!r.success) { $('#previewWarn').innerHTML = `<span class="bad">${esc(r.message)}</span>`; $('#previewList').innerHTML = ''; return; }
     lists.p = r.flagged || [];

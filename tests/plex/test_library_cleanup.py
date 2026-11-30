@@ -247,7 +247,7 @@ class _Env(unittest.TestCase):
         self.server = 'plex'
         self.config = cfg(movie_never_watched=180)
         for target, kw in [
-            ('load_config', {'side_effect': lambda: self.config}),
+            ('load_config', {'side_effect': lambda overrides=None: self.config}),
             ('detect_server', {'side_effect': lambda: self.server}),
             ('get_backend', {'side_effect': lambda server=None: self.backend}),
             ('_load_candidates', {'side_effect': lambda: self.candidates}),
@@ -627,3 +627,23 @@ class SafetyGuardTests(unittest.TestCase):
             os.utime(f.name, (now_ts, now_ts))
             with mock.patch('utilities.viewer_history._db_path', return_value=f.name):
                 self.assertIsNone(lc._history_stale(datetime.now()))
+
+
+class ConfigTests(unittest.TestCase):
+    def test_default_viewer_mode_is_everyone(self):
+        with mock.patch.object(lc, 'get_setting', side_effect=lambda s, k, d=None: d):
+            self.assertEqual(lc.load_config()['viewer_mode'], 'all')
+
+    def test_preview_overrides_beat_saved_settings(self):
+        saved = {'movie_never_watched_enabled': False, 'viewer_mode': 'owner', 'enabled': False}
+        with mock.patch.object(lc, 'get_setting', side_effect=lambda s, k, d=None: saved.get(k, d)):
+            cfg = lc.load_config({'movie_never_watched_enabled': True, 'movie_never_watched_days': 90})
+            self.assertTrue(cfg['rules']['movie_never_watched']['enabled'])
+            self.assertEqual(cfg['rules']['movie_never_watched']['days'], 90)
+            self.assertEqual(cfg['viewer_mode'], 'owner')  # not overridden: saved value
+            self.assertFalse(lc.load_config()['rules']['movie_never_watched']['enabled'])
+
+    def test_overrides_ignored_outside_preview(self):
+        with mock.patch.object(lc, '_run', return_value={'success': True}) as run:
+            lc.run_library_cleanup(dry_run=False, overrides={'enabled': True})
+        self.assertIsNone(run.call_args[1]['overrides'])

@@ -66,21 +66,27 @@ def _int(value, default, minimum=0):
         return default
 
 
-def load_config() -> dict:
-    mode = str(get_setting(SETTINGS_SECTION, 'viewer_mode', 'owner') or 'owner').lower()
+def load_config(overrides: Optional[dict] = None) -> dict:
+    """Saved settings; `overrides` (same keys as the settings page) wins, for Preview of unsaved edits."""
+    def _get(key, default):
+        if overrides and key in overrides:
+            return overrides[key]
+        return get_setting(SETTINGS_SECTION, key, default)
+
+    mode = str(_get('viewer_mode', 'all') or 'all').lower()
     rules = {}
     for name, meta in RULES.items():
         rules[name] = {
-            'enabled': bool(get_setting(SETTINGS_SECTION, f'{name}_enabled', False)),
-            'days': _int(get_setting(SETTINGS_SECTION, f'{name}_days', meta['default_days']),
+            'enabled': bool(_get(f'{name}_enabled', False)),
+            'days': _int(_get(f'{name}_days', meta['default_days']),
                          meta['default_days']),
         }
     return {
-        'enabled': bool(get_setting(SETTINGS_SECTION, 'enabled', False)),
-        'viewer_mode': mode if mode in VIEWER_MODES else 'owner',
-        'grace_days': _int(get_setting(SETTINGS_SECTION, 'grace_days', DEFAULT_GRACE_DAYS),
+        'enabled': bool(_get('enabled', False)),
+        'viewer_mode': mode if mode in VIEWER_MODES else 'all',
+        'grace_days': _int(_get('grace_days', DEFAULT_GRACE_DAYS),
                            DEFAULT_GRACE_DAYS, minimum=1),
-        'max_deletes_per_run': _int(get_setting(SETTINGS_SECTION, 'max_deletes_per_run', DEFAULT_MAX_DELETES),
+        'max_deletes_per_run': _int(_get('max_deletes_per_run', DEFAULT_MAX_DELETES),
                                     DEFAULT_MAX_DELETES, minimum=0),
         'rules': rules,
     }
@@ -806,12 +812,15 @@ def _make_manager():
 
 # ── Run ───────────────────────────────────────────────────────────────────────
 
-def run_library_cleanup(dry_run: bool = False) -> dict:
-    """Daily task / Run now (dry_run=True is Preview: nothing is written or deleted)."""
+def run_library_cleanup(dry_run: bool = False, overrides: Optional[dict] = None) -> dict:
+    """Daily task / Run now (dry_run=True is Preview: nothing is written or deleted).
+
+    overrides (Preview only) are unsaved settings from the page, used instead of the saved ones.
+    """
     if not _run_lock.acquire(blocking=False):
         return {'success': False, 'message': 'Already running'}
     try:
-        return _run(dry_run)
+        return _run(dry_run, overrides=overrides if dry_run else None)
     except Exception as e:
         logger.error(f"[LibraryCleanup] Run failed: {e}", exc_info=True)
         return {'success': False, 'message': str(e)}
@@ -828,9 +837,9 @@ def _teardown(state: dict, server: str) -> None:
     state['flagged'] = {}
 
 
-def _run(dry_run: bool, now: datetime = None) -> dict:
+def _run(dry_run: bool, now: datetime = None, overrides: Optional[dict] = None) -> dict:
     now = now or datetime.now()
-    cfg = load_config()
+    cfg = load_config(overrides)
     state = _load_state()
     server = detect_server()
 

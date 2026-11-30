@@ -93,7 +93,9 @@ def save_settings():
 def preview():
     from database.library_cleanup import run_library_cleanup
     try:
-        return jsonify(run_library_cleanup(dry_run=True))
+        # the page sends what's on screen, so Preview works before Save and while Curtain Call is off
+        overrides = _valid_settings(request.get_json(silent=True) or {})
+        return jsonify(run_library_cleanup(dry_run=True, overrides=overrides))
     except Exception as e:
         logging.error(f"[CurtainCall] Preview failed: {e}", exc_info=True)
         return jsonify({'success': False, 'message': str(e)}), 500

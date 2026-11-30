@@ -275,22 +275,6 @@
     </label>
     <div class="settings-description">Shows a few of the collections Clyde made on Plex Home and Recommended, and swaps them on a schedule. Seasonal ones (Christmas, Halloween...) go first while in season. Collections you made yourself, or that Clyde only added to, are never touched. Switching this off puts back everything Clyde promoted.</div>
     <div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:8px;">
-        <label style="display:flex;align-items:center;gap:6px;padding:4px 10px;background:rgba(255,255,255,0.05);border-radius:6px;font-size:0.9em;white-space:nowrap;">
-            Collections at a time
-            <select id="preset-coll-home-slots" style="padding:2px 2rem 2px 8px !important;background-position:right 6px center !important;font-size:inherit;margin:0;width:auto !important;min-width:max-content;flex:none;" name="Plex Preset Collections.home_slots"
-                    data-section="Plex Preset Collections" data-key="home_slots" class="settings-select">
-                {% set _pslots = _ppc.get('home_slots', 3)|int %}
-                {% for n in [1, 2, 3, 4, 5, 6] %}<option value="{{ n }}" {% if _pslots == n %}selected{% endif %}>{{ n }}</option>{% endfor %}
-            </select>
-        </label>
-        <label style="display:flex;align-items:center;gap:6px;padding:4px 10px;background:rgba(255,255,255,0.05);border-radius:6px;font-size:0.9em;white-space:nowrap;">
-            Swap every
-            <select id="preset-coll-rotation-days" style="padding:2px 2rem 2px 8px !important;background-position:right 6px center !important;font-size:inherit;margin:0;width:auto !important;min-width:max-content;flex:none;" name="Plex Preset Collections.rotation_days"
-                    data-section="Plex Preset Collections" data-key="rotation_days" class="settings-select">
-                {% set _pdays = _ppc.get('rotation_days', 7)|int %}
-                {% for n in [1, 2, 3, 7, 14, 30] %}<option value="{{ n }}" {% if _pdays == n %}selected{% endif %}>{{ n }} day{{ 's' if n != 1 }}</option>{% endfor %}
-            </select>
-        </label>
         {% for key, label in [('home_owner', "Owner's Home"), ('home_shared', "Shared users' Home"), ('home_recommended', 'Library Recommended')] %}
         <label style="display:flex;align-items:center;gap:6px;padding:4px 10px;background:rgba(255,255,255,0.05);border-radius:6px;cursor:pointer;font-size:0.9em;">
             <input type="checkbox" id="preset-coll-{{ key }}" name="Plex Preset Collections.{{ key }}"
@@ -300,6 +284,26 @@
         </label>
         {% endfor %}
     </div>
+</div>
+
+<div class="settings-form-group">
+    <label class="settings-label" for="preset-coll-home-slots">Collections shown at a time</label>
+    <div class="settings-description">How many of Clyde's preset collections each library shows while rotation is on.</div>
+    {% set _pslots = _ppc.get('home_slots', 3)|int %}
+    <select id="preset-coll-home-slots" name="Plex Preset Collections.home_slots"
+            data-section="Plex Preset Collections" data-key="home_slots" class="settings-select">
+        {% for n in [1, 2, 3, 4, 5, 6] %}<option value="{{ n }}" {% if _pslots == n %}selected{% endif %}>{{ n }}</option>{% endfor %}
+    </select>
+</div>
+
+<div class="settings-form-group">
+    <label class="settings-label" for="preset-coll-rotation-days">Swap them every</label>
+    <div class="settings-description">How often the rotation picks the next set.</div>
+    {% set _pdays = _ppc.get('rotation_days', 7)|int %}
+    <select id="preset-coll-rotation-days" name="Plex Preset Collections.rotation_days"
+            data-section="Plex Preset Collections" data-key="rotation_days" class="settings-select">
+        {% for n in [1, 2, 3, 7, 14, 30] %}<option value="{{ n }}" {% if _pdays == n %}selected{% endif %}>{{ n }} day{{ 's' if n != 1 }}</option>{% endfor %}
+    </select>
 </div>
 
 <div class="settings-form-group">
