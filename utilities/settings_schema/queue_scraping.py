@@ -109,6 +109,12 @@ SECTIONS = {
             "default": "None",
             "choices": ["None", "Full"]
         },
+        "stalled_download_timeout_minutes": {
+            "type": "integer",
+            "description": "DEBRID ONLY. How long a downloading torrent can go without its progress % changing before Clyde removes it from your debrid service and tries the next result. Raise this if slow uncached downloads get dropped while still moving. Default: 5.",
+            "default": 5,
+            "min": 5
+        },
         "filter_trash_releases": {
             "type": "boolean",
             "description": "Filter out releases marked as trash by the parser. These are typically low-quality or badly formatted releases.",
