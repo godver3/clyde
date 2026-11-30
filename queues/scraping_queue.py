@@ -168,25 +168,32 @@ class ScrapingQueue:
         return row[0] if row else None
 
     def _order_episodes_within_shows(self):
-        """Sort each show's episodes by (season, episode) in place without moving
-        any show relative to the others: the episodes of a show are re-dealt, in
-        S/E order, into the list positions that show's episodes already hold."""
+        """Keep each show's episodes together, S/E ascending, without reordering shows.
+
+        Groups form in order of first appearance, so a show sits where its
+        highest-ranked episode was placed by the earlier sorts (source priority,
+        Movies/Episodes First, release date). Movies and items without an imdb_id
+        are groups of their own. Episodes are sorted by (season, episode) inside
+        their group and the groups are then concatenated."""
         def _se_key(item):
             season = item.get('season_number')
             episode = item.get('episode_number')
             return (season if season is not None else float('inf'),
                     episode if episode is not None else float('inf'))
 
-        slots_by_show: Dict[Any, list] = {}
+        groups: Dict[Any, list] = {}
         for pos, item in enumerate(self.items):
             if item.get('type') == 'episode' and item.get('imdb_id'):
-                slots_by_show.setdefault(item['imdb_id'], []).append(pos)
-        for positions in slots_by_show.values():
-            if len(positions) < 2:
-                continue
-            ordered = sorted((self.items[pos] for pos in positions), key=_se_key)
-            for pos, item in zip(positions, ordered):
-                self.items[pos] = item
+                key = ('show', item['imdb_id'])
+            else:
+                key = ('item', pos)
+            groups.setdefault(key, []).append(item)
+        ordered = []
+        for key, members in groups.items():  # dicts keep first-appearance order
+            if len(members) > 1:
+                members.sort(key=_se_key)
+            ordered.extend(members)
+        self.items = ordered
 
     def update(self):
         """Synchronize the in-memory queue with the database state."""
@@ -303,9 +310,9 @@ class ScrapingQueue:
             # Sort by release date, newest first. Unknown dates are handled by date.min
             self.items.sort(key=get_release_date_key, reverse=True)
 
-        # Order each show's episodes S/E ascending, but only among the slots that
-        # show already occupies. A global sort by (imdb_id, season, episode) here
-        # used to override source priority, Movies/Episodes First and the
+        # Keep each show contiguous with its episodes S/E ascending, placed by the
+        # show's highest-ranked episode. A global sort by (imdb_id, season, episode)
+        # here used to override source priority, Movies/Episodes First and the
         # release-date order across shows.
         self._order_episodes_within_shows()
 
