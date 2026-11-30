@@ -605,6 +605,13 @@ def migrate_schema():
                 conn.execute('ALTER TABLE symlinked_files_verification ADD COLUMN failure_reason TEXT')
                 logging.info("Successfully added failure_reason column to symlinked_files_verification table.")
 
+        # add_symlinked_file_for_verification looks a row up by (media_item_id, full_path) on every
+        # add, and the pending-verification queries filter on (verified, permanently_failed).
+        conn.execute('CREATE INDEX IF NOT EXISTS idx_symlinked_files_verification_item_path '
+                     'ON symlinked_files_verification(media_item_id, full_path)')
+        conn.execute('CREATE INDEX IF NOT EXISTS idx_symlinked_files_verification_status '
+                     'ON symlinked_files_verification(verified, permanently_failed)')
+
         # Fix future timestamps in statistics_summary table
         cursor.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='statistics_summary'")
         if cursor.fetchone():
