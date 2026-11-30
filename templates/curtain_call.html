@@ -33,9 +33,10 @@
   <h2>Curtain Call</h2>
   <p class="sub">Retire titles nobody watches. Titles that match a rule go into a <b>Leaving Soon</b> collection
     (Plex, Jellyfin and Emby; Silo has no collections, so the list below is the display). After the grace period, a title
-    that <b>still matches</b> is deleted from your library and debrid. If it stops matching (watched again, back on a
-    watchlist, excluded) it leaves the list and its timer starts over. Titles still on an enabled content source are never
-    flagged, because Clyde would just add them back. Only titles Clyde itself added are ever touched.</p>
+    that <b>still matches</b> is deleted everywhere (media server, files and symlinks, the torrent on debrid or the NZB on the mount) and blacklisted
+    so no watchlist, list or request adds it back. If it stops matching (watched again, excluded) it leaves the list and
+    its timer starts over. Being on a content source doesn't protect a title: exclude it to keep it. Only titles Clyde
+    itself added are ever touched.</p>
 
   <div class="cc-tabs"><a href="#leaving" data-tab="leaving">Leaving Soon</a><a href="#box-office" data-tab="box">Box Office</a></div>
 <div id="tab-leaving">
@@ -95,14 +96,8 @@
 
   <div class="card">
     <h3>Deleted by Curtain Call</h3>
-    <p class="muted" style="margin:0 0 6px">Each deleted title goes on Clyde's blacklist, so no content source (watchlists, lists, requests) adds it back. Allow again lifts that.</p>
+    <p class="muted" style="margin:0 0 6px">Each deleted title goes on Clyde's blacklist, so no content source (watchlists, lists, requests) adds it back. A new Seerr request made after the deletion lifts it automatically, or use Allow again.</p>
     <div id="deleted" class="muted">Nothing deleted yet.</div>
-  </div>
-
-  <div class="card">
-    <h3>Kept: still on a content source</h3>
-    <p class="muted" style="margin:0 0 6px">These match a rule but a content source still lists them, so they're never flagged or deleted. From the last run.</p>
-    <div id="onSource" class="muted">None.</div>
   </div>
 
   <div class="card">
@@ -192,20 +187,14 @@
       `<td>${(d.reasons || []).map(esc).join('<br>')}</td><td>${esc((d.deleted_at || '').replace('T', ' ').slice(0, 16))}</td>` +
       `<td>${d.blocked_id ? 'Blocked <button class="btn sec" data-allow="' + n + '">Allow again</button>'
              : d.blocked_by_you ? 'Blocked <span class="muted">(already on your blacklist)</span>'
+             : d.lifted ? '<span class="muted">Allowed again (re-requested, or removed from the blacklist)</span>'
              : (d.allowed_at ? '<span class="muted">Allowed again</span>' : '<span class="warn">Not blocked (no id)</span>')}</td></tr>`).join('') + '</table>'
       : '<span class="muted">Nothing deleted yet.</span>';
-    lists.o = st.on_source || [];
-    $('#onSource').innerHTML = lists.o.length ? '<table><tr><th>Title</th><th>Listed on</th><th>Would have matched</th></tr>' + lists.o.map(o =>
-      `<tr><td>${esc(o.title)}${o.year ? ' (' + esc(o.year) + ')' : ''} <span class="muted">${o.type === 'show' ? 'show' : 'movie'}</span></td>` +
-      `<td>${(o.sources || []).map(esc).join(', ')}</td><td>${(o.reasons || []).map(esc).join('<br>')}</td></tr>`).join('') + '</table>'
-      : '<span class="muted">None.</span>';
     $('#exclusions').innerHTML = exData.length ? '<table>' + exData.map((e, n) =>
       `<tr><td>${esc(e.title || e.imdb || e.tmdb)} <span class="muted">${esc(e.type)} ${esc(e.imdb || '')} ${e.tmdb ? 'tmdb ' + esc(e.tmdb) : ''}</span></td>` +
       `<td><button class="btn sec" data-rm="${n}">Remove</button></td></tr>`).join('') + '</table>' : '<span class="muted">None.</span>';
     const ls = st.last_summary || {};
     $('#last').innerHTML = st.last_run ? `Last run ${esc(st.last_run)}: ${ls.flagged || 0} leaving soon, ${ls.deleted || 0} deleted` +
-      (ls.stale_sources && ls.stale_sources.length ? `<br><span class="warn">Not polling, treated as still on source: ${esc(ls.stale_sources.join(', '))}</span>` : '') +
-      (ls.delete_blocked ? `<br><span class="warn">${esc(ls.delete_blocked)}</span>` : '') +
       (ls.errors && ls.errors.length ? `<br><span class="bad">${ls.errors.map(esc).join('<br>')}</span>` : '') : 'Has not run yet.';
   }
   function load() { return api('/curtain-call/api/status').then(render); }
@@ -216,14 +205,9 @@
     if (!r.success) { $('#previewWarn').innerHTML = `<span class="bad">${esc(r.message)}</span>`; $('#previewList').innerHTML = ''; return; }
     lists.p = r.flagged || [];
     let w = r.message ? `<span class="muted">${esc(r.message)}</span>` : '';
-    if (r.delete_blocked) w += `<div class="warn">${esc(r.delete_blocked)}</div>`;
-    if ((r.stale_sources || []).length) w += `<div class="warn">Sources not polling (all their items count as on-source): ${esc(r.stale_sources.join(', '))}</div>`;
     const sk = r.skipped || {};
-    w += `<div class="muted">Skipped: ${sk.on_source || 0} still on a content source, ${sk.excluded || 0} excluded.</div>`;
-    $('#previewWarn').innerHTML = w; $('#previewList').innerHTML = itemRows(lists.p, true);
-    const os = r.on_source || [];
-    if (os.length) $('#previewList').innerHTML += '<h4 style="margin:12px 0 4px">Kept: still on a content source</h4><table>' + os.map(o =>
-      `<tr><td>${esc(o.title)}${o.year ? ' (' + esc(o.year) + ')' : ''}</td><td>${(o.sources || []).map(esc).join(', ')}</td></tr>`).join('') + '</table>'; }); };
+    w += `<div class="muted">Skipped: ${sk.excluded || 0} excluded.</div>`;
+    $('#previewWarn').innerHTML = w; $('#previewList').innerHTML = itemRows(lists.p, true); }); };
   $('#run').onclick = () => { if (!confirm('Run now? Titles past their grace period that still match will be deleted.')) return;
     api('/curtain-call/api/run', {}).then(r => { say(r.message, r.success ? 'ok' : 'bad'); if (r.success) setTimeout(load, 4000); }); };
   $('#exAdd').onclick = () => api('/curtain-call/api/exclusions', {type: $('#exType').value, imdb: $('#exImdb').value, tmdb: $('#exTmdb').value, title: $('#exTitle').value})

@@ -350,7 +350,9 @@ def get_wanted_from_overseerr(versions: Dict[str, bool], source_id: str | None =
                         'media_type': media.get('mediaType'),
                         'content_source': item.get('content_source'),
                         'content_source_detail': requester_display_name,  # Store requester name
-                        'overseerr_request_id': request_id  # Store request ID for tracking
+                        'overseerr_request_id': request_id,  # Store request ID for tracking
+                        # lets a request made after Curtain Call deleted the title lift its blacklist entry
+                        'requested_at': item.get('createdAt'),
                     }
 
                     # Handle season information for TV shows when partial requests are allowed
@@ -371,6 +373,8 @@ def get_wanted_from_overseerr(versions: Dict[str, bool], source_id: str | None =
                             last_processed = cache_item['timestamp']
                             # For TV shows, only use cache if it's the same seasons
                             if (current_time - last_processed < timedelta(days=CACHE_EXPIRY_DAYS) and
+                                # a different request for the same title (a re-request) is new
+                                cache_item['data'].get('overseerr_request_id') == request_id and
                                 (wanted_item['media_type'] != 'tv' or
                                  wanted_item.get('requested_seasons') == cache_item['data'].get('requested_seasons'))):
                                 cache_skipped += 1

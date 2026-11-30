@@ -140,58 +140,6 @@ class CandidateTests(unittest.TestCase):
         self.assertEqual(got['movie:tt1']['leaf_count'], 1)
 
 
-class SourceTests(unittest.TestCase):
-    def entry(self, days, imdb='tt1', mt='movie', tmdb=None):
-        return {'timestamp': NOW - timedelta(days=days), 'expiry_duration_hours': 12,
-                'data': {'imdb_id': imdb, 'tmdb_id': tmdb, 'media_type': mt}}
-
-    def build(self, sources, caches):
-        return lc.build_source_index(sources, caches, NOW)
-
-    def test_fresh_entry_means_on_source(self):
-        idx = self.build({'Overseerr_1': {'enabled': True}},
-                         {'Overseerr_1': {'imdb_tt1_movie_Overseerr_1': self.entry(1),
-                                          'imdb_tt5_movie_Overseerr_1': self.entry(0, imdb='tt5')}})
-        self.assertTrue(idx.contains(movie(imdb='tt1')))
-        self.assertFalse(idx.contains(movie(imdb='tt7')))
-        self.assertEqual(idx.stale_sources, [])
-
-    def test_stale_entry_in_a_live_source_means_removed(self):
-        idx = self.build({'Overseerr_1': {'enabled': True}},
-                         {'Overseerr_1': {'a': self.entry(10), 'b': self.entry(0, imdb='tt5')}})
-        self.assertFalse(idx.contains(movie(imdb='tt1')))
-        self.assertTrue(idx.contains(movie(imdb='tt5')))
-
-    def test_stale_source_fails_safe_all_items_on_source(self):
-        idx = self.build({'Trakt Watchlist_1': {'enabled': True}},
-                         {'Trakt Watchlist_1': {'a': self.entry(10), 'b': self.entry(30, imdb='tt5')}})
-        self.assertEqual(idx.stale_sources, ['Trakt Watchlist_1'])
-        self.assertTrue(idx.contains(movie(imdb='tt1')))
-        self.assertTrue(idx.contains(movie(imdb='tt5')))
-
-    def test_collected_and_disabled_sources_ignored(self):
-        idx = self.build({'Collected_1': {'enabled': True}, 'Overseerr_2': {'enabled': False}},
-                         {'Collected_1': {'a': self.entry(0)}, 'Overseerr_2': {'a': self.entry(0)}})
-        self.assertFalse(idx.contains(movie(imdb='tt1')))
-        self.assertEqual(idx.checked_sources, [])
-
-    def test_never_polled_source_blocks_deleting(self):
-        idx = self.build({'Overseerr_1': {'enabled': 'true'}}, {'Overseerr_1': None})
-        self.assertFalse(idx.safe_to_delete)
-        self.assertEqual(idx.unverified_sources, ['Overseerr_1'])
-
-    def test_type_and_id_matching(self):
-        idx = self.build({'Overseerr_1': {'enabled': True}},
-                         {'Overseerr_1': {'k': self.entry(0, imdb=None, tmdb='42', mt='tv')}})
-        self.assertTrue(idx.contains(show(imdb='', tmdb='42')))
-        self.assertFalse(idx.contains(movie(imdb='', tmdb='42')))   # same tmdb id, other type
-
-    def test_key_parsing_when_data_missing(self):
-        idx = self.build({'X_1': {'enabled': True}},
-                         {'X_1': {'imdb_tt3_movie_X_1': {'timestamp': NOW, 'data': {}}}})
-        self.assertTrue(idx.contains(movie(imdb='tt3')))
-
-
 class ExclusionTests(unittest.TestCase):
     def test_match_by_type_and_id(self):
         ex = [{'type': 'movie', 'imdb': 'tt1', 'tmdb': ''}]
@@ -249,7 +197,6 @@ class _Env(unittest.TestCase):
         self.rows = {}
         self.candidates = []
         self.idx = index([])
-        self.sources = lc.SourceIndex()
         self.server = 'plex'
         self.config = cfg(movie_never_watched=180)
         for target, kw in [
@@ -258,7 +205,6 @@ class _Env(unittest.TestCase):
             ('get_backend', {'side_effect': lambda server=None: self.backend}),
             ('_load_candidates', {'side_effect': lambda: self.candidates}),
             ('_load_play_index', {'side_effect': lambda: self.idx}),
-            ('_load_source_index', {'side_effect': lambda now: self.sources}),
             ('_rows_for_item', {'side_effect': lambda item: self.rows.get(item['key'], [])}),
             ('_make_manager', {'side_effect': lambda: self.manager}),
             ('_queue_paused', {'side_effect': lambda reason: _noop()}),
@@ -297,8 +243,8 @@ class RunTests(_Env):
         self.assertEqual(kw['item_ids'], [11, 12])
         self.assertEqual((kw['blacklist'], kw['remove_from_content_source'], kw['delete_from_media_server'],
                           kw['delete_files'], kw['delete_symlinks'], kw['clear_cache'],
-                          kw['remove_original_files'], kw['remove_climount_entries']),
-                         (False, False, True, True, True, False, True, True))
+                          kw['remove_original_files'], kw['remove_climount_entries'], kw['delete_from_debrid']),
+                         (False, False, True, True, True, False, True, True, True))
         self.assertEqual(kw['plex_deletion_type'], 'movie')
         self.assertNotIn(self.m['key'], lc._load_state()['flagged'])
 
@@ -358,25 +304,19 @@ class RunTests(_Env):
         self.assertTrue(self.mb.is_blacklisted('tt1'))
         self.assertNotIn('added_by', self.mb.get_manual_blacklist()['tt1'])
 
-    def test_on_source_and_excluded_are_never_flagged(self):
-        self.sources.add('movie', 'tt1', None, source='My Watchlist')
-        out = self.run_at(0)
-        self.assertEqual(out['flagged'], [])
-        self.assertEqual(out['skipped']['on_source'], 1)
-        self.assertEqual(out['on_source'][0]['sources'], ['My Watchlist'])
-        self.assertEqual(lc.get_status()['on_source'][0]['title'], self.m['title'])
-        self.sources = lc.SourceIndex()
+    def test_excluded_is_never_flagged(self):
         lc._save_state({'exclusions': [{'type': 'movie', 'imdb': 'tt1', 'tmdb': ''}]})
         out = self.run_at(0)
         self.assertEqual((out['flagged'], out['skipped']['excluded']), ([], 1))
 
-    def test_unverified_source_holds_back_deleting_but_keeps_flags(self):
+    def test_blacklist_entry_carries_tmdb_id_for_seerr(self):
         self.run_at(0)
-        self.sources.unverified_sources = ['Overseerr_1']
-        out = self.run_at(20)
-        self.manager.delete_multiple_items.assert_not_called()
-        self.assertIn('held back', out['delete_blocked'])
-        self.assertIn(self.m['key'], lc._load_state()['flagged'])
+        self.run_at(14)
+        entry = self.mb.get_manual_blacklist()['tt1']
+        self.assertEqual(entry['tmdb_id'], '1')
+        self.assertTrue(entry['added_at'])
+        self.assertEqual(self.mb.find_by_tmdb('1', 'movie')[0], 'tt1')
+        self.assertEqual(self.mb.find_by_tmdb('1', 'tv'), (None, None))  # TMDB ids repeat across types
 
     def test_no_db_rows_means_no_delete(self):
         self.rows = {}
@@ -690,3 +630,45 @@ class ConfigTests(unittest.TestCase):
         with mock.patch.object(lc, '_run', return_value={'success': True}) as run:
             lc.run_library_cleanup(dry_run=False, overrides={'enabled': True})
         self.assertIsNone(run.call_args[1]['overrides'])
+
+
+class SeerrReRequestTests(unittest.TestCase):
+    """Intake: TMDB-only Seerr items hit Curtain Call's entries; a newer request lifts them."""
+
+    def setUp(self):
+        from database import manual_blacklist as mb
+        self.mb = mb
+        tmp = tempfile.mkdtemp()
+        for p in (mock.patch.object(mb, 'BLACKLIST_FILE', os.path.join(tmp, 'bl.json')),
+                  mock.patch.object(mb, '_cached_blacklist', None), mock.patch.object(mb, '_cached_mtime', None)):
+            p.start()
+            self.addCleanup(p.stop)
+        from database import wanted_items as wi
+        self.wi = wi
+        mb.add_to_manual_blacklist('tt1', 'movie', 'Gone', '2000', added_by='Curtain Call', tmdb_id='55')
+        self.added_at = datetime.fromisoformat(mb.get_manual_blacklist()['tt1']['added_at'])
+
+    def key(self, **item):
+        return self.wi._blacklist_key_for(item, None)
+
+    def test_tmdb_only_item_is_blocked_by_type(self):
+        self.assertEqual(self.key(tmdb_id='55', media_type='movie'), 'tt1')
+        self.assertIsNone(self.key(tmdb_id='55', media_type='tv'))
+
+    def test_old_request_stays_blocked(self):
+        old = (self.added_at - timedelta(days=30)).isoformat()
+        self.assertFalse(self.wi._lift_for_new_request('tt1', {'requested_at': old}))
+        self.assertTrue(self.mb.is_blacklisted('tt1'))
+
+    def test_new_request_lifts_curtain_call_entry(self):
+        new = (self.added_at + timedelta(minutes=5)).astimezone().isoformat()
+        self.assertTrue(self.wi._lift_for_new_request('tt1', {'requested_at': new}))
+        self.assertFalse(self.mb.is_blacklisted('tt1'))
+
+    def test_new_request_never_lifts_your_own_entry(self):
+        self.mb.add_to_manual_blacklist('tt2', 'movie', 'Mine', '2000')
+        self.assertFalse(self.wi._lift_for_new_request('tt2', {'requested_at': '2999-01-01T00:00:00Z'}))
+        self.assertTrue(self.mb.is_blacklisted('tt2'))
+
+    def test_items_without_request_date_stay_blocked(self):
+        self.assertFalse(self.wi._lift_for_new_request('tt1', {}))

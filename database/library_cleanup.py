@@ -5,15 +5,15 @@ Rules (each with its own switch and day count) flag movies and shows nobody is
 watching. Flagged titles show in a "Leaving Soon" collection (Plex, Jellyfin/Emby;
 Silo has no collection, the Settings card lists them) and are deleted once they
 have been flagged for ``grace_days`` and still match on that run. A title that stops
-matching (watched again, back on a watchlist, excluded) leaves the list and its
-timer resets.
+matching (watched again, excluded) leaves the list and its timer resets.
 
 Candidates come from Clyde's own database (Collected movies and episodes grouped
 into movies and shows), so the flow is the same whichever media server is used.
 Watch data comes from utilities/viewer_history (Plex, Jellyfin/Emby and Silo).
-Nothing is flagged that is still on an enabled content source, because Clyde
-would add it right back. Whenever Clyde cannot tell (no watch data, a source that
-stopped polling), it does not delete.
+Content sources don't protect a title (Seerr keeps fulfilled requests "approved"
+forever); a deleted title goes on the manual blacklist instead, so no source adds
+it back, and a Seerr request made after the deletion lifts that entry. Whenever
+Clyde cannot tell (no watch data), it does not delete.
 
 Settings: config.json "Library Cleanup". State (flag timestamps, exclusions,
 collection ids, last run): library_cleanup_state.json.
@@ -23,7 +23,6 @@ import json
 import logging
 import math
 import os
-import re
 import threading
 from contextlib import contextmanager
 from datetime import datetime, timedelta
@@ -37,12 +36,8 @@ SETTINGS_SECTION = 'Library Cleanup'
 COLLECTION_NAME = 'Leaving Soon'
 DEFAULT_GRACE_DAYS = 14
 DEFAULT_MAX_DELETES = 25
-SOURCE_FRESH_DAYS = 3
 HISTORY_FRESH_DAYS = 2          # viewer_history syncs every 6h; older means the sync stopped
 VIEWER_MODES = ('owner', 'any', 'all')
-
-# source types whose items mirror the library itself, never a request list
-LIBRARY_MIRROR_SOURCE_TYPES = {'Collected'}
 
 RULES = {
     'movie_watched_long_ago': {'type': 'movie', 'default_days': 365},
@@ -133,8 +128,7 @@ def get_status() -> dict:
         'enabled': cfg['enabled'], 'server': detect_server(),
         'last_run': state.get('last_run'), 'last_summary': state.get('last_summary') or {},
         'flagged': flagged, 'exclusions': list(state.get('exclusions') or []),
-        'deleted': list(state.get('deleted') or []),
-        'on_source': (state.get('last_summary') or {}).get('on_source') or [],
+        'deleted': _deleted_with_block_state(state),
     }
 
 
@@ -445,121 +439,6 @@ def evaluate_item(item: dict, cfg: dict, index: PlayIndex, now: datetime) -> Lis
     return out
 
 
-# ── "Still on a content source" ───────────────────────────────────────────────
-
-class SourceIndex:
-    """Which titles are on an enabled content source (from the per-source caches)."""
-
-    def __init__(self):
-        self.ids: Dict[tuple, set] = {}   # (media type or None, 'imdb'/'tmdb', id) -> source names
-        self.stale_sources: List[str] = []
-        self.unverified_sources: List[str] = []   # enabled but never polled (no cache file)
-        self.checked_sources: List[str] = []
-
-    def add(self, media_type, imdb, tmdb, source: str = ''):
-        mt = None if media_type is None else ('movie' if media_type == 'movie' else 'show')
-        if imdb:
-            self.ids.setdefault((mt, 'imdb', str(imdb)), set()).add(source)
-        if tmdb:
-            self.ids.setdefault((mt, 'tmdb', str(tmdb)), set()).add(source)
-
-    def sources_for(self, item: dict) -> List[str]:
-        """Names of the content sources that still list this title (empty: none)."""
-        found = set()
-        for kind in ('imdb', 'tmdb'):
-            val = item.get(kind)
-            if val:
-                for mt in (item['type'], None):
-                    found |= self.ids.get((mt, kind, str(val)), set())
-        return sorted(n for n in found if n) or (['a content source'] if found else [])
-
-    def contains(self, item: dict) -> bool:
-        return bool(self.sources_for(item))
-
-    @property
-    def safe_to_delete(self) -> bool:
-        return not self.unverified_sources
-
-
-_KEY_RE = re.compile(r'^(imdb|tmdb)_(.+?)_(movie|tv)_')
-
-
-def _entry_ids(key, entry):
-    data = entry.get('data') if isinstance(entry, dict) else None
-    data = data if isinstance(data, dict) else {}
-    imdb, tmdb = data.get('imdb_id'), data.get('tmdb_id')
-    mt = data.get('media_type') or data.get('type')
-    m = _KEY_RE.match(str(key))
-    if m:
-        if m.group(1) == 'imdb' and not imdb:
-            imdb = m.group(2)
-        if m.group(1) == 'tmdb' and not tmdb:
-            tmdb = m.group(2)
-        mt = mt or m.group(3)
-    if mt in ('movie',):
-        mt = 'movie'
-    elif mt in ('tv', 'show', 'episode', 'series'):
-        mt = 'show'
-    else:
-        mt = None
-    return mt, imdb, tmdb
-
-
-def source_type_of(source_id: str, data: dict = None) -> str:
-    return str(source_id).split('_')[0]
-
-
-def build_source_index(sources: dict, caches: dict, now: datetime,
-                       fresh_days: int = SOURCE_FRESH_DAYS) -> SourceIndex:
-    """sources: {source_id: config}, caches: {source_id: cache dict, or None when no cache file}.
-
-    A fresh entry (timestamp newer than fresh_days) means the title is still on the
-    source. If a source's newest entry is older than that window the source isn't
-    polling (auth broken, offline), so every title it ever listed counts as on-source.
-    """
-    idx = SourceIndex()
-    cutoff = now - timedelta(days=fresh_days)
-    for sid, cfg in (sources or {}).items():
-        enabled = (cfg or {}).get('enabled', False)
-        if isinstance(enabled, str):
-            enabled = enabled.lower() == 'true'
-        if not enabled or str(sid).startswith('Collected_') or \
-                source_type_of(sid) in LIBRARY_MIRROR_SOURCE_TYPES:
-            continue
-        idx.checked_sources.append(sid)
-        cache = caches.get(sid)
-        if cache is None:
-            idx.unverified_sources.append(sid)
-            logger.warning(f"[LibraryCleanup] Source {sid} is enabled but has no cache yet; deleting is held back")
-            continue
-        stamps = {k: _parse_dt(e.get('timestamp')) if isinstance(e, dict) else None for k, e in cache.items()}
-        newest = max((t for t in stamps.values() if t), default=None)
-        stale_source = bool(cache) and (newest is None or newest < cutoff)
-        if stale_source:
-            idx.stale_sources.append(sid)
-            logger.warning(f"[LibraryCleanup] Source {sid} has not refreshed since {newest}; "
-                           f"treating every item it lists as still on the source")
-        name = str((cfg or {}).get('display_name') or sid)
-        for key, entry in cache.items():
-            if stale_source or (stamps.get(key) and stamps[key] >= cutoff):
-                idx.add(*_entry_ids(key, entry), source=name)
-    return idx
-
-
-def _load_source_index(now: datetime) -> SourceIndex:
-    from content_checkers.content_cache_management import (
-        load_source_cache, get_cache_file_path)
-    from utilities.settings import get_all_settings
-    sources = (get_all_settings() or {}).get('Content Sources', {}) or {}
-    caches = {}
-    for sid, cfg in sources.items():
-        if not isinstance(cfg, dict):
-            continue
-        path = get_cache_file_path(sid)
-        caches[sid] = load_source_cache(sid) if os.path.exists(path) else None
-    return build_source_index({k: v for k, v in sources.items() if isinstance(v, dict)}, caches, now)
-
-
 # ── Grace timer (pure) ────────────────────────────────────────────────────────
 
 def plan_grace(matches: Dict[str, dict], flagged: dict, now: datetime, grace_days: int,
@@ -797,12 +676,14 @@ def _queue_paused(reason: str):
 
 
 def _delete_title(manager, item: dict, db_ids: List[int], server: str) -> dict:
-    """Same options as the Database page bulk delete (library, files, symlinks, cli_mount
-    entries), minus blacklisting and content-source removal. Plex also gets the
+    """A full delete like the library delete routes with every box ticked: media server,
+    files, symlinks, and the release itself (torrent off debrid and cli_mount, NZB off the
+    usenet provider / mount; one shared with a title outside this delete is kept). No
+    content-source removal: the title is blacklisted after instead. Plex also gets the
     title-level removal the delete-show/delete-movie routes use."""
     kwargs = dict(
         item_ids=db_ids, blacklist=False, delete_from_media_server=True, delete_files=True,
-        delete_from_debrid=False, delete_symlinks=True, clear_cache=False,
+        delete_from_debrid=True, delete_symlinks=True, clear_cache=False,
         remove_from_content_source=False, remove_original_files=True, remove_climount_entries=True,
         force_delete_parent_folder=True,
     )
@@ -824,21 +705,39 @@ def _block_readd(item: dict) -> Optional[str]:
     can't bring them back either. Returns 'curtain:<id>' when Curtain Call added the entry,
     'you:<id>' when you had already blacklisted it yourself, or None when it couldn't be blocked.
     """
-    from database.manual_blacklist import add_to_manual_blacklist, get_manual_blacklist
+    from database.manual_blacklist import add_to_manual_blacklist, get_manual_blacklist, find_by_tmdb
     blocked_id = item.get('imdb') or item.get('tmdb')
     if not blocked_id:
         return None
     try:
         existing = get_manual_blacklist().get(str(blocked_id))
+        if not existing and item.get('tmdb'):
+            mine_key, existing = find_by_tmdb(item['tmdb'], item['type'])
+            blocked_id = mine_key or blocked_id
         if existing and existing.get('added_by') != BLACKLIST_LABEL:
             return f'you:{blocked_id}'  # covered already; Allow again must not remove your entry
         add_to_manual_blacklist(imdb_id=str(blocked_id), media_type='movie' if item['type'] == 'movie' else 'episode',
                                 title=item.get('title') or '', year=str(item.get('year') or ''),
-                                added_by=BLACKLIST_LABEL)
+                                added_by=BLACKLIST_LABEL, tmdb_id=item.get('tmdb') or None)
         return f'curtain:{blocked_id}'
     except Exception as e:
         logger.warning(f"[LibraryCleanup] Could not blacklist '{item.get('title')}': {e}")
         return None
+
+
+def _deleted_with_block_state(state: dict) -> List[dict]:
+    """The deleted list for the page, noting entries whose blacklist entry is gone
+    (re-requested in Seerr, or removed on the Blacklist page)."""
+    from database.manual_blacklist import get_manual_blacklist
+    bl = get_manual_blacklist()
+    out = []
+    for d in state.get('deleted') or []:
+        d = dict(d)
+        if d.get('blocked_id') and d['blocked_id'] not in bl:
+            d['blocked_id'] = None
+            d['lifted'] = True
+        out.append(d)
+    return out
 
 
 def allow_again(key: str) -> dict:
@@ -920,13 +819,14 @@ def _run(dry_run: bool, now: datetime = None, overrides: Optional[dict] = None) 
         logger.warning(f"[LibraryCleanup] {msg}")
         return {'success': False, 'message': msg, 'dry_run': dry_run}
 
-    sources = _load_source_index(now)
+    # Content sources don't protect a title (Seerr keeps fulfilled requests "approved"
+    # forever, lists rarely drop titles): the grace period, watching it or an exclusion
+    # do. A deleted title is blacklisted so no source can add it back.
     exclusions = state.get('exclusions') or []
     candidates = _load_candidates()
 
     matches: Dict[str, dict] = {}
-    skipped = {'on_source': 0, 'excluded': 0}
-    on_source = []   # matched a rule but kept because a content source still lists it
+    skipped = {'excluded': 0}
     for c in candidates:
         reasons = evaluate_item(c, cfg, index, now)
         if not reasons:
@@ -934,22 +834,10 @@ def _run(dry_run: bool, now: datetime = None, overrides: Optional[dict] = None) 
         if is_excluded(c, exclusions):
             skipped['excluded'] += 1
             continue
-        listed_on = sources.sources_for(c)
-        if listed_on:
-            skipped['on_source'] += 1
-            on_source.append({'title': c['title'], 'year': c.get('year'), 'type': c['type'],
-                              'sources': listed_on, 'reasons': reasons})
-            continue
         matches[c['key']] = {'item': c, 'reasons': reasons}
 
     plan = plan_grace(matches, state.get('flagged') or {}, now, cfg['grace_days'], cfg['max_deletes_per_run'])
-    delete_blocked = None
     due = list(plan['due'])
-    if due and not sources.safe_to_delete:
-        delete_blocked = ('Deleting is held back: these content sources have never run so their items '
-                          'are unknown: ' + ', '.join(sources.unverified_sources))
-        logger.warning(f"[LibraryCleanup] {delete_blocked}")
-        due = []
 
     def describe(key, action):
         m = matches[key]
@@ -972,9 +860,7 @@ def _run(dry_run: bool, now: datetime = None, overrides: Optional[dict] = None) 
     summary = {
         'success': True, 'dry_run': dry_run, 'server': server, 'run_at': now.strftime('%Y-%m-%dT%H:%M:%S'),
         'flagged': listing, 'released': len(released), 'skipped': skipped,
-        'on_source': sorted(on_source, key=lambda i: str(i['title']).lower()),
-        'stale_sources': sources.stale_sources, 'unverified_sources': sources.unverified_sources,
-        'delete_blocked': delete_blocked, 'deleted': [], 'errors': [],
+        'deleted': [], 'errors': [],
     }
     if dry_run:
         return summary
@@ -1041,8 +927,7 @@ def _run(dry_run: bool, now: datetime = None, overrides: Optional[dict] = None) 
 
     state['last_run'] = summary['run_at']
     state['last_summary'] = {k: summary[k] for k in
-                             ('run_at', 'server', 'released', 'skipped', 'on_source', 'stale_sources',
-                              'unverified_sources', 'delete_blocked', 'errors')}
+                             ('run_at', 'server', 'released', 'skipped', 'errors')}
     state['last_summary'].update({'flagged': len(remaining), 'deleted': len(summary['deleted'])})
     _save_state(state)
     logger.info(f"[LibraryCleanup] Done: {len(remaining)} leaving soon, {len(summary['deleted'])} deleted, "
