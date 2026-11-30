@@ -41,12 +41,48 @@ def user_setting_key(viewer_id: str) -> str:
     return f'rec_user_{viewer_id}'
 
 
+_PLEX_USERS_TTL = 600
+_plex_users_cache = {'at': 0.0, 'users': []}
+
+
+def _plex_users() -> List[dict]:
+    """Everyone the Plex server is shared with (friends and Home users), from plex.tv; cached
+    10 minutes. Their ids match the server account ids viewer_history uses (verified)."""
+    import time
+    if time.time() - _plex_users_cache['at'] < _PLEX_USERS_TTL:
+        return _plex_users_cache['users']
+    users = []
+    try:
+        from database.plex_collections import _get_plex_credentials
+        from database.plex_clyde_recommends import fetch_friends
+        _url, token = _get_plex_credentials()
+        if token:
+            users = [{'id': f"plex:{f['id']}", 'name': f['name'] or f['id'], 'source': 'plex', 'is_main': False}
+                     for f in fetch_friends(token) if f.get('id')]
+    except Exception as e:
+        logger.debug(f"[ClydeRecommends] plex.tv user list unavailable: {e}")
+    _plex_users_cache.update(at=time.time(), users=users)
+    return users
+
+
+def candidate_viewers() -> List[dict]:
+    """Viewers with watch history, plus every Plex user without any yet ('history': False);
+    their row is filled with recently added titles until they watch something."""
+    from utilities.viewer_history import get_viewers
+    out = [dict(v, history=True) for v in get_viewers()]
+    known = {v['id'] for v in out}
+    for u in _plex_users():
+        if u['id'] not in known:
+            out.append(dict(u, history=False))
+            known.add(u['id'])
+    return out
+
+
 def selected_viewers() -> List[dict]:
     """Ticked viewers from viewer_history ({'id', 'name', 'source', 'is_main'}); empty when the feature is off."""
     if not enabled():
         return []
-    from utilities.viewer_history import get_viewers
-    return [v for v in get_viewers() if get_setting(SETTINGS_SECTION, user_setting_key(v['id']), False)]
+    return [v for v in candidate_viewers() if get_setting(SETTINGS_SECTION, user_setting_key(v['id']), False)]
 
 
 def load_state() -> dict:
@@ -171,9 +207,9 @@ def build_for_viewer(viewer_id: str, available: Optional[set] = None) -> List[di
     from utilities import library_recommendations as lr
     api_key = str(get_setting('TMDB', 'api_key', '') or '').strip()
     viewer = lr._resolve_viewer(viewer_id)
-    if viewer is None:
-        return []
     library = _library()
+    if viewer is None:  # no watch history yet: recently added titles only
+        return rank_for_viewer(library, {}, [], available)
     watched = _watched_map(viewer, api_key) if api_key else {}
     recs = []
     if api_key:

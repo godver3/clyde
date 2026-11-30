@@ -394,3 +394,34 @@ class EmbyTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class CandidateViewerTests(unittest.TestCase):
+    def setUp(self):
+        cr._plex_users_cache.update(at=0.0, users=[])
+        self.addCleanup(cr._plex_users_cache.update, at=0.0, users=[])
+
+    def test_plex_users_without_history_are_offered(self):
+        hist = [{'id': 'plex:1', 'name': 'owner', 'source': 'plex', 'is_main': True},
+                {'id': 'plex:2', 'name': 'Ann', 'source': 'plex', 'is_main': False}]
+        tv = [{'id': '2', 'name': 'Ann'}, {'id': '749', 'name': 'Ryan - Daily'}]
+        with mock.patch('utilities.viewer_history.get_viewers', return_value=hist), \
+                mock.patch('database.plex_collections._get_plex_credentials', return_value=('http://p', 't')), \
+                mock.patch('database.plex_clyde_recommends.fetch_friends', return_value=tv):
+            out = cr.candidate_viewers()
+        self.assertEqual([(v['id'], v['history']) for v in out],
+                         [('plex:1', True), ('plex:2', True), ('plex:749', False)])
+
+    def test_plex_tv_failure_falls_back_to_history_viewers(self):
+        hist = [{'id': 'plex:1', 'name': 'owner', 'source': 'plex', 'is_main': True}]
+        with mock.patch('utilities.viewer_history.get_viewers', return_value=hist), \
+                mock.patch('database.plex_collections._get_plex_credentials', side_effect=RuntimeError('no plex')):
+            self.assertEqual([v['id'] for v in cr.candidate_viewers()], ['plex:1'])
+
+    def test_viewer_without_history_gets_recently_added(self):
+        library = lib(('movie', 1, 1, 1), ('movie', 2, 2, 1))
+        with mock.patch('utilities.library_recommendations._resolve_viewer', return_value=None), \
+                mock.patch.object(cr, '_library', return_value=library):
+            out = cr.build_for_viewer('plex:749')
+        self.assertEqual(len(out), 2)
+        self.assertTrue(all(o['reason'] == 'Recently added' for o in out))

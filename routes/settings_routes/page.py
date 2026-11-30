@@ -25,8 +25,8 @@ def _builtin_mount_debrid(config):
 
 def _recommend_viewers():
     try:
-        from utilities.viewer_history import get_viewers
-        return get_viewers()
+        from utilities.clyde_recommends import candidate_viewers
+        return candidate_viewers()
     except Exception:
         return []
 
