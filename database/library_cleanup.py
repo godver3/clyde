@@ -38,6 +38,7 @@ COLLECTION_NAME = 'Leaving Soon'
 DEFAULT_GRACE_DAYS = 14
 DEFAULT_MAX_DELETES = 25
 SOURCE_FRESH_DAYS = 3
+HISTORY_FRESH_DAYS = 2          # viewer_history syncs every 6h; older means the sync stopped
 VIEWER_MODES = ('owner', 'any', 'all')
 
 # source types whose items mirror the library itself, never a request list
@@ -335,6 +336,20 @@ def _load_play_index() -> Optional[PlayIndex]:
     return idx
 
 
+def _history_stale(now: datetime) -> Optional[str]:
+    """A message when viewer history hasn't synced lately: old plays would make
+    titles look unwatched, so the run changes nothing."""
+    from utilities import viewer_history as vh
+    path = vh._db_path()
+    if not os.path.exists(path):
+        return None  # handled as "no watch history yet"
+    synced = datetime.fromtimestamp(os.path.getmtime(path))
+    if now - synced > timedelta(days=HISTORY_FRESH_DAYS):
+        return (f"Watch history last synced {synced:%Y-%m-%d %H:%M}; turn on the 'Viewer history for "
+                f"recommendations' task (needs a TMDB key). Nothing was changed")
+    return None
+
+
 # ── Rule evaluation (pure) ────────────────────────────────────────────────────
 
 def _selected(index: PlayIndex, mode: str) -> List[str]:
@@ -627,13 +642,19 @@ class _PlexBackend:
                 existing = ctx['collections'][section_key] = _section_collections(
                     ctx['plex_url'], ctx['token'], section_key)
             if skey not in managed and COLLECTION_NAME in existing:
-                # Clyde owns "Leaving Soon" outright, even one that was there first
-                managed[skey] = {'rk': existing[COLLECTION_NAME], 'adopted': False}
+                # Someone else's "Leaving Soon" (made by hand or by Maintainerr): never touch it
+                msg = (f"Library '{info.get('title') or section_key}' already has a '{COLLECTION_NAME}' "
+                       f"collection Clyde didn't create; rename or delete it so Curtain Call can use the name")
+                ctx['summary']['errors'].append(msg)
+                logger.warning(f"[LibraryCleanup] {msg}")
+                continue
             keep.add(_reconcile(ctx, section_key, info['type'], COLLECTION_NAME, rks, False,
                                 'library_cleanup', state))
         for skey in list(managed):
             if skey not in keep:
                 _drop_collection(ctx, skey, state)
+        if ctx['summary']['errors']:
+            raise RuntimeError('; '.join(ctx['summary']['errors']))
         return ctx['summary']
 
     def drop(self, state):
@@ -678,20 +699,18 @@ class _JellyfinBackend:
         return out
 
     def _find_collection(self, state) -> Optional[str]:
+        """Only the BoxSet Clyde created (its id is in state). A same-name BoxSet Clyde
+        didn't create is someone else's: never adopt, change or delete it."""
         cid = state.get('jellyfin_collection_id')
-        if cid:
-            try:
-                items = self._req('GET', '/Items', params={'Ids': cid}).json().get('Items') or []
-                if items:
-                    return cid
-            except Exception:
-                pass
+        if not cid:
+            return None
+        items = self._req('GET', '/Items', params={'Ids': cid}).json().get('Items') or []
+        return cid if items else None
+
+    def _foreign_collection_exists(self) -> bool:
         data = self._req('GET', '/Items', params={
             'Recursive': 'true', 'IncludeItemTypes': 'BoxSet', 'SearchTerm': COLLECTION_NAME}).json() or {}
-        for it in data.get('Items') or []:
-            if (it.get('Name') or '') == COLLECTION_NAME:
-                return it['Id']
-        return None
+        return any((it.get('Name') or '') == COLLECTION_NAME for it in data.get('Items') or [])
 
     def sync(self, flagged_items, state):
         pmap = self._provider_map()
@@ -706,6 +725,9 @@ class _JellyfinBackend:
             self.drop(state)
             return {'collections': 0}
         if not cid:
+            if self._foreign_collection_exists():
+                raise RuntimeError(f"A '{COLLECTION_NAME}' collection Clyde didn't create already exists; "
+                                   f"rename or delete it so Curtain Call can use the name")
             r = self._req('POST', '/Collections', params={'Name': COLLECTION_NAME, 'Ids': ','.join(wanted)})
             state['jellyfin_collection_id'] = (r.json() or {}).get('Id')
             return {'collections': 1, 'created': 1, 'added': len(wanted)}
@@ -772,7 +794,7 @@ def _delete_title(manager, item: dict, db_ids: List[int], server: str) -> dict:
     if server == 'plex':
         kwargs.update(plex_deletion_type=item['type'], plex_content_title=item.get('title'),
                       plex_imdb_id=item.get('imdb') or None,
-                      plex_tmdb_id=item.get('tmdb') or item.get('imdb') or None)
+                      plex_tmdb_id=item.get('tmdb') or None)
     return manager.delete_multiple_items(**kwargs)
 
 
@@ -823,6 +845,11 @@ def _run(dry_run: bool, now: datetime = None) -> dict:
     if not active:
         return {'success': True, 'message': 'No cleanup rule is switched on', 'dry_run': dry_run,
                 'flagged': [], 'deleted': []}
+
+    stale_history = _history_stale(now)
+    if stale_history:
+        logger.warning(f"[LibraryCleanup] {stale_history}")
+        return {'success': False, 'message': stale_history, 'dry_run': dry_run}
 
     index = _load_play_index()
     if index is None or not _selected(index, cfg['viewer_mode']):

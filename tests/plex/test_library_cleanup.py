@@ -515,7 +515,7 @@ class PlexBackendTests(unittest.TestCase):
         with mock.patch.object(b, '_ctx', return_value=ctx), \
                 mock.patch('database.plex_collections._get_section_id_map', side_effect=lambda u, t, k, ty: id_map), \
                 mock.patch('database.plex_preset_collections._section_collections',
-                           return_value={'Leaving Soon': '77'}), \
+                           return_value={}), \
                 mock.patch('database.plex_preset_collections._reconcile',
                            side_effect=lambda c, sk, *a: f'{sk}|Leaving Soon') as rec:
             state = {}
@@ -523,9 +523,25 @@ class PlexBackendTests(unittest.TestCase):
         calls = {c.args[1]: c.args for c in rec.call_args_list}
         self.assertEqual(calls['1'][4], ['100'])      # movie section: desired ratingKeys
         self.assertEqual(calls['2'][4], ['200'])
-        # a pre-existing "Leaving Soon" is owned, not adopted add-only
-        self.assertFalse(state['managed']['1|Leaving Soon']['adopted'])
         self.assertEqual(ctx['summary']['deleted'], 0)
+
+    def test_foreign_leaving_soon_is_never_touched(self):
+        b = lc._PlexBackend()
+        ctx = {'plex_url': 'http://p', 'token': 't', 'machine_id': 'm',
+               'sections': {'1': {'type': 'movie', 'title': 'Movies'}},
+               'collections': {}, 'summary': {'created': 0, 'added': 0, 'removed': 0, 'deleted': 0, 'errors': []}}
+        with mock.patch.object(b, '_ctx', return_value=ctx), \
+                mock.patch('database.plex_collections._get_section_id_map', return_value={'tt1': '100'}), \
+                mock.patch('database.plex_preset_collections._section_collections',
+                           return_value={'Leaving Soon': '77'}), \
+                mock.patch('database.plex_preset_collections._reconcile') as rec, \
+                mock.patch('database.plex_preset_collections._drop_collection') as drop:
+            state = {}
+            with self.assertRaises(RuntimeError):
+                b.sync([movie()], state)
+        rec.assert_not_called()
+        drop.assert_not_called()
+        self.assertEqual(state.get('managed'), {})
 
 
 class PageTests(unittest.TestCase):
@@ -573,3 +589,41 @@ class PageTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class SafetyGuardTests(unittest.TestCase):
+    def test_foreign_jellyfin_boxset_blocks_create_and_is_not_deleted(self):
+        calls = []
+
+        def fake(method, path, **kw):
+            params = kw.get('params') or {}
+            calls.append((method, path, params))
+            if path == '/Items' and params.get('IncludeItemTypes') == 'Movie':
+                body = {'Items': [{'Id': 'jf-m1', 'ProviderIds': {'Imdb': 'tt1'}}], 'TotalRecordCount': 1}
+            elif path == '/Items' and params.get('IncludeItemTypes') == 'BoxSet':
+                body = {'Items': [{'Id': 'theirs', 'Name': 'Leaving Soon'}]}
+            else:
+                body = {'Items': []}
+            r = mock.Mock()
+            r.json.return_value = body
+            r.raise_for_status.return_value = None
+            return r
+        with mock.patch('utilities.jellyfin_direct._request', side_effect=fake):
+            b = lc._JellyfinBackend()
+            with self.assertRaises(RuntimeError):
+                b.sync([movie()], {})
+            b.drop({})
+        self.assertFalse([c for c in calls if c[0] in ('POST', 'DELETE')])
+
+    def test_stale_viewer_history_changes_nothing(self):
+        import tempfile
+        from datetime import datetime, timedelta
+        with tempfile.NamedTemporaryFile(suffix='.db') as f:
+            old = (datetime.now() - timedelta(days=5)).timestamp()
+            os.utime(f.name, (old, old))
+            with mock.patch('utilities.viewer_history._db_path', return_value=f.name):
+                self.assertIsNotNone(lc._history_stale(datetime.now()))
+            now_ts = datetime.now().timestamp()
+            os.utime(f.name, (now_ts, now_ts))
+            with mock.patch('utilities.viewer_history._db_path', return_value=f.name):
+                self.assertIsNone(lc._history_stale(datetime.now()))
