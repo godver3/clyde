@@ -5,6 +5,7 @@ import sqlite3
 import string
 import logging
 import json
+import threading
 from ..models import admin_required
 import time
 from queues.config_manager import get_content_source_display_names
@@ -33,6 +34,33 @@ MAX_PER_PAGE = max(VALID_PER_PAGE)
 cached_stats_data = None
 
 stats_cache_timestamp = 0
+
+# The "N matching" totals (COUNT + COUNT(DISTINCT ...)) scan the whole filtered set and run on
+# every filter change; cache them per filter signature for a short time.
+COUNT_CACHE_TTL_SECONDS = 30
+_COUNT_CACHE_MAX = 64
+_count_cache = {}  # signature -> (monotonic ts, total_count, unique_total_count)
+_count_cache_lock = threading.Lock()
+
+
+def _cached_filter_counts(cursor, where_clause, params, columns):
+    """(COUNT(*), unique-key count) for a filter, cached by filter signature for 30 s."""
+    db_file = next((row[2] for row in cursor.execute("PRAGMA database_list").fetchall() if row[1] == 'main'), '')
+    sig = (db_file, where_clause, tuple(params), tuple(columns))
+    now = time.monotonic()
+    with _count_cache_lock:
+        hit = _count_cache.get(sig)
+    if hit and now - hit[0] < COUNT_CACHE_TTL_SECONDS:
+        return hit[1], hit[2]
+    cursor.execute(f"SELECT COUNT(*), {unique_key_count_sql(columns)} "
+                   f"FROM media_items {where_clause}", params)
+    total_count, unique_total_count = cursor.fetchone()
+    with _count_cache_lock:
+        if len(_count_cache) >= _COUNT_CACHE_MAX:
+            for k in [k for k, v in _count_cache.items() if now - v[0] >= COUNT_CACHE_TTL_SECONDS] or [next(iter(_count_cache))]:
+                _count_cache.pop(k, None)
+        _count_cache[sig] = (now, total_count, unique_total_count)
+    return total_count, unique_total_count
 
 @database_bp.route('/', methods=['GET', 'POST'])
 @admin_required
@@ -311,15 +339,10 @@ def index():
                         clause_added_in_this_iteration = True
                     # Special handling for all_blacklisted state filter
                     elif column == 'state' and value == 'all_blacklisted':
-                        from database.database_reading import get_items_with_all_blacklisted_versions
-                        all_blacklisted_ids = get_items_with_all_blacklisted_versions()
-                        if all_blacklisted_ids:
-                            placeholders = ','.join('?' * len(all_blacklisted_ids))
-                            filter_where_clauses.append(f'id IN ({placeholders})')
-                            filter_params.extend(all_blacklisted_ids)
-                        else:
-                            # If no items have all versions blacklisted, return no results
-                            filter_where_clauses.append('1 = 0')
+                        # One subquery in the page query (a NOT EXISTS over the item's other
+                        # versions) instead of fetching every matching id and re-sending it as IN (...)
+                        from database.database_reading import ALL_BLACKLISTED_VERSIONS_SQL
+                        filter_where_clauses.append(ALL_BLACKLISTED_VERSIONS_SQL)
                         clause_added_in_this_iteration = True
                     elif operator == 'contains': filter_where_clauses.append(f'"{column}" LIKE ?'); filter_params.append(f"%{value}%")
                     elif operator == 'not_contains': filter_where_clauses.append(f'("{column}" IS NULL OR "{column}" NOT LIKE ?)'); filter_params.append(f"%{value}%")
@@ -401,7 +424,7 @@ def index():
         # Add ghostlisted filter unless user is specifically looking for ghostlisted items
         if not show_ghostlisted:
             if final_where_clause:
-                final_where_clause = final_where_clause.replace("WHERE ", "WHERE (ghostlisted = FALSE OR ghostlisted IS NULL) AND (")
+                final_where_clause = final_where_clause.replace("WHERE ", "WHERE (ghostlisted = FALSE OR ghostlisted IS NULL) AND (", 1)
                 final_where_clause = final_where_clause + ")"
             else:
                 final_where_clause = "WHERE (ghostlisted = FALSE OR ghostlisted IS NULL)"
@@ -448,9 +471,8 @@ def index():
             total_pages = None
             page = max(1, page)
         else:
-            cursor.execute(f"SELECT COUNT(*), {unique_key_count_sql(db_actual_columns)} "
-                           f"FROM media_items {final_where_clause}", final_params)
-            total_count, unique_total_count = cursor.fetchone()
+            total_count, unique_total_count = _cached_filter_counts(
+                cursor, final_where_clause, final_params, db_actual_columns)
             total_pages = max(1, (total_count + per_page - 1) // per_page)
             page = max(1, min(page, total_pages))  # Clamp to valid range
         start_idx = (page - 1) * per_page

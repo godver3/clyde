@@ -1405,60 +1405,42 @@ def get_season_year(imdb_id: str = None, tmdb_id: str = None, season_number: int
         if conn:
             conn.close()
 
+# SQL predicate (for a query on media_items, referenced as `media_items`) selecting rows whose
+# every version is Blacklisted: movies are grouped by imdb_id, episodes by imdb_id + season +
+# episode, and ghostlisted rows / rows without an imdb_id are ignored. Uses
+# idx_media_items_all_blacklisted for the sibling lookup, so it can be embedded in a page
+# query instead of materialising every id first.
+ALL_BLACKLISTED_VERSIONS_SQL = (
+    "(media_items.type IN ('movie', 'episode')"
+    " AND media_items.state = 'Blacklisted'"
+    " AND media_items.imdb_id IS NOT NULL AND media_items.imdb_id != ''"
+    " AND (media_items.ghostlisted IS NULL OR media_items.ghostlisted = FALSE)"
+    " AND NOT EXISTS (SELECT 1 FROM media_items sib"
+    " WHERE sib.imdb_id = media_items.imdb_id AND sib.type = media_items.type"
+    " AND sib.imdb_id != ''"
+    " AND (sib.ghostlisted IS NULL OR sib.ghostlisted = FALSE)"
+    " AND (sib.type = 'movie' OR (COALESCE(sib.season_number, 0) = COALESCE(media_items.season_number, 0)"
+    " AND COALESCE(sib.episode_number, 0) = COALESCE(media_items.episode_number, 0)))"
+    " AND sib.state IS NOT 'Blacklisted'))"
+)
+
+
 def get_items_with_all_blacklisted_versions() -> List[int]:
     """
     Get a list of item IDs where all versions of that item have a state of Blacklisted.
     This identifies items that are completely blacklisted across all their versions.
-    
+
     Returns:
         List of item IDs where all versions are Blacklisted
     """
     conn = get_db_connection()
     try:
-        # For movies: find imdb_ids where all versions are Blacklisted
-        # For episodes: find (imdb_id, season_number, episode_number) combinations where all versions are Blacklisted
-        query = """
-            WITH item_versions AS (
-                -- Movies: group by imdb_id
-                SELECT 
-                    id,
-                    imdb_id,
-                    tmdb_id,
-                    type,
-                    state,
-                    season_number,
-                    episode_number,
-                    CASE 
-                        WHEN type = 'movie' THEN imdb_id
-                        WHEN type = 'episode' THEN imdb_id || '|' || COALESCE(season_number, 0) || '|' || COALESCE(episode_number, 0)
-                        ELSE NULL
-                    END as item_key
-                FROM media_items
-                WHERE imdb_id IS NOT NULL 
-                  AND imdb_id != ''
-                  AND (ghostlisted IS NULL OR ghostlisted = FALSE)
-            ),
-            blacklisted_items AS (
-                SELECT 
-                    item_key,
-                    COUNT(*) as total_versions,
-                    SUM(CASE WHEN state = 'Blacklisted' THEN 1 ELSE 0 END) as blacklisted_versions
-                FROM item_versions
-                GROUP BY item_key
-                HAVING total_versions > 0 
-                   AND total_versions = blacklisted_versions
-            )
-            SELECT DISTINCT iv.id
-            FROM item_versions iv
-            INNER JOIN blacklisted_items bi ON iv.item_key = bi.item_key
-        """
-        
-        cursor = conn.execute(query)
+        cursor = conn.execute(f"SELECT id FROM media_items WHERE {ALL_BLACKLISTED_VERSIONS_SQL}")
         item_ids = [row['id'] for row in cursor.fetchall()]
-        
+
         logging.debug(f"Found {len(item_ids)} items where all versions are Blacklisted")
         return item_ids
-        
+
     except Exception as e:
         logging.error(f"Error getting items with all blacklisted versions: {str(e)}")
         return []
