@@ -57,16 +57,131 @@ def is_same_release(item: Dict[str, Any], result: Dict[str, Any],
 
 
 # Many short-lived UpgradingQueue() instances (Adding, Checking and Scraping
-# build one to restore a failed upgrade) share upgrade_states.pkl with the
-# queue manager's own instance. Each used to load it once and later rewrite the
-# whole file from that copy, so whichever saved last erased the others' snapshots.
-# Saves are serialized by this lock and merged into what is on disk.
+# build one to restore a failed upgrade) share upgrades.pkl, failed_upgrades.pkl,
+# upgrade_states.pkl and upgrade_times.pkl with the queue manager's own instance.
+# Each used to load a file once and later rewrite the whole thing from that copy,
+# so whichever saved last erased the others' entries. Saves are serialized by this
+# lock and three-way merged into what is on disk: against a baseline of what the
+# instance last saw, entries it added or changed are kept, entries it removed stay
+# removed, and everything another instance saved in the meantime survives.
 _UPGRADE_STATES_LOCK = threading.RLock()
 
 
-def _snapshot_keys(states: Dict[Any, list]) -> Dict[Any, list]:
-    """{item_id: [timestamp, ...]} -- what an instance last saw on disk."""
-    return {iid: [e.get('timestamp') for e in entries] for iid, entries in states.items()}
+def _state_id(entry) -> Any:
+    return entry.get('timestamp')
+
+
+def _failed_upgrade_id(entry) -> Any:
+    return (entry.get('timestamp'), entry.get('magnet'))
+
+
+def _history_id(entry) -> Any:
+    return (entry.get('datetime'), entry.get('new_file'), entry.get('original_file'))
+
+
+def _merge_entry_lists(base_ids, mine: list, disk: list, ident, sort_field: str) -> list:
+    """Three-way merge of two lists of entries identified by ``ident``."""
+    base_ids = set(base_ids or ())
+    my_ids = {ident(e) for e in mine}
+    removed = base_ids - my_ids
+    entries = [e for e in disk if ident(e) not in removed]
+    have = {ident(e) for e in entries}
+    entries += [e for e in mine if ident(e) not in base_ids and ident(e) not in have]
+    try:
+        entries.sort(key=lambda e: e.get(sort_field))
+    except TypeError:
+        pass
+    return entries
+
+
+def _merge_keyed(disk: dict, mine: dict, base: dict, snapshot, merge_value) -> dict:
+    """Three-way merge of {key: value} dicts.
+
+    ``base`` holds ``snapshot(value)`` for what this instance last saw on disk.
+    ``merge_value(base_snapshot_or_None, mine, disk)`` merges a key present on both sides.
+    """
+    merged = {}
+    for key in set(disk) | set(mine) | set(base):
+        if key in mine:
+            if key in disk:
+                merged[key] = merge_value(base.get(key), mine[key], disk[key])
+            elif key in base and snapshot(mine[key]) == base[key]:
+                continue  # another instance removed it and we never touched it
+            else:
+                merged[key] = mine[key]
+        elif key in base:
+            continue  # removed by this instance
+        else:
+            merged[key] = disk[key]  # another instance added it
+    return merged
+
+
+def _snapshot_keys(entries: list) -> list:
+    """[timestamp, ...] -- the states an instance last saw on disk for one item."""
+    return [_state_id(e) for e in entries]
+
+
+def _snapshot_failed(entries: list) -> list:
+    return [_failed_upgrade_id(e) for e in entries]
+
+
+def _snapshot_upgrades_data(value: dict) -> dict:
+    return {'count': value.get('count', 0), 'history': [_history_id(e) for e in value.get('history', [])]}
+
+
+def _snapshot_times(value: dict) -> dict:
+    return dict(value)
+
+
+def _merge_states(base, mine, disk):
+    return _merge_entry_lists(base, mine, disk, _state_id, 'timestamp')
+
+
+def _merge_failed(base, mine, disk):
+    return _merge_entry_lists(base, mine, disk, _failed_upgrade_id, 'timestamp')
+
+
+def _merge_upgrades_data(base, mine, disk):
+    # count is bumped in place, so merge it as a delta against the baseline.
+    base = base or {'count': 0, 'history': []}
+    merged = dict(disk)
+    merged['count'] = max(0, disk.get('count', 0) + mine.get('count', 0) - base['count'])
+    merged['history'] = _merge_entry_lists(base['history'], mine.get('history', []),
+                                           disk.get('history', []), _history_id, 'datetime')
+    return merged
+
+
+def _merge_times(base, mine, disk):
+    # Whole-entry values: this instance's change wins, otherwise take the disk's.
+    return mine if base is None or dict(mine) != base else disk
+
+
+class _Store:
+    """How one of the pickled files is loaded, snapshotted and merged."""
+
+    def __init__(self, attr, load, snapshot, merge_value):
+        self.attr = attr                    # in-memory dict on UpgradingQueue
+        self.baseline = f'_{attr}_baseline'  # snapshot of what was last on disk
+        self.load = load                    # loader method name
+        self.snapshot_value = snapshot      # one value -> what the baseline keeps
+        self.merge_value = merge_value
+
+    def snapshot(self, data: dict) -> dict:
+        return {key: self.snapshot_value(value) for key, value in data.items()}
+
+
+_STORES = {
+    'upgrades_data': _Store('upgrades_data', 'load_upgrades_data', _snapshot_upgrades_data, _merge_upgrades_data),
+    'failed_upgrades': _Store('failed_upgrades', 'load_failed_upgrades', _snapshot_failed, _merge_failed),
+    'upgrade_states': _Store('upgrade_states', 'load_upgrade_states', _snapshot_keys, _merge_states),
+    'upgrade_times': _Store('upgrade_times', 'load_upgrade_times', _snapshot_times, _merge_times),
+}
+_STORE_FILES = {
+    'upgrades_data': 'upgrades_file',
+    'failed_upgrades': 'failed_upgrades_file',
+    'upgrade_states': 'upgrade_states_file',
+    'upgrade_times': 'upgrade_times_file',
+}
 
 
 # Seconds of searching one Upgrading pass may start before it hands the queue
@@ -89,11 +204,34 @@ class UpgradingQueue:
         self.upgrades_data = self.load_upgrades_data()
         self.failed_upgrades = self.load_failed_upgrades()
         self.upgrade_states = self.load_upgrade_states()
-        self._states_baseline = _snapshot_keys(self.upgrade_states)
         self.upgrade_times = self.load_upgrade_times()
+        for store in _STORES.values():
+            setattr(self, store.baseline, store.snapshot(getattr(self, store.attr)))
         self.currently_processing_item_id: Optional[str] = None
         # Track last run date for the daily delayed-upgrade pass
         self._last_delayed_upgrade_run_date = None
+
+    def _merged_store(self, name: str) -> dict:
+        """This instance's data merged into what is on disk now (lock held by caller)."""
+        store = _STORES[name]
+        return _merge_keyed(getattr(self, store.load)(), getattr(self, store.attr),
+                            getattr(self, store.baseline), store.snapshot_value, store.merge_value)
+
+    def _refresh_store(self, name: str):
+        """Pick up what other instances saved since this one last synced."""
+        store = _STORES[name]
+        with _UPGRADE_STATES_LOCK:
+            merged = self._merged_store(name)
+            setattr(self, store.attr, merged)
+            setattr(self, store.baseline, store.snapshot(merged))
+
+    def _save_store(self, name: str):
+        store = _STORES[name]
+        with _UPGRADE_STATES_LOCK:
+            merged = self._merged_store(name)
+            atomic_write_bytes(str(getattr(self, _STORE_FILES[name])), pickle.dumps(merged))
+            setattr(self, store.attr, merged)
+            setattr(self, store.baseline, store.snapshot(merged))
 
     def load_upgrades_data(self):
         try:
@@ -124,7 +262,7 @@ class UpgradingQueue:
     def save_upgrades_data(self):
         # Atomic: a crash mid-write used to leave a truncated file, which the
         # loader then treated as corrupt and replaced with empty data.
-        atomic_write_bytes(str(self.upgrades_file), pickle.dumps(self.upgrades_data))
+        self._save_store('upgrades_data')
 
     def load_failed_upgrades(self):
         try:
@@ -153,7 +291,10 @@ class UpgradingQueue:
             return {}
 
     def save_failed_upgrades(self):
-        atomic_write_bytes(str(self.failed_upgrades_file), pickle.dumps(self.failed_upgrades))
+        self._save_store('failed_upgrades')
+
+    def _refresh_failed_upgrades(self):
+        self._refresh_store('failed_upgrades')
 
     def load_upgrade_states(self):
         try:
@@ -181,44 +322,13 @@ class UpgradingQueue:
             logging.error(f"Unexpected error loading upgrade states data: {str(e)}")
             return {}
 
-    def _merge_with_disk_states(self) -> Dict[Any, list]:
-        """This instance's states merged into what is on disk now (lock held by caller).
-
-        Three-way: snapshots this instance added since it last synced are kept,
-        snapshots it popped since then are dropped, and everything another
-        instance saved in the meantime survives.
-        """
-        disk = self.load_upgrade_states()
-        merged = {}
-        for iid in set(disk) | set(self.upgrade_states) | set(self._states_baseline):
-            mine = self.upgrade_states.get(iid, [])
-            my_ts = {e.get('timestamp') for e in mine}
-            base_ts = set(self._states_baseline.get(iid, []))
-            removed = base_ts - my_ts
-            entries = [e for e in disk.get(iid, []) if e.get('timestamp') not in removed]
-            have = {e.get('timestamp') for e in entries}
-            entries += [e for e in mine if e.get('timestamp') not in base_ts and e.get('timestamp') not in have]
-            try:
-                entries.sort(key=lambda e: e.get('timestamp'))
-            except TypeError:
-                pass
-            if entries or iid in self.upgrade_states:
-                merged[iid] = entries
-        return merged
-
     def _refresh_upgrade_states(self):
         """Pick up snapshots other instances saved since this one last synced."""
-        with _UPGRADE_STATES_LOCK:
-            self.upgrade_states = self._merge_with_disk_states()
-            self._states_baseline = _snapshot_keys(self.upgrade_states)
+        self._refresh_store('upgrade_states')
 
     def save_upgrade_states(self):
         try:
-            with _UPGRADE_STATES_LOCK:
-                merged = self._merge_with_disk_states()
-                atomic_write_bytes(str(self.upgrade_states_file), pickle.dumps(merged))
-                self.upgrade_states = merged
-                self._states_baseline = _snapshot_keys(merged)
+            self._save_store('upgrade_states')
         except (IOError, pickle.PicklingError, EOFError) as e:
             logging.error(f"Failed to save upgrade states to {self.upgrade_states_file}: {str(e)}", exc_info=True)
 
@@ -235,7 +345,7 @@ class UpgradingQueue:
     def save_upgrade_times(self):
         """Persist upgrade_times to disk so start_time survives restarts."""
         try:
-            atomic_write_bytes(str(self.upgrade_times_file), pickle.dumps(self.upgrade_times))
+            self._save_store('upgrade_times')
         except (IOError, pickle.PicklingError, EOFError) as e:
             logging.error(f"Failed to save upgrade_times: {str(e)}", exc_info=True)
 
@@ -966,6 +1076,7 @@ class UpgradingQueue:
 
             # Apply filtering: not wanted, failed upgrades
             filtered_results = []
+            self._refresh_failed_upgrades()  # other instances record failures too
             failed_upgrades = self.failed_upgrades.get(item['id'], [])
             failed_magnets = {fu['magnet'] for fu in failed_upgrades}
 
