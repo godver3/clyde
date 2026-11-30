@@ -268,7 +268,16 @@ class RealDebridProvider(DebridProvider):
                 continue
                 
             logging.debug(f"{log_prefix} Extracted hash: {hash_value}")
-            
+
+            # Real-Debrid refused this hash with 451 (it removed the content for
+            # legal reasons), which never changes. Skip it for Real-Debrid without
+            # an API call; other providers in the chain may still serve it, so it
+            # stays off the install-wide not-wanted list.
+            if rd_blocked_hashes.is_blocked(hash_value):
+                logging.info(f"{log_prefix} Real-Debrid has blocked this hash (451) - skipping on Real-Debrid")
+                results[hash_value] = None
+                continue
+
             # Check PhalanxDB cache first if enabled and not skipped
             phalanx_cache_hit = False
             try:
@@ -515,10 +524,10 @@ class RealDebridProvider(DebridProvider):
             if not hash_value:
                 logging.error("Could not extract hash from magnet link or torrent file")
 
-            # RD refused this hash with 451 recently: answer the same way without
-            # another addMagnet call (each one counts toward RD's rate limit).
+            # RD refused this hash with 451: answer the same way without another
+            # addMagnet call (each one counts toward RD's rate limit).
             if hash_value and rd_blocked_hashes.is_blocked(hash_value):
-                logging.info(f"Real-Debrid blocked hash {hash_value} with 451 recently - not re-adding")
+                logging.info(f"Real-Debrid has blocked hash {hash_value} (451) - not re-adding")
                 raise ProviderUnavailableError("Request failed: 451 Client Error: Unavailable For Legal Reasons (remembered)")
 
             # Handle torrent file upload
