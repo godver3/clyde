@@ -95,8 +95,38 @@ def _drop_group_season(title: str, result: Dict[str, Any]) -> Dict[str, Any]:
     return result
 
 
+# German "Staffel" / Italian "Stagione" (season), optionally followed by "Folge" /
+# "Episodio" (episode). PTT reads none of these: "Show Staffel 2" parses with no
+# season and keeps "Staffel 2" in the title, and "Staffel 1-3" parses as episodes 1-3.
+_SEP = r'[\s._-]*'
+_SEASON_WORD = r'(?:Staffel|Stagione)'
+_SEASON_EPISODE_WORD_RE = re.compile(
+    rf'\b{_SEASON_WORD}{_SEP}(\d{{1,2}}){_SEP}(?:Folge|Episodio|Episode|Ep){_SEP}(\d{{1,3}})\b', re.IGNORECASE)
+_SEASON_RANGE_WORD_RE = re.compile(rf'\b{_SEASON_WORD}{_SEP}(\d{{1,2}})\s*-\s*(\d{{1,2}})\b', re.IGNORECASE)
+_SEASON_WORD_RE = re.compile(rf'\b{_SEASON_WORD}{_SEP}(\d{{1,2}})\b', re.IGNORECASE)
+
+
+def convert_season_words(title: str) -> str:
+    """Rewrite German/Italian season and episode words to SxxExx so PTT parses them.
+
+      "Show Staffel 2 Folge 5"     -> "Show S02E05"
+      "Show.Stagione.2.Episodio.5" -> "Show.S02E05"
+      "Show Staffel 1-3"           -> "Show S01-S03"
+      "Show Stagione 2 ITA"        -> "Show S02 ITA"
+
+    A lone "Folge 5" / "Episodio 5" is left alone: PTT already reads it as an episode,
+    and the same words appear in movie names ("Star Wars Episodio 1").
+    """
+    if not title or not re.search(_SEASON_WORD, title, re.IGNORECASE):
+        return title
+    title = _SEASON_EPISODE_WORD_RE.sub(lambda m: f"S{int(m.group(1)):02d}E{int(m.group(2)):02d}", title)
+    title = _SEASON_RANGE_WORD_RE.sub(lambda m: f"S{int(m.group(1)):02d}-S{int(m.group(2)):02d}", title)
+    return _SEASON_WORD_RE.sub(lambda m: f"S{int(m.group(1)):02d}", title)
+
+
 def parse_title_unwrapped(title: str, parse=parse_title) -> Dict[str, Any]:
     """PTT parse that retries without the wrapper when a bracket-wrapped name yields no title."""
+    title = convert_season_words(title)
     result = _drop_group_season(title, parse(title))
     if not result.get('title'):
         inner = unwrap_release_title(title)

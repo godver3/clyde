@@ -10,9 +10,7 @@ import unittest
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..')))
 
-from PTT import parse_title
-
-from scraper.functions.ptt_parser import convert_spanish_cap_format
+from scraper.functions.ptt_parser import convert_spanish_cap_format, parse_title_unwrapped
 from scraper.functions.rank_results import rank_result_key
 
 
@@ -20,7 +18,7 @@ def _score(title, content_type='episode', season=2, episode=5, **settings):
     version = {'max_resolution': '1080p', 'language_code': 'es'}
     version.update(settings)
     parse_input = convert_spanish_cap_format(title) if settings.get('enable_spanish_episode_parsing') else title
-    parsed = parse_title(parse_input)
+    parsed = parse_title_unwrapped(parse_input)
     parsed['resolution_rank'] = 2
     result = {'title': title, 'original_title': title, 'parsed_info': parsed, 'size': 1.2, 'bitrate': 3000}
     rank_result_key(result, [result], 'Dexter: Resurrection', 2025, season, episode, False, content_type,
@@ -39,7 +37,9 @@ class ParsedEpisodeContentTypeTests(unittest.TestCase):
     def test_other_episode_notations_not_penalized(self):
         for title in ('Dexter Resurrection 2x05 720p HDTV',
                       'Dexter Resurreccion Temporada 2 Capitulo 5 720p',
-                      'Dexter Resurrection Saison 2 FRENCH 720p'):
+                      'Dexter Resurrection Saison 2 FRENCH 720p',
+                      'Dexter Resurrection Staffel 2 Folge 5 German 720p',
+                      'Dexter Resurrection Stagione 2 Episodio 5 ITA 720p'):
             with self.subTest(title=title):
                 self.assertEqual(_score(title)['content_type_score'], 0)
 
