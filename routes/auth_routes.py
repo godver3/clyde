@@ -4,13 +4,74 @@ from werkzeug.security import generate_password_hash, check_password_hash
 import os
 import logging
 from routes.onboarding_routes import get_next_onboarding_step
-from routes.extensions import db, login_manager
+from routes.extensions import db, login_manager, rotate_session_id
 from .utils import is_user_system_enabled
 import random
+import secrets
 import string
+import threading
+import time
+from collections import deque
 from routes.poster_cache import load_cache, UNAVAILABLE_POSTER
 
 auth_bp = Blueprint('auth', __name__, url_prefix='/auth')
+
+# --- Login throttle (in memory) ---------------------------------------------
+# Too many failed logins from one IP, or against one username, lock further
+# attempts (429) until the oldest failures age out of the window.
+LOGIN_MAX_FAILURES = 10
+LOGIN_FAILURE_WINDOW = 15 * 60  # seconds
+_login_failures = {}  # key -> deque of failure timestamps
+_login_failures_lock = threading.Lock()
+
+
+def _login_keys(username):
+    keys = [('ip', request.remote_addr or '')]
+    if username:
+        keys.append(('user', str(username).strip().lower()))
+    return keys
+
+
+def _prune(key, now):
+    q = _login_failures.get(key)
+    if q is None:
+        return None
+    while q and now - q[0] > LOGIN_FAILURE_WINDOW:
+        q.popleft()
+    if not q:
+        del _login_failures[key]
+        return None
+    return q
+
+
+def login_throttled(username):
+    now = time.time()
+    with _login_failures_lock:
+        for key in _login_keys(username):
+            q = _prune(key, now)
+            if q is not None and len(q) >= LOGIN_MAX_FAILURES:
+                return True
+    return False
+
+
+def record_login_failure(username):
+    now = time.time()
+    with _login_failures_lock:
+        for key in _login_keys(username):
+            _login_failures.setdefault(key, deque()).append(now)
+        if len(_login_failures) > 5000:  # bound memory under a spray of usernames
+            for key in list(_login_failures):
+                _prune(key, now)
+
+
+def clear_login_failures(username):
+    with _login_failures_lock:
+        _login_failures.pop(('user', str(username or '').strip().lower()), None)
+
+
+def reset_login_throttle():
+    with _login_failures_lock:
+        _login_failures.clear()
 
 def create_default_admin():
     """Create default admin user if no users exist."""
@@ -22,12 +83,14 @@ def create_default_admin():
 
         logging.info(f"Creating default admin user '{username}'")
         logging.info(f"Skip onboarding: {skip_onboarding}")
-        logging.info(f"Default admin password: {password}")
-        
+
         # If no password specified, generate a random one
-        if not password:
-            password = ''.join(random.choices(string.ascii_letters + string.digits, k=12))
-            logging.info(f"Generated random password for default admin: {password}")
+        generated_password = not password
+        if generated_password:
+            alphabet = string.ascii_letters + string.digits
+            password = ''.join(secrets.choice(alphabet) for _ in range(16))
+            # Logged once, only when generated: it can't be recovered any other way.
+            logging.warning(f"Generated random password for default admin '{username}': {password}")
         
         hashed_password = generate_password_hash(password)
         
@@ -48,7 +111,6 @@ def create_default_admin():
             logging.info(f"Created default admin user '{username}' - onboarding required")
 
 def _generate_api_token():
-    import secrets
     return secrets.token_hex(24)
 
 class User(UserMixin, db.Model):
@@ -195,6 +257,11 @@ def login():
         password = request.form.get('password')
         remember = bool(request.form.get('remember_me'))
 
+        if login_throttled(username):
+            logging.warning(f"Login throttled for '{username}' from {request.remote_addr}")
+            flash('Too many failed login attempts. Please try again in a few minutes.', 'error')
+            return make_response(render_template('login.html', show_login_reminder=show_login_reminder_flag, login_reminder_message=login_reminder_message, posters=posters_data, sso_enabled=sso_enabled, local_auth_disabled=local_auth_disabled), 429)
+
         user = User.query.filter_by(username=username).first()
         # Block local password login for SSO-only accounts
         if user and not user.password:
@@ -204,7 +271,9 @@ def login():
             response.set_cookie('remember_token', '', expires=0, path='/', domain=domain)
             return response
         if user and check_password_hash(user.password, password):
+            clear_login_failures(username)
             session.clear()
+            rotate_session_id()
             session.permanent = True
             login_user(user, remember=remember)
             session.modified = True
@@ -220,6 +289,7 @@ def login():
             response.headers['Expires'] = '0'
             return response
 
+        record_login_failure(username)
         flash('Please check your login details and try again.', 'error')
         response = make_response(render_template('login.html', show_login_reminder=show_login_reminder_flag, login_reminder_message=login_reminder_message, posters=posters_data, sso_enabled=sso_enabled, local_auth_disabled=local_auth_disabled))
         response.set_cookie('session', '', expires=0, path='/', domain=domain)
