@@ -8,6 +8,7 @@ reinitialize() shut down with wait=False and started a new scheduler at once, so
 a queue job still running on the old executor ran alongside the new scheduler's
 copy of the same queue and processed items twice.
 """
+import datetime
 import threading
 import time
 import unittest
@@ -51,7 +52,11 @@ class StopWithJobCallingGetJobsTest(unittest.TestCase):
                     runner.currently_executing_tasks.discard('probe')
 
         scheduler.start()
-        scheduler.add_job(job, id='probe')
+        # An interval job like Clyde's own tasks (runs now, then hourly): a one-shot
+        # job is removed by the scheduler thread after it runs, which can race the
+        # shutdown and raise in that thread (a test-only flake).
+        scheduler.add_job(job, 'interval', hours=1, id='probe',
+                          next_run_time=datetime.datetime.now(datetime.timezone.utc))
         self.assertTrue(started.wait(5))
 
         stopper = threading.Thread(target=runner.stop, daemon=True)
