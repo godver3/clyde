@@ -262,7 +262,48 @@ def _drop_items_on_other_nzb(conn, entry: dict, item_ids: list) -> list:
     return kept
 
 
-def _build_update(entry: dict, existing: dict = None, file_name: str = None) -> tuple:
+# Clyde provider class -> cli_mount debrid type (config "provider" field).
+_CLIMOUNT_TYPES = {
+    'RealDebridProvider': 'realdebrid', 'TorboxProvider': 'torbox',
+    'AllDebridProvider': 'alldebrid', 'PremiumizeProvider': 'premiumize',
+    'DebridLinkProvider': 'debridlink', 'HighwayProvider': 'highway',
+}
+
+
+def _own_provider_types() -> set:
+    """cli_mount types of the debrid providers Clyde itself uses. Empty when
+    they can't be read, which keeps the legacy provider_id behaviour."""
+    try:
+        from debrid import get_debrid_providers
+        return {_CLIMOUNT_TYPES[type(p).__name__] for p in get_debrid_providers()
+                if p is not None and type(p).__name__ in _CLIMOUNT_TYPES}
+    except Exception as e:
+        logger.debug(f"[climount_sync] could not read debrid providers: {e}")
+        return set()
+
+
+def _pick_provider_id(entry: dict, own_types: set) -> str:
+    """The torrent id to store for this entry, or '' to leave it alone.
+
+    provider_id is the id on cli_mount's *active* debrid. When cli_mount holds
+    the torrent on several debrids (e.g. mid-migration from Real-Debrid to
+    Debrid-Link), that can be a debrid Clyde doesn't use, and storing its id
+    breaks every later lookup on Clyde's own debrid. Newer cli_mount sends
+    every placement in `providers`; take the one on Clyde's debrid."""
+    provider_id = entry.get('provider_id', '') or ''
+    placements = entry.get('providers')
+    if entry.get('protocol') != 'torrent' or not placements or not own_types:
+        return provider_id
+    mine = [p for p in placements if isinstance(p, dict) and p.get('id')
+            and str(p.get('type', '')).lower() in own_types]
+    if not mine:
+        return ''
+    mine.sort(key=lambda p: not p.get('active'))
+    return str(mine[0]['id'])
+
+
+def _build_update(entry: dict, existing: dict = None, file_name: str = None,
+                  own_types: set = None) -> tuple:
     """
     Build (SET clause, params list) for the UPDATE statement.
     All fields are always overwritten when cli_mount has a non-empty value.
@@ -272,13 +313,15 @@ def _build_update(entry: dict, existing: dict = None, file_name: str = None) -> 
     sets = []
     params = []
 
-    provider_id = entry.get('provider_id', '') or ''
+    if own_types is None:
+        own_types = _own_provider_types()
+    provider_id = _pick_provider_id(entry, own_types)
     folder_name = entry.get('folder_name', '') or ''
     original_filename = entry.get('original_filename', '') or ''
     magnet = entry.get('magnet', '') or ''
     nzb_segment_id = entry.get('nzb_segment_id', '') or ''
 
-    # Both: filled_by_torrent_id — always overwrite
+    # Both: filled_by_torrent_id — overwrite with the id on Clyde's own debrid
     if provider_id:
         sets.append('filled_by_torrent_id = ?')
         params.append(provider_id)
@@ -349,6 +392,7 @@ def sync_changes_from_climount(force_full: bool = False) -> dict:
     since_ts = 0 if force_full else _get_last_sync_ts()
     now_ts = int(time.time())
 
+    own_types = _own_provider_types()
     fetch_state = {}
     page_iter = iter(_iter_change_pages(since_ts, fetch_state))
     first_page = next(page_iter, [])
@@ -492,7 +536,7 @@ def sync_changes_from_climount(force_full: bool = False) -> dict:
                                         if abs(sz - size_bytes) / max(sz, 1) < 0.01:
                                             file_name = fn
                                             break
-                        sets, params = _build_update(entry, {}, file_name=file_name)
+                        sets, params = _build_update(entry, {}, file_name=file_name, own_types=own_types)
                         if not sets:
                             continue
                         params.append(item_id)
@@ -666,7 +710,7 @@ def sync_changes_from_climount(force_full: bool = False) -> dict:
                         if not folder or folder not in folder_to_entry:
                             continue
                         entry = folder_to_entry[folder]
-                        sets, params = _build_update(entry, {})
+                        sets, params = _build_update(entry, {}, own_types=own_types)
                         if not sets:
                             continue
                         params.append(oid)
