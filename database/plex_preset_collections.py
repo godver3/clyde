@@ -213,6 +213,7 @@ def get_status() -> dict:
         'collections_managed': len(managed),
         'enabled': enabled_presets(),
         'home_rotation': _home_status(state),
+        'recommends': _recommends_status(),
     }
 
 
@@ -709,6 +710,14 @@ def _rotate_section(ctx, state, section, pool, flags, slots, days, now) -> None:
         sec['swapped_at'] = _iso(now)
 
 
+def _recommends_status() -> dict:
+    try:
+        from utilities import clyde_recommends
+        return clyde_recommends.get_status()
+    except Exception:
+        return {'enabled': False, 'users': {}, 'messages': []}
+
+
 def _home_status(state: dict) -> dict:
     rotation = state.get('rotation') or {}
     swaps = [t for t in (_parse_iso(v.get('swapped_at')) for v in (rotation.get('sections') or {}).values()) if t]
@@ -757,7 +766,13 @@ def run_preset_collections() -> dict:
         logger.info("[PresetCollections] Already running, skipping")
         return {'success': False, 'message': 'Already running'}
     try:
-        return _run()
+        result = _run()
+        try:
+            from utilities import clyde_recommends
+            clyde_recommends.run()
+        except Exception as e:
+            logger.warning(f"[PresetCollections] Clyde Recommends failed: {e}")
+        return result
     finally:
         _run_lock.release()
 

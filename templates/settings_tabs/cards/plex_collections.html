@@ -302,6 +302,30 @@
     </div>
 </div>
 
+<div class="settings-form-group">
+    <label class="settings-label" style="display:flex;align-items:center;gap:8px;">
+        <input type="checkbox" id="preset-coll-clyde-recommends" name="Plex Preset Collections.clyde_recommends_enabled"
+               data-section="Plex Preset Collections" data-key="clyde_recommends_enabled"
+               {% if _ppc.get('clyde_recommends_enabled') %}checked{% endif %}>
+        Clyde Recommends: a row of unwatched library titles for each person you tick
+    </label>
+    <div class="settings-description">Up to 20 titles already in your library that the person hasn't watched, ranked by their watch history. Plex gets a private collection per person (hidden from other friends with a sharing restriction Clyde adds and removes itself; the server owner can see every row). Jellyfin and Emby get a playlist per person. Silo isn't supported. Refreshes daily and when you save.</div>
+    {% if recommend_viewers %}
+    <div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:8px;">
+        {% for v in recommend_viewers %}
+        <label style="display:flex;align-items:center;gap:6px;padding:4px 10px;background:rgba(255,255,255,0.05);border-radius:6px;cursor:pointer;font-size:0.9em;">
+            <input type="checkbox" id="preset-coll-rec-{{ loop.index }}" name="Plex Preset Collections.rec_user_{{ v.id }}"
+                   data-section="Plex Preset Collections" data-key="rec_user_{{ v.id }}"
+                   {% if _ppc.get('rec_user_' ~ v.id) %}checked{% endif %}>
+            {{ v.name }}{% if v.source == 'silo' %} <span style="color:#888;font-size:0.85em;">(not supported on Silo)</span>{% endif %}
+        </label>
+        {% endfor %}
+    </div>
+    {% else %}
+    <div class="settings-description" style="margin-top:8px;">No viewers yet. They appear after the watch history has synced.</div>
+    {% endif %}
+</div>
+
 <div class="settings-form-group" style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;">
     <button type="button" id="preset-coll-run-btn" class="btn btn-secondary" style="white-space:nowrap;">Run Now</button>
     <span id="preset-coll-status" style="color:#aaa;font-size:0.85em;"></span>
@@ -323,6 +347,14 @@
                 var hr = d.home_rotation || {};
                 if (hr.enabled && hr.on_home && hr.on_home.length) {
                     parts.push('On Home now: ' + hr.on_home.join(', ') + (hr.next_swap ? ', next swap on ' + hr.next_swap : ''));
+                }
+                var rc = d.recommends || {};
+                if (rc.enabled) {
+                    Object.keys(rc.users || {}).forEach(function(k) {
+                        var u = rc.users[k];
+                        parts.push('Recommends for ' + u.name + ': ' + u.count + ' titles' + (u.last_refresh ? ' (' + new Date(u.last_refresh + 'Z').toLocaleDateString() + ')' : ''));
+                    });
+                    (rc.messages || []).forEach(function(m) { parts.push(m); });
                 }
                 var errs = (d.last_summary && d.last_summary.errors) || [];
                 if (errs.length) parts.push(errs.length + ' skipped: ' + errs.join('; '));

@@ -23,6 +23,14 @@ def _builtin_mount_debrid(config):
         return False
 
 
+def _recommend_viewers():
+    try:
+        from utilities.viewer_history import get_viewers
+        return get_viewers()
+    except Exception:
+        return []
+
+
 def _preset_collection_groups():
     try:
         from database.plex_preset_collections import catalog_for_template
@@ -167,6 +175,7 @@ def index():
                                version_names=scraping_versions,
                                settings_schema=SETTINGS_SCHEMA,
                                preset_collection_groups=_preset_collection_groups(),
+                               recommend_viewers=_recommend_viewers(),
                                builtin_mount_debrid=_builtin_mount_debrid(config),
                                is_windows=is_windows,
                                allow_windows_symlinks=allow_windows_symlinks_value,

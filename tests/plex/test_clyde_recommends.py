@@ -1,0 +1,368 @@
+"""Clyde Recommends: engine, plex.tv filter merge/restore, Plex rows, Jellyfin playlists, rotation isolation."""
+import os
+import tempfile
+import unittest
+from datetime import datetime
+from unittest import mock
+from urllib.parse import urlparse, parse_qs
+
+import database  # noqa: F401  (app import order)
+from database import plex_clyde_recommends as pcr
+from database import plex_preset_collections as ppc
+from utilities import clyde_recommends as cr
+from utilities import clyde_recommends_emby as cre
+from tests.plex.test_preset_home_rotation import FakePlex, _managed, T0
+
+NOW = datetime(2026, 12, 1, 8, 0, 0)
+
+
+def lib(*specs):
+    return [{'key': (mt, str(i)), 'title': f'{mt}{i}', 'collected_at': f'2026-01-{day:02d}', 'episodes': eps}
+            for mt, i, day, eps in specs]
+
+
+def seed(key, weight=1.0):
+    return {'key': key, 'weight': weight, 'title': 'Seed', 'verb': 'watched'}
+
+
+class EngineTests(unittest.TestCase):
+    def test_only_library_titles(self):
+        out = cr.rank_for_viewer(lib(('movie', 1, 1, 1)), {},
+                                 [(seed(('movie', '9')), [{'id': 1}, {'id': 2}, {'id': 3}])])
+        self.assertEqual([o['key'] for o in out], [('movie', '1')])
+
+    def test_watched_movie_and_finished_show_drop_partial_stays(self):
+        library = lib(('movie', 1, 1, 1), ('movie', 2, 2, 1), ('tv', 10, 3, 10), ('tv', 11, 4, 10))
+        watched = {('movie', '1'): {'items': 1}, ('tv', '10'): {'items': 10}, ('tv', '11'): {'items': 3}}
+        recs = [(seed(('movie', '9')), [{'id': 1}, {'id': 2}])]
+        out = cr.rank_for_viewer(library, watched, recs)
+        keys = [o['key'] for o in out]
+        self.assertNotIn(('movie', '1'), keys)
+        self.assertNotIn(('tv', '10'), keys)
+        self.assertIn(('tv', '11'), keys)
+        self.assertEqual(next(o for o in out if o['key'] == ('tv', '11'))['reason'], 'Continue tv11')
+
+    def test_score_order_then_recently_added_fallback(self):
+        library = lib(('movie', 1, 1, 1), ('movie', 2, 2, 1), ('movie', 3, 9, 1), ('movie', 4, 5, 1))
+        recs = [(seed(('movie', '9'), 2.0), [{'id': 2}, {'id': 1}])]
+        out = cr.rank_for_viewer(library, {}, recs)
+        self.assertEqual([o['key'][1] for o in out], ['2', '1', '3', '4'])
+        self.assertEqual(out[2]['reason'], 'Recently added')
+
+    def test_available_filter(self):
+        out = cr.rank_for_viewer(lib(('movie', 1, 1, 1), ('movie', 2, 2, 1)), {}, [], available={('movie', '2')})
+        self.assertEqual([o['key'] for o in out], [('movie', '2')])
+
+
+class FilterMergeTests(unittest.TestCase):
+    def test_merge_keeps_existing_filters(self):
+        new, added = pcr.merge_filter('label!=mine%2Cother|contentRating=G%2CPG', [], ['clyde-rec-1', 'clyde-rec-3'])
+        f = pcr.parse_filter(new)
+        self.assertEqual(f['contentRating'], ['G', 'PG'])
+        self.assertEqual(f['label!'], ['mine', 'other', 'clyde-rec-1', 'clyde-rec-3'])
+        self.assertEqual(added, ['clyde-rec-1', 'clyde-rec-3'])
+
+    def test_restore_removes_only_clydes_labels(self):
+        raw = 'label!=mine%2Cclyde-rec-1%2Cclyde-rec-3|contentRating=G'
+        new, added = pcr.merge_filter(raw, ['clyde-rec-1', 'clyde-rec-3'], [])
+        self.assertEqual(pcr.parse_filter(new), {'label!': ['mine'], 'contentRating': ['G']})
+        self.assertEqual(added, [])
+
+    def test_restore_to_empty_drops_key(self):
+        new, _ = pcr.merge_filter('label!=clyde-rec-1', ['clyde-rec-1'], [])
+        self.assertEqual(new, '')
+
+    def test_users_own_identical_label_is_not_claimed(self):
+        new, added = pcr.merge_filter('label!=clyde-rec-1', [], ['clyde-rec-1'])
+        self.assertEqual(added, [])
+        new2, _ = pcr.merge_filter(new, added, [])
+        self.assertEqual(pcr.parse_filter(new2)['label!'], ['clyde-rec-1'])
+
+
+class FakeTv:
+    """plex.tv: /api/users (XML) and PUT /api/v2/sharings/{id}."""
+
+    def __init__(self, users):
+        self.users = users   # id -> {'name', 'movies', 'tv', 'restricted'}
+        self.puts = []
+        self.fail = set()
+        self.labels = {}     # (section, rk) -> [labels]  (Plex server side)
+
+    def get(self, url, headers=None, timeout=None, params=None):
+        if url.endswith('/api/users'):
+            body = '<MediaContainer>' + ''.join(
+                f'<User id="{i}" title="{u["name"]}" restricted="{int(u.get("restricted", False))}" '
+                f'filterMovies="{u["movies"]}" filterTelevision="{u["tv"]}"/>' for i, u in self.users.items()
+            ) + '</MediaContainer>'
+            return mock.Mock(content=body.encode(), raise_for_status=lambda: None)
+        raise AssertionError(url)
+
+    def put(self, url, headers=None, timeout=None, params=None):
+        parsed = urlparse(url)
+        if parsed.path.startswith('/api/v2/sharings/'):
+            uid = parsed.path.rsplit('/', 1)[1]
+            self.puts.append(uid)
+            r = mock.Mock()
+            if uid in self.fail:
+                r.raise_for_status.side_effect = RuntimeError('500')
+                return r
+            q = parse_qs(parsed.query)
+            self.users[uid]['movies'] = q['filterMovies'][0] if 'filterMovies' in q else ''
+            self.users[uid]['tv'] = q['filterTelevision'][0] if 'filterTelevision' in q else ''
+            # '%2C' stays encoded in the raw url; parse_qs decodes it, so re-encode for storage
+            for k in ('movies', 'tv'):
+                self.users[uid][k] = self.users[uid][k].replace(',', '%2C')
+            return r
+        # library label edit
+        self.labels.setdefault(params['id'], []).append(params['label[0].tag.tag'])
+        return mock.Mock(raise_for_status=lambda: None)
+
+
+def two_friends():
+    return FakeTv({'2': {'name': 'Ann', 'movies': 'contentRating=G', 'tv': ''},
+                   '3': {'name': 'Bob', 'movies': 'label!=mine', 'tv': 'label!=mine'}})
+
+
+class ApplyFiltersTests(unittest.TestCase):
+    def setUp(self):
+        self.tv = two_friends()
+        p = mock.patch.object(pcr, 'requests', self.tv)
+        p.start()
+        self.addCleanup(p.stop)
+        self.state, self.msgs = {}, []
+
+    def run_filters(self, wanted):
+        return pcr.apply_filters(self.state, 't', pcr.fetch_friends('t'), wanted, self.msgs)
+
+    def test_each_friend_hides_everyone_elses_rows_and_keeps_own_filters(self):
+        self.assertTrue(self.run_filters(['1', '2']))
+        ann = pcr.parse_filter(self.tv.users['2']['movies'])
+        self.assertEqual(ann['contentRating'], ['G'])
+        self.assertEqual(ann['label!'], ['clyde-rec-1'])           # not her own row
+        bob = pcr.parse_filter(self.tv.users['3']['movies'])
+        self.assertEqual(bob['label!'], ['mine', 'clyde-rec-1', 'clyde-rec-2'])  # unticked friend hides all
+        self.assertEqual(pcr.parse_filter(self.tv.users['3']['tv'])['label!'], ['mine', 'clyde-rec-1', 'clyde-rec-2'])
+
+    def test_second_run_makes_no_writes(self):
+        self.run_filters(['1', '2'])
+        self.tv.puts.clear()
+        self.run_filters(['1', '2'])
+        self.assertEqual(self.tv.puts, [])
+
+    def test_untick_user_removes_only_that_label(self):
+        self.run_filters(['1', '2'])
+        self.run_filters(['1'])
+        self.assertEqual(pcr.parse_filter(self.tv.users['3']['movies'])['label!'], ['mine', 'clyde-rec-1'])
+
+    def test_disable_restores_originals(self):
+        self.run_filters(['1', '2'])
+        self.run_filters([])
+        self.assertEqual(pcr.parse_filter(self.tv.users['2']['movies']), {'contentRating': ['G']})
+        self.assertEqual(pcr.parse_filter(self.tv.users['3']['movies']), {'label!': ['mine']})
+        self.assertEqual(self.tv.users['2']['tv'], '')
+        self.assertEqual(self.state['filters'], {})
+
+    def test_managed_user_skipped_with_message(self):
+        self.tv.users['3']['restricted'] = True
+        self.run_filters(['1'])
+        self.assertNotIn('3', self.tv.puts)
+        self.assertTrue(any('managed Home user' in m for m in self.msgs))
+
+    def test_write_failure_reports_unprotected(self):
+        self.tv.fail.add('2')
+        self.assertFalse(self.run_filters(['1']))
+        self.assertTrue(self.msgs)
+        self.assertEqual(pcr.parse_filter(self.tv.users['3']['movies'])['label!'], ['mine', 'clyde-rec-1'])
+
+
+class PlexSyncTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.settings = {'clyde_recommends_enabled': True, 'home_recommended': True}
+        self.tv = two_friends()
+        self.plex = FakePlex()
+        self.created, self.deleted, self.items, self.next = {}, [], {}, [500]
+        for p in (
+            mock.patch.object(cr, '_STATE_FILE', os.path.join(tmp.name, 'rec.json')),
+            mock.patch.object(cr, 'get_setting', side_effect=lambda s, k, d=None: self.settings.get(k, d)),
+            mock.patch.object(pcr, 'get_setting', side_effect=lambda s, k, d=None: self.settings.get(k, d)),
+            mock.patch.object(pcr, 'requests', self.tv),
+            mock.patch.object(ppc, 'requests', self.plex),
+            mock.patch('database.plex_collections._get_plex_credentials', return_value=('http://plex', 't')),
+            mock.patch('database.plex_collections._get_library_sections',
+                       return_value={'1': {'type': 'movie', 'title': 'Movies'}}),
+            mock.patch('database.plex_collections._get_machine_id', return_value='m'),
+            mock.patch('database.plex_collections._get_section_id_map',
+                       return_value={f'tmdb:{i}': str(i) for i in range(1, 40)}),
+            mock.patch('database.plex_collections._create_collection', side_effect=self._create),
+            mock.patch('database.plex_collections._get_collection_items', side_effect=lambda u, t, rk: list(self.items[rk])),
+            mock.patch('database.plex_collections._add_items_to_collection', side_effect=self._add),
+            mock.patch('database.plex_collections._remove_item_from_collection',
+                       side_effect=lambda u, t, rk, i: self.items[rk].remove(i)),
+            mock.patch('database.plex_collections._arrange_items_in_order'),
+            mock.patch.object(ppc, '_section_collections', return_value={}),
+            mock.patch.object(ppc, '_delete_collection', side_effect=lambda u, t, rk: self.deleted.append(rk)),
+            mock.patch.object(pcr, '_label_names', side_effect=lambda u, t, rk: list(self.tv.labels.get(rk, []))),
+            mock.patch.object(cr, 'build_for_viewer', side_effect=self._build),
+            mock.patch('utilities.viewer_history.get_viewers', side_effect=lambda: self.viewers),
+        ):
+            p.start()
+            self.addCleanup(p.stop)
+        self.viewers = [{'id': 'plex:1', 'name': 'Owner', 'source': 'plex', 'is_main': True},
+                        {'id': 'plex:2', 'name': 'Ann', 'source': 'plex', 'is_main': False},
+                        {'id': 'plex:3', 'name': 'Bob', 'source': 'plex', 'is_main': False}]
+
+    def _create(self, url, token, section, name, lib_type, sort_prefix=''):
+        self.next[0] += 1
+        rk = str(self.next[0])
+        self.created[rk] = name
+        self.items[rk] = []
+        return rk
+
+    def _add(self, url, token, machine, rk, keys):
+        self.items[rk].extend(keys)
+
+    def _build(self, viewer_id, available=None):
+        base = {'plex:1': 1, 'plex:2': 10, 'plex:3': 20}[viewer_id]
+        return [{'key': ('movie', str(base + i)), 'title': 't', 'score': 1, 'reason': ''} for i in range(25)]
+
+    def tick(self, *ids):
+        for v in self.viewers:
+            self.settings[cr.user_setting_key(v['id'])] = v['id'] in ids
+
+    def test_rows_labels_promotion_and_privacy(self):
+        self.tick('plex:1', 'plex:2')
+        cr.run(NOW)
+        self.assertEqual(sorted(self.created.values()), ['Clyde Recommends', 'Clyde Recommends for Ann'])
+        owner_rk = next(rk for rk, n in self.created.items() if n == 'Clyde Recommends')
+        ann_rk = next(rk for rk, n in self.created.items() if n.endswith('Ann'))
+        self.assertEqual(len(self.items[owner_rk]), 20)
+        self.assertEqual(self.tv.labels[owner_rk], ['clyde-rec-1'])
+        self.assertEqual(self.tv.labels[ann_rk], ['clyde-rec-2'])
+        o, a = self.plex.hubs[owner_rk], self.plex.hubs[ann_rk]
+        self.assertEqual((o['own'], o['shared'], o['recommended']), (1, 0, 1))
+        self.assertEqual((a['own'], a['shared'], a['recommended']), (0, 1, 0))
+        self.assertEqual(pcr.parse_filter(self.tv.users['2']['movies'])['label!'], ['clyde-rec-1'])
+        self.assertEqual(pcr.parse_filter(self.tv.users['3']['movies'])['label!'], ['mine', 'clyde-rec-1', 'clyde-rec-2'])
+        st = cr.get_status()
+        self.assertEqual(st['users']['plex:2']['count'], 20)
+
+    def test_second_run_is_stable_and_labels_not_duplicated(self):
+        self.tick('plex:1', 'plex:2')
+        cr.run(NOW)
+        n = len(self.created)
+        self.tv.puts.clear()
+        cr.run(NOW)
+        self.assertEqual(len(self.created), n)
+        self.assertEqual(self.tv.puts, [])
+        self.assertTrue(all(len(v) == 1 for v in self.tv.labels.values()))
+
+    def test_untick_deletes_collection_and_removes_labels(self):
+        self.tick('plex:1', 'plex:2')
+        cr.run(NOW)
+        ann_rk = next(rk for rk, n in self.created.items() if n.endswith('Ann'))
+        self.tick('plex:1')
+        cr.run(NOW)
+        self.assertEqual(self.deleted, [ann_rk])
+        self.assertEqual(pcr.parse_filter(self.tv.users['3']['movies'])['label!'], ['mine', 'clyde-rec-1'])
+        self.assertEqual(pcr.parse_filter(self.tv.users['2']['movies']),
+                         {'contentRating': ['G'], 'label!': ['clyde-rec-1']})  # owner row still hidden from Ann
+
+    def test_disable_removes_everything_and_restores_filters(self):
+        self.tick('plex:1', 'plex:2')
+        cr.run(NOW)
+        self.settings['clyde_recommends_enabled'] = False
+        cr.run(NOW)
+        self.assertEqual(len(self.deleted), 2)
+        self.assertEqual(pcr.parse_filter(self.tv.users['3']['movies']), {'label!': ['mine']})
+        self.assertEqual(self.tv.users['2']['movies'], 'contentRating=G')
+        self.tv.puts.clear()
+        cr.run(NOW)
+        self.assertEqual(self.tv.puts, [])
+
+    def test_filter_failure_skips_friend_rows_but_owner_still_built(self):
+        self.tv.fail.add('2')
+        self.tick('plex:1', 'plex:2')
+        cr.run(NOW)
+        self.assertEqual(list(self.created.values()), ['Clyde Recommends'])
+        self.assertTrue(any('Ann' in m for m in cr.get_status()['messages']))
+
+    def test_rotation_never_counts_or_demotes_recommends(self):
+        self.tick('plex:1', 'plex:2')
+        cr.run(NOW)
+        rec_rks = set(self.created)
+        before = {rk: dict(self.plex.hubs[rk]) for rk in rec_rks}
+        # rotation with three slots still fills three, and disabling it leaves the rows promoted
+        with mock.patch.object(ppc, 'get_setting', side_effect=lambda s, k, d=None: {'home_rotation_enabled': True}.get(k, d)):
+            state = {'managed': _managed(*('blockbusters', 'pixar', 'ghibli', 'marvel', 'a24'))}
+            ctx = {'plex_url': 'http://plex', 'token': 't', 'summary': {'errors': []}}
+            ppc.rotate_home(ctx, state, T0)
+            preset_on = self.plex.on() - rec_rks
+            self.assertEqual(len(preset_on), 3)
+        with mock.patch.object(ppc, 'get_setting', side_effect=lambda s, k, d=None: {}.get(k, d)):
+            ppc.rotate_home(ctx, state, T0)
+        self.assertEqual({rk: self.plex.hubs[rk] for rk in rec_rks}, before)
+        self.assertTrue(rec_rks <= self.plex.on())
+        self.assertFalse(self.plex.on() - rec_rks)
+
+
+class FakeEmby(cre._Server):
+    def __init__(self):
+        self.playlists, self.calls = {}, []
+
+    def req(self, method, path, **params):
+        self.calls.append((method, path, params))
+        if path.endswith('/Items') and path.startswith('/Users/'):
+            return {'Items': [{'Id': f's{i}', 'Type': 'Movie', 'ProviderIds': {'Tmdb': str(i)}} for i in range(1, 6)]}
+        if method == 'POST' and path == '/Playlists':
+            self.playlists['p1'] = [{'Id': i, 'PlaylistItemId': 'e' + i} for i in params['Ids'].split(',')]
+            return {'Id': 'p1'}
+        if method == 'GET':
+            return {'Items': list(self.playlists[path.split('/')[2]])}
+        if method == 'DELETE' and '/Items' in path and path.startswith('/Playlists'):
+            gone = set(params['EntryIds'].split(','))
+            self.playlists['p1'] = [e for e in self.playlists['p1'] if e['PlaylistItemId'] not in gone]
+            return {}
+        if method == 'POST':
+            self.playlists['p1'] += [{'Id': i, 'PlaylistItemId': 'e' + i} for i in params['Ids'].split(',')]
+            return {}
+        if method == 'DELETE' and path == '/Items/p1':
+            self.playlists.pop('p1')
+            return {}
+        raise AssertionError((method, path))
+
+
+class EmbyTests(unittest.TestCase):
+    def setUp(self):
+        self.srv = FakeEmby()
+        self.ranked = [{'key': ('movie', str(i))} for i in (1, 2, 3)]
+        self.viewer = {'id': 'jellyfin:u1', 'name': 'Jo', 'source': 'jellyfin', 'is_main': False}
+        for p in (mock.patch.object(cre, '_server', return_value=self.srv),
+                  mock.patch.object(cr, 'build_for_viewer', side_effect=lambda v: self.ranked)):
+            p.start()
+            self.addCleanup(p.stop)
+        self.state, self.users, self.msgs = {}, {}, []
+
+    def sync(self, viewers):
+        cre.sync(self.state, viewers, NOW, self.users, self.msgs)
+
+    def ids(self):
+        return [e['Id'] for e in self.srv.playlists['p1']]
+
+    def test_create_reconcile_and_delete(self):
+        self.sync([self.viewer])
+        self.assertEqual(self.ids(), ['s1', 's2', 's3'])
+        create = next(c for c in self.srv.calls if c[:2] == ('POST', '/Playlists'))
+        self.assertEqual(create[2]['UserId'], 'u1')
+        self.ranked = [{'key': ('movie', str(i))} for i in (3, 4)]
+        self.sync([self.viewer])
+        self.assertEqual(sorted(self.ids()), ['s3', 's4'])
+        self.assertEqual(self.users['jellyfin:u1']['count'], 2)
+        self.sync([])
+        self.assertNotIn('p1', self.srv.playlists)
+        self.assertEqual(self.state['emby'], {})
+
+
+if __name__ == '__main__':
+    unittest.main()
