@@ -126,7 +126,8 @@ def _restriction_profiles(token: str) -> Dict[str, str]:
     """{home user id: restrictionProfile or ''}; {} when plex.tv can't say."""
     try:
         resp = requests.get(f'{PLEX_TV}/api/v2/home/users', timeout=30,
-                            headers={'X-Plex-Token': token, 'Accept': 'application/json'})
+                            headers={'X-Plex-Token': token, 'Accept': 'application/json',
+                                     'X-Plex-Client-Identifier': 'clyde-recommends'})  # 400 without it
         resp.raise_for_status()
         data = resp.json()
         users = data.get('users', []) if isinstance(data, dict) else data
