@@ -64,12 +64,14 @@ def save_manual_blacklist(blacklist):
         _cached_blacklist = None
         _cached_mtime = None
 
-def add_to_manual_blacklist(imdb_id: str, media_type: str, title: str, year: str, season: int = None):
+def add_to_manual_blacklist(imdb_id: str, media_type: str, title: str, year: str, season: int = None,
+                            added_by: str = None):
+    """added_by labels an automatic entry (e.g. 'Curtain Call'); manual adds leave it unset."""
     with _write_lock:
-        _add_to_manual_blacklist(imdb_id, media_type, title, year, season)
+        _add_to_manual_blacklist(imdb_id, media_type, title, year, season, added_by)
 
 
-def _add_to_manual_blacklist(imdb_id, media_type, title, year, season=None):
+def _add_to_manual_blacklist(imdb_id, media_type, title, year, season=None, added_by=None):
     blacklist = get_manual_blacklist()
     
     # Ensure title and year are strings
@@ -106,6 +108,8 @@ def _add_to_manual_blacklist(imdb_id, media_type, title, year, season=None):
             'title': title,
             'year': year
         }
+        if added_by:
+            blacklist[imdb_id]['added_by'] = added_by
         if media_type == 'episode':
             blacklist[imdb_id]['seasons'] = []  # Empty list means all seasons
 

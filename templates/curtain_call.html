@@ -94,6 +94,18 @@
   </div>
 
   <div class="card">
+    <h3>Deleted by Curtain Call</h3>
+    <p class="muted" style="margin:0 0 6px">Each deleted title goes on Clyde's blacklist, so no content source (watchlists, lists, requests) adds it back. Allow again lifts that.</p>
+    <div id="deleted" class="muted">Nothing deleted yet.</div>
+  </div>
+
+  <div class="card">
+    <h3>Kept: still on a content source</h3>
+    <p class="muted" style="margin:0 0 6px">These match a rule but a content source still lists them, so they're never flagged or deleted. From the last run.</p>
+    <div id="onSource" class="muted">None.</div>
+  </div>
+
+  <div class="card">
     <h3>Excluded titles</h3>
     <p class="muted" style="margin:0 0 6px">Never flagged. Use Exclude on a row above, or add one by id.</p>
     <div id="exclusions"></div>
@@ -174,6 +186,19 @@
     lists.f = st.flagged || [];
     $('#flagged').innerHTML = itemRows(lists.f, false);
     exData = st.exclusions || [];
+    lists.d = st.deleted || [];
+    $('#deleted').innerHTML = lists.d.length ? '<table><tr><th>Title</th><th>Why</th><th>Deleted</th><th>Re-adding</th></tr>' + lists.d.map((d, n) =>
+      `<tr><td>${esc(d.title)}${d.year ? ' (' + esc(d.year) + ')' : ''} <span class="muted">${d.type === 'show' ? 'show' : 'movie'}</span></td>` +
+      `<td>${(d.reasons || []).map(esc).join('<br>')}</td><td>${esc((d.deleted_at || '').replace('T', ' ').slice(0, 16))}</td>` +
+      `<td>${d.blocked_id ? 'Blocked <button class="btn sec" data-allow="' + n + '">Allow again</button>'
+             : d.blocked_by_you ? 'Blocked <span class="muted">(already on your blacklist)</span>'
+             : (d.allowed_at ? '<span class="muted">Allowed again</span>' : '<span class="warn">Not blocked (no id)</span>')}</td></tr>`).join('') + '</table>'
+      : '<span class="muted">Nothing deleted yet.</span>';
+    lists.o = st.on_source || [];
+    $('#onSource').innerHTML = lists.o.length ? '<table><tr><th>Title</th><th>Listed on</th><th>Would have matched</th></tr>' + lists.o.map(o =>
+      `<tr><td>${esc(o.title)}${o.year ? ' (' + esc(o.year) + ')' : ''} <span class="muted">${o.type === 'show' ? 'show' : 'movie'}</span></td>` +
+      `<td>${(o.sources || []).map(esc).join(', ')}</td><td>${(o.reasons || []).map(esc).join('<br>')}</td></tr>`).join('') + '</table>'
+      : '<span class="muted">None.</span>';
     $('#exclusions').innerHTML = exData.length ? '<table>' + exData.map((e, n) =>
       `<tr><td>${esc(e.title || e.imdb || e.tmdb)} <span class="muted">${esc(e.type)} ${esc(e.imdb || '')} ${e.tmdb ? 'tmdb ' + esc(e.tmdb) : ''}</span></td>` +
       `<td><button class="btn sec" data-rm="${n}">Remove</button></td></tr>`).join('') + '</table>' : '<span class="muted">None.</span>';
@@ -195,13 +220,18 @@
     if ((r.stale_sources || []).length) w += `<div class="warn">Sources not polling (all their items count as on-source): ${esc(r.stale_sources.join(', '))}</div>`;
     const sk = r.skipped || {};
     w += `<div class="muted">Skipped: ${sk.on_source || 0} still on a content source, ${sk.excluded || 0} excluded.</div>`;
-    $('#previewWarn').innerHTML = w; $('#previewList').innerHTML = itemRows(lists.p, true); }); };
+    $('#previewWarn').innerHTML = w; $('#previewList').innerHTML = itemRows(lists.p, true);
+    const os = r.on_source || [];
+    if (os.length) $('#previewList').innerHTML += '<h4 style="margin:12px 0 4px">Kept: still on a content source</h4><table>' + os.map(o =>
+      `<tr><td>${esc(o.title)}${o.year ? ' (' + esc(o.year) + ')' : ''}</td><td>${(o.sources || []).map(esc).join(', ')}</td></tr>`).join('') + '</table>'; }); };
   $('#run').onclick = () => { if (!confirm('Run now? Titles past their grace period that still match will be deleted.')) return;
     api('/curtain-call/api/run', {}).then(r => { say(r.message, r.success ? 'ok' : 'bad'); if (r.success) setTimeout(load, 4000); }); };
   $('#exAdd').onclick = () => api('/curtain-call/api/exclusions', {type: $('#exType').value, imdb: $('#exImdb').value, tmdb: $('#exTmdb').value, title: $('#exTitle').value})
     .then(r => { say(r.success ? 'Excluded' : r.message, r.success ? 'ok' : 'bad'); load(); });
   document.addEventListener('click', e => {
-    const x = e.target.closest('[data-ex]'), rm = e.target.closest('[data-rm]');
+    const x = e.target.closest('[data-ex]'), rm = e.target.closest('[data-rm]'), al = e.target.closest('[data-allow]');
+    if (al) { const d = lists.d[+al.dataset.allow];
+      if (confirm('Let content sources add ' + d.title + ' again?')) api('/curtain-call/api/allow-again', {key: d.key}).then(r => { say(r.message, r.success ? 'ok' : 'bad'); load(); }); }
     if (x) { const i = lists[x.dataset.list][+x.dataset.ex];
       api('/curtain-call/api/exclusions', {type: i.type, imdb: i.imdb, tmdb: i.tmdb, title: i.title}).then(() => { say('Excluded ' + i.title, 'ok'); load(); }); }
     if (rm) { const i = exData[+rm.dataset.rm]; api('/curtain-call/api/exclusions/remove', i).then(load); }

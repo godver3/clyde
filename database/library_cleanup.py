@@ -133,6 +133,8 @@ def get_status() -> dict:
         'enabled': cfg['enabled'], 'server': detect_server(),
         'last_run': state.get('last_run'), 'last_summary': state.get('last_summary') or {},
         'flagged': flagged, 'exclusions': list(state.get('exclusions') or []),
+        'deleted': list(state.get('deleted') or []),
+        'on_source': (state.get('last_summary') or {}).get('on_source') or [],
     }
 
 
@@ -449,24 +451,30 @@ class SourceIndex:
     """Which titles are on an enabled content source (from the per-source caches)."""
 
     def __init__(self):
-        self.ids = set()          # (media type or None, 'imdb'/'tmdb', id)
+        self.ids: Dict[tuple, set] = {}   # (media type or None, 'imdb'/'tmdb', id) -> source names
         self.stale_sources: List[str] = []
         self.unverified_sources: List[str] = []   # enabled but never polled (no cache file)
         self.checked_sources: List[str] = []
 
-    def add(self, media_type, imdb, tmdb):
+    def add(self, media_type, imdb, tmdb, source: str = ''):
         mt = None if media_type is None else ('movie' if media_type == 'movie' else 'show')
         if imdb:
-            self.ids.add((mt, 'imdb', str(imdb)))
+            self.ids.setdefault((mt, 'imdb', str(imdb)), set()).add(source)
         if tmdb:
-            self.ids.add((mt, 'tmdb', str(tmdb)))
+            self.ids.setdefault((mt, 'tmdb', str(tmdb)), set()).add(source)
 
-    def contains(self, item: dict) -> bool:
+    def sources_for(self, item: dict) -> List[str]:
+        """Names of the content sources that still list this title (empty: none)."""
+        found = set()
         for kind in ('imdb', 'tmdb'):
             val = item.get(kind)
-            if val and ((item['type'], kind, str(val)) in self.ids or (None, kind, str(val)) in self.ids):
-                return True
-        return False
+            if val:
+                for mt in (item['type'], None):
+                    found |= self.ids.get((mt, kind, str(val)), set())
+        return sorted(n for n in found if n) or (['a content source'] if found else [])
+
+    def contains(self, item: dict) -> bool:
+        return bool(self.sources_for(item))
 
     @property
     def safe_to_delete(self) -> bool:
@@ -531,9 +539,10 @@ def build_source_index(sources: dict, caches: dict, now: datetime,
             idx.stale_sources.append(sid)
             logger.warning(f"[LibraryCleanup] Source {sid} has not refreshed since {newest}; "
                            f"treating every item it lists as still on the source")
+        name = str((cfg or {}).get('display_name') or sid)
         for key, entry in cache.items():
             if stale_source or (stamps.get(key) and stamps[key] >= cutoff):
-                idx.add(*_entry_ids(key, entry))
+                idx.add(*_entry_ids(key, entry), source=name)
     return idx
 
 
@@ -804,6 +813,50 @@ def _delete_title(manager, item: dict, db_ids: List[int], server: str) -> dict:
     return manager.delete_multiple_items(**kwargs)
 
 
+DELETED_HISTORY = 200  # how many deleted titles the page remembers
+BLACKLIST_LABEL = 'Curtain Call'  # shown on the Blacklist page next to entries Curtain Call added
+
+
+def _block_readd(item: dict) -> Optional[str]:
+    """Put a deleted title on Clyde's manual blacklist so no content source adds it back.
+
+    Shows go on as every season (same as the library delete routes), so a new season
+    can't bring them back either. Returns 'curtain:<id>' when Curtain Call added the entry,
+    'you:<id>' when you had already blacklisted it yourself, or None when it couldn't be blocked.
+    """
+    from database.manual_blacklist import add_to_manual_blacklist, get_manual_blacklist
+    blocked_id = item.get('imdb') or item.get('tmdb')
+    if not blocked_id:
+        return None
+    try:
+        existing = get_manual_blacklist().get(str(blocked_id))
+        if existing and existing.get('added_by') != BLACKLIST_LABEL:
+            return f'you:{blocked_id}'  # covered already; Allow again must not remove your entry
+        add_to_manual_blacklist(imdb_id=str(blocked_id), media_type='movie' if item['type'] == 'movie' else 'episode',
+                                title=item.get('title') or '', year=str(item.get('year') or ''),
+                                added_by=BLACKLIST_LABEL)
+        return f'curtain:{blocked_id}'
+    except Exception as e:
+        logger.warning(f"[LibraryCleanup] Could not blacklist '{item.get('title')}': {e}")
+        return None
+
+
+def allow_again(key: str) -> dict:
+    """Undo the re-add block for a title Curtain Call deleted (removes it from the manual blacklist)."""
+    from database.manual_blacklist import remove_from_manual_blacklist, get_manual_blacklist
+    state = _load_state()
+    entry = next((d for d in state.get('deleted') or [] if d.get('key') == key), None)
+    if not entry:
+        return {'success': False, 'message': 'Not in the deleted list'}
+    bl = get_manual_blacklist().get(str(entry.get('blocked_id') or ''))
+    if bl and bl.get('added_by') == BLACKLIST_LABEL:  # never remove an entry you added yourself
+        remove_from_manual_blacklist(entry['blocked_id'])
+    entry['blocked_id'] = None
+    entry['allowed_at'] = datetime.now().strftime('%Y-%m-%dT%H:%M:%S')
+    _save_state(state)
+    return {'success': True, 'message': f"{entry['title']} can be added again by content sources"}
+
+
 def _make_manager():
     from utilities.deletion_manager import DeletionManager
     from debrid import get_debrid_provider
@@ -873,6 +926,7 @@ def _run(dry_run: bool, now: datetime = None, overrides: Optional[dict] = None) 
 
     matches: Dict[str, dict] = {}
     skipped = {'on_source': 0, 'excluded': 0}
+    on_source = []   # matched a rule but kept because a content source still lists it
     for c in candidates:
         reasons = evaluate_item(c, cfg, index, now)
         if not reasons:
@@ -880,8 +934,11 @@ def _run(dry_run: bool, now: datetime = None, overrides: Optional[dict] = None) 
         if is_excluded(c, exclusions):
             skipped['excluded'] += 1
             continue
-        if sources.contains(c):
+        listed_on = sources.sources_for(c)
+        if listed_on:
             skipped['on_source'] += 1
+            on_source.append({'title': c['title'], 'year': c.get('year'), 'type': c['type'],
+                              'sources': listed_on, 'reasons': reasons})
             continue
         matches[c['key']] = {'item': c, 'reasons': reasons}
 
@@ -915,6 +972,7 @@ def _run(dry_run: bool, now: datetime = None, overrides: Optional[dict] = None) 
     summary = {
         'success': True, 'dry_run': dry_run, 'server': server, 'run_at': now.strftime('%Y-%m-%dT%H:%M:%S'),
         'flagged': listing, 'released': len(released), 'skipped': skipped,
+        'on_source': sorted(on_source, key=lambda i: str(i['title']).lower()),
         'stale_sources': sources.stale_sources, 'unverified_sources': sources.unverified_sources,
         'delete_blocked': delete_blocked, 'deleted': [], 'errors': [],
     }
@@ -946,9 +1004,22 @@ def _run(dry_run: bool, now: datetime = None, overrides: Optional[dict] = None) 
                         continue
                     if res.get('success'):
                         deleted_keys.append(key)
+                        blocked = _block_readd(item)
+                        by, _, bid = (blocked or '').partition(':')
+                        record = {'key': key, 'title': item['title'], 'year': item.get('year'),
+                                  'type': item['type'], 'imdb': item.get('imdb'), 'tmdb': item.get('tmdb'),
+                                  'reasons': matches[key]['reasons'], 'deleted_at': summary['run_at'],
+                                  'blocked_id': bid if by == 'curtain' else None,
+                                  'blocked_by_you': by == 'you'}
+                        state.setdefault('deleted', []).insert(0, record)
+                        del state['deleted'][DELETED_HISTORY:]
                         summary['deleted'].append({'title': item['title'], 'type': item['type'],
-                                                   'rows': len(ids)})
-                        logger.info(f"[LibraryCleanup] Deleted '{item['title']}' ({len(ids)} rows)")
+                                                   'rows': len(ids), 'blocked': bool(blocked)})
+                        if not blocked:
+                            summary['errors'].append(f"{item['title']}: deleted, but could not be blacklisted "
+                                                     f"(no IMDb/TMDB id), so a content source could add it again")
+                        logger.info(f"[LibraryCleanup] Deleted '{item['title']}' ({len(ids)} rows), "
+                                    f"re-add blocked: {bool(blocked)}")
                     else:
                         summary['errors'].append(f"{item['title']}: {(res.get('errors') or ['failed'])[0]}")
         except Exception as e:
@@ -970,7 +1041,7 @@ def _run(dry_run: bool, now: datetime = None, overrides: Optional[dict] = None) 
 
     state['last_run'] = summary['run_at']
     state['last_summary'] = {k: summary[k] for k in
-                             ('run_at', 'server', 'released', 'skipped', 'stale_sources',
+                             ('run_at', 'server', 'released', 'skipped', 'on_source', 'stale_sources',
                               'unverified_sources', 'delete_blocked', 'errors')}
     state['last_summary'].update({'flagged': len(remaining), 'deleted': len(summary['deleted'])})
     _save_state(state)

@@ -237,6 +237,12 @@ class _Env(unittest.TestCase):
         p = mock.patch.object(lc, '_STATE_FILE', os.path.join(self.tmp, 'state.json'))
         p.start()
         self.addCleanup(p.stop)
+        from database import manual_blacklist as mb
+        self.mb = mb
+        for p in (mock.patch.object(mb, 'BLACKLIST_FILE', os.path.join(self.tmp, 'manual_blacklist.json')),
+                  mock.patch.object(mb, '_cached_blacklist', None), mock.patch.object(mb, '_cached_mtime', None)):
+            p.start()
+            self.addCleanup(p.stop)
         self.backend = mock.Mock(name='backend')
         self.manager = mock.Mock()
         self.manager.delete_multiple_items.return_value = {'success': True, 'deleted_count': 1, 'errors': []}
@@ -317,11 +323,48 @@ class RunTests(_Env):
         self.assertEqual(lc._load_state()['flagged'][self.m['key']]['first_flagged'][:10],
                          (NOW + timedelta(days=20)).strftime('%Y-%m-%d'))
 
+    def test_deleted_title_is_blacklisted_so_sources_cannot_readd_it(self):
+        self.run_at(0)
+        out = self.run_at(14)
+        self.assertTrue(out['deleted'][0]['blocked'])
+        entry = self.mb.get_manual_blacklist()['tt1']
+        self.assertEqual((entry['media_type'], entry['added_by']), ('movie', 'Curtain Call'))
+        self.assertTrue(self.mb.is_blacklisted('tt1'))  # what content-source intake checks
+        rec = lc.get_status()['deleted'][0]
+        self.assertEqual((rec['title'], rec['blocked_id']), (self.m['title'], 'tt1'))
+        res = lc.allow_again(rec['key'])
+        self.assertTrue(res['success'])
+        self.assertFalse(self.mb.is_blacklisted('tt1'))
+        self.assertIsNone(lc.get_status()['deleted'][0]['blocked_id'])
+
+    def test_deleted_show_is_blacklisted_for_every_season(self):
+        sh = show(imdb='tt9', tmdb='9', added=300)
+        self.candidates, self.rows = [sh], {sh['key']: [5]}
+        self.config = cfg(show_never_watched=180)
+        self.run_at(0)
+        self.run_at(14)
+        entry = self.mb.get_manual_blacklist()['tt9']
+        self.assertEqual((entry['media_type'], entry['seasons']), ('episode', []))
+        self.assertTrue(self.mb.is_blacklisted('tt9', 7))  # a future season is blocked too
+
+    def test_allow_again_never_removes_your_own_blacklist_entry(self):
+        self.mb.add_to_manual_blacklist('tt1', 'movie', 'Mine', '2000')
+        self.run_at(0)
+        out = self.run_at(14)
+        self.assertEqual(out['errors'], [])
+        rec = lc.get_status()['deleted'][0]
+        self.assertTrue(rec['blocked_by_you'])
+        lc.allow_again(rec['key'])
+        self.assertTrue(self.mb.is_blacklisted('tt1'))
+        self.assertNotIn('added_by', self.mb.get_manual_blacklist()['tt1'])
+
     def test_on_source_and_excluded_are_never_flagged(self):
-        self.sources.add('movie', 'tt1', None)
+        self.sources.add('movie', 'tt1', None, source='My Watchlist')
         out = self.run_at(0)
         self.assertEqual(out['flagged'], [])
         self.assertEqual(out['skipped']['on_source'], 1)
+        self.assertEqual(out['on_source'][0]['sources'], ['My Watchlist'])
+        self.assertEqual(lc.get_status()['on_source'][0]['title'], self.m['title'])
         self.sources = lc.SourceIndex()
         lc._save_state({'exclusions': [{'type': 'movie', 'imdb': 'tt1', 'tmdb': ''}]})
         out = self.run_at(0)

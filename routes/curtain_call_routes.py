@@ -132,6 +132,14 @@ def remove_exclusion():
     return jsonify({'success': remove(d.get('type'), d.get('imdb'), d.get('tmdb'))})
 
 
+@curtain_call_bp.route('/curtain-call/api/allow-again', methods=['POST'])
+@admin_required
+def allow_again():
+    from database.library_cleanup import allow_again as allow
+    d = request.get_json(silent=True) or {}
+    return jsonify(allow(str(d.get('key') or '')))
+
+
 @curtain_call_bp.route('/curtain-call/api/box-office')
 @admin_required
 def box_office():
