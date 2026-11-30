@@ -12,8 +12,31 @@ import threading # Added for background task
 import uuid # Added for task_id generation
 from routes.debug_routes import _run_rclone_to_symlink_task # Added for the rclone processing task
 import os # Added for os.path.basename and os.path.join
+import hmac
 
 webhook_bp = Blueprint('webhook', __name__)
+
+
+def _webhook_token_ok():
+    """True when no webhook token is configured, or the request carries it as
+    ?token=, an X-Api-Key header or an Authorization: Bearer header."""
+    want = str(get_setting('Webhooks', 'token', '') or '').strip()
+    if not want:
+        return True  # no token configured: webhooks stay open (the old behaviour)
+    auth = request.headers.get('Authorization', '')
+    candidates = [
+        request.args.get('token', ''),
+        request.headers.get('X-Api-Key', ''),
+        auth[7:] if auth.lower().startswith('bearer ') else '',
+    ]
+    want_b = want.encode('utf-8')
+    return any(c and hmac.compare_digest(c.strip().encode('utf-8'), want_b) for c in candidates)
+
+
+@webhook_bp.before_request
+def _require_webhook_token():
+    if not _webhook_token_ok():
+        return jsonify({'error': 'invalid or missing webhook token'}), 401
 
 def robust_url_decode(encoded_string: str) -> str:
     """
