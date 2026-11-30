@@ -173,3 +173,18 @@ class HasStatusTests(unittest.TestCase):
         self.assertFalse(has_status('Failed to remove torrent 1404077', 404))
         self.assertFalse(has_status('Torbox delete of 4290 failed', 429))
         self.assertFalse(has_status(None, 404))
+
+    def test_status_code_inside_an_alphanumeric_id_does_not_match(self):
+        # Review finding: the digit-only boundary still matched a code embedded in
+        # an alphanumeric id, turning a failed delete of "AB404CD" into "already gone".
+        from debrid.base import has_status
+        self.assertFalse(has_status('Failed to remove torrent AB404CD', 404))
+        self.assertFalse(has_status('remove of job f429e failed', 429))
+        self.assertFalse(has_status('torrent 404abc not removed', 404))
+        self.assertFalse(has_status('torrent ab404 not removed', 404))
+        # Real statuses keep matching, letters elsewhere in the message or not.
+        self.assertTrue(has_status('404 Client Error: Not Found for url', 404))
+        self.assertTrue(has_status('HTTP 429/503', 429))
+        self.assertTrue(has_status('HTTP 429/503', 503))
+        self.assertTrue(has_status('Request failed (429)', 429))
+        self.assertTrue(has_status('status=404', 404))

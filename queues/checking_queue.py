@@ -386,13 +386,34 @@ class CheckingQueue:
                         logging.info(f"Successfully reverted failed upgrade for {item_identifier}")
                     else:
                         # No snapshot to restore. Leaving the row in Checking made it reload
-                        # every cycle and re-send the failed-upgrade notification. The old
-                        # file is still in the library, so revert to Collected and clear the
-                        # upgrade fields, like the Adding queue's fallback for the same case,
-                        # instead of sending a working item back to Wanted to be re-scraped.
-                        logging.error(f"Failed to restore previous state for {item_identifier} after missing torrent detection. Reverting to Collected.")
-                        from database.database_writing import update_media_item
-                        update_media_item(item_id, state='Collected', upgrading=False, upgrading_from=None)
+                        # every cycle and re-send the failed-upgrade notification. By now
+                        # move_to_checking has written the failed release into filled_by_*,
+                        # so a plain revert to Collected would describe a file that never
+                        # arrived. Put the old copy back from the upgrading_from* columns the
+                        # upgrade saved; if those are missing, re-scrape it (Wanted) instead.
+                        old_file = item.get('upgrading_from')
+                        if old_file:
+                            from database.database_writing import update_media_item
+                            restore = {
+                                'state': 'Collected',
+                                'upgrading': False,
+                                'filled_by_file': old_file,
+                                'filled_by_title': old_file,
+                                'filled_by_torrent_id': item.get('upgrading_from_torrent_id') or None,
+                                'filled_by_magnet': None,  # the failed release's magnet
+                                'upgrading_from': None,
+                                'upgrading_from_torrent_id': None,
+                                'upgrading_from_version': None,
+                            }
+                            if item.get('upgrading_from_version'):
+                                restore['version'] = item['upgrading_from_version']
+                            logging.error(f"Failed to restore previous state for {item_identifier} after missing torrent detection. Reverting to the previous file {old_file!r}.")
+                            update_media_item(item_id, **restore)
+                        elif item.get('ghostlisted') == 1:
+                            logging.info(f"⛔ Skipping item {item_id} - ghostlisted, not moving back to Wanted (missing torrent, no upgrade snapshot)")
+                        else:
+                            logging.error(f"Failed to restore previous state for {item_identifier} after missing torrent detection and the previous file is unknown. Moving to Wanted.")
+                            queue_manager.move_to_wanted(item, "Checking")
 
                     # Remove the item from the checking queue since state is restored
                     if item in self.items:
