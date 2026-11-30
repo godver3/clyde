@@ -509,6 +509,15 @@ SECTIONS = {
         "min_movies": {"type": "number", "description": "Minimum number of owned movies required to create/keep a box set collection.", "default": 2},
         "sort_order": {"type": "string", "description": "Sort order for movies within each box set collection.", "default": "release_date_asc"}
     },
+    "Webhooks": {
+        "tab": "Additional Settings",
+        "token": {
+            "type": "string",
+            "description": "Optional shared token for every /webhook/* endpoint (Overseerr/Agregarr request emulation, the rclone and Plex scan webhooks). Leave blank to keep webhooks open, as before. When set, a request must send the token as ?token=<token>, an X-Api-Key header or an Authorization: Bearer header, or it gets a 401. To use it, append ?token=<token> to the webhook URL you give the other app (e.g. http://clyde:5000/webhook/plex_scan?token=<token>, or /webhook/rclone?token=<token>; for an Overseerr-style webhook use http://clyde:5000/webhook?token=<token>), or paste it as the API key in Agregarr or Overseerr-compatible apps, which send it as X-Api-Key. Update every app that calls Clyde's webhooks when you set or change this.",
+            "default": "",
+            "sensitive": True
+        }
+    },
     "Plex Reported Issues": {
         "tab": "Additional Settings",
         "enabled": {
