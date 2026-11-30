@@ -154,9 +154,12 @@ def release_for_nfo(imdb_id: str, plex=None) -> str:
         return ''
     pinned = pin_tmdb_ordering(show, imdb_id)
     n = release_plex_show(show)  # refreshes the show when it unlocked something
-    if not n:
+    if not n or pinned:
+        # Forced: the ordering just changed (and maybe the agent), and a plain
+        # refresh can keep the details read under the old ones
         try:
-            show.refresh()
+            show._server.query(f'/library/metadata/{show.ratingKey}/refresh?force=1',
+                               method=show._server._session.put)
         except Exception as e:
             logging.debug(f"{_LOG} {show.title}: refresh: {e}")
     return (f"Plex re-reading {show.title}'s NFO files" + (f" ({n} episode locks released)" if n else '')

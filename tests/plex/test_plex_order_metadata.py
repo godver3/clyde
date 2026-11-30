@@ -46,9 +46,22 @@ class Ep:
 class Show:
     title = 'Firefly'
 
+    ratingKey = 7
+
     def __init__(self, eps, ordering='aired'):
         self.eps, self.refreshed = eps, False
         self.ordering = ordering
+        self.forced = False
+        show = self
+
+        class Server:
+            _session = mock.Mock()
+
+            def query(self, path, method=None):
+                assert path == '/library/metadata/7/refresh?force=1', path
+                show.refreshed = show.forced = True
+
+        self._server = Server()
 
     def preferences(self):
         return [mock.Mock(id='showOrdering', value=self.ordering,
@@ -113,7 +126,8 @@ class PlexOrderMetadataTests(unittest.TestCase):
             note = pom.release_for_nfo('tt1')
         self.assertEqual(show.ordering, 'tmdbAiring')
         self.assertIn('numbered by TMDB', note)
-        self.assertTrue(show.refreshed)
+        # Forced even though unlocking already refreshed it: the ordering changed
+        self.assertTrue(show.forced)
 
     def test_new_episodes_of_shows_without_nfo_files_are_left_alone(self):
         with mock.patch.object(pom, '_nfo_mode', return_value=False), \

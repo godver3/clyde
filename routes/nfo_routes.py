@@ -31,11 +31,14 @@ def _plex_step(action: str):
         return
     try:
         if action == 'apply':
+            # The library goes on the NFO agent first: the chosen-order shows
+            # are refreshed right after they're numbered by TMDB, and a refresh
+            # still on plain Plex Series shows TMDB's episodes at those numbers
+            # ("Episode 1" for seasons TMDB doesn't have)
+            result = plex_nfo_agent.apply(refresh=True)
             # Titles locked by the pre-NFO order sync would block the NFOs
             from utilities.plex_order_metadata import release_all_for_nfo
-            released = release_all_for_nfo()
-            result = plex_nfo_agent.apply(refresh=True)
-            result['released_shows'] = released
+            result['released_shows'] = release_all_for_nfo()
         else:
             result = plex_nfo_agent.restore(refresh=True)
             # Shows Clyde numbered by TMDB for their NFO files get their ordering back
@@ -288,11 +291,11 @@ def api_plex(action):
     try:
         refresh = bool((request.get_json(silent=True) or {}).get('refresh', True))
         if action == 'apply':
-            # As when NFO files are turned on: old title locks would block the NFOs
-            from utilities.plex_order_metadata import release_all_for_nfo
-            released = release_all_for_nfo()
+            # As when NFO files are turned on: the NFO agent first, then old
+            # title locks released and the chosen-order shows re-read
             result = plex_nfo_agent.apply(refresh=refresh)
-            result['released_shows'] = released
+            from utilities.plex_order_metadata import release_all_for_nfo
+            result['released_shows'] = release_all_for_nfo()
         else:
             result = plex_nfo_agent.restore(refresh=refresh)
             from utilities.plex_order_metadata import unpin_all
