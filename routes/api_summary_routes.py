@@ -4,6 +4,8 @@ import os
 from collections import defaultdict
 from datetime import datetime, timedelta
 import re
+import threading
+import time
 
 api_summary_bp = Blueprint('api_summary', __name__)
 real_time_api_bp = Blueprint('real_time_api', __name__)
@@ -12,7 +14,38 @@ real_time_api_bp = Blueprint('real_time_api', __name__)
 LOGS_DIR = os.environ.get('USER_LOGS', '/user/logs')
 API_LOG_FILE = os.path.join(LOGS_DIR, 'api_calls.log')
 
+# process_log_entries parses the whole (up to 10 MB) api_calls.log. The log is appended to
+# constantly, so keying on (mtime, size) alone would never hit; instead cache per
+# (path, time_frame) for a short TTL and drop the entry early if the file shrank (rotation).
+_SUMMARY_CACHE_TTL = 60
+_summary_cache = {}  # (path, time_frame) -> (monotonic ts, file size, summary)
+_summary_cache_lock = threading.Lock()
+
+
+def _copy_summary(summary):
+    return {k: dict(v) for k, v in summary.items()}
+
+
 def process_log_entries(time_frame='day'):
+    try:
+        size = os.stat(API_LOG_FILE).st_size
+    except OSError:
+        size = None
+    key = (API_LOG_FILE, time_frame)
+    if size is not None:
+        with _summary_cache_lock:
+            hit = _summary_cache.get(key)
+        if hit and time.monotonic() - hit[0] < _SUMMARY_CACHE_TTL and size >= hit[1]:
+            return _copy_summary(hit[2])
+    result = _process_log_entries_uncached(time_frame)
+    if size is not None:
+        with _summary_cache_lock:
+            _summary_cache[key] = (time.monotonic(), size, result)
+        return _copy_summary(result)
+    return result
+
+
+def _process_log_entries_uncached(time_frame='day'):
     current_time = datetime.now()
     summary = defaultdict(lambda: defaultdict(int))
     
@@ -124,12 +157,27 @@ def api_summary():
     
     return jsonify(json_data)
 
+def _read_tail_lines(path, max_lines, chunk_size=65536):
+    """Return up to max_lines last lines of path (oldest first) by reading backwards from EOF."""
+    with open(path, 'rb') as f:
+        f.seek(0, os.SEEK_END)
+        pos = f.tell()
+        data = b''
+        while pos > 0 and data.count(b'\n') <= max_lines:
+            read = min(chunk_size, pos)
+            pos -= read
+            f.seek(pos)
+            data = f.read(read) + data
+    lines = data.decode('utf-8', errors='replace').splitlines()
+    if pos > 0 and lines:
+        lines = lines[1:]  # first line may be partial
+    return lines[-max_lines:]
+
+
 def get_latest_api_calls(limit=100):
     calls = []
-    from collections import deque
-    with open(API_LOG_FILE, 'r') as log_file:
-        lines = deque(log_file, maxlen=limit * 10)
-    for line in reversed(list(lines)):
+    lines = _read_tail_lines(API_LOG_FILE, limit * 10)
+    for line in reversed(lines):
             # Update parsing logic to match the actual log format
             parts = line.strip().split(' - ', 2)
             if len(parts) == 3:
