@@ -7,6 +7,10 @@ from utilities.settings import get_setting
 from utilities.local_library_scan import extract_resolution_from_filename
 from queues.media_matcher import MediaMatcher
 import requests
+import urllib3.util.connection
+from requests.adapters import HTTPAdapter
+from urllib3.connection import HTTPConnection, HTTPSConnection
+from urllib3.connectionpool import HTTPConnectionPool, HTTPSConnectionPool
 import tempfile
 import os
 import bencodepy
@@ -53,7 +57,11 @@ def _configured_scraper_hosts():
 
 def _check_fetch_url(url):
     """Raise UnsafeTorrentURL unless url is http(s) and every address its host
-    resolves to is public (or the host is one of the configured scrapers)."""
+    resolves to is public (or the host is one of the configured scrapers).
+
+    Returns the validated addresses to connect to, or None for a configured
+    scraper host (which is connected to normally).
+    """
     parts = urlsplit(url)
     if parts.scheme not in ('http', 'https'):
         raise UnsafeTorrentURL(f"Unsupported URL scheme: {parts.scheme or 'none'}")
@@ -61,13 +69,14 @@ def _check_fetch_url(url):
     if not host:
         raise UnsafeTorrentURL("URL has no host")
     if host.lower() in _configured_scraper_hosts():
-        return
+        return None
     try:
         infos = socket.getaddrinfo(host, parts.port or (443 if parts.scheme == 'https' else 80), type=socket.SOCK_STREAM)
     except socket.gaierror as e:
         raise UnsafeTorrentURL(f"Cannot resolve host '{host}': {e}")
     if not infos:
         raise UnsafeTorrentURL(f"Cannot resolve host '{host}'")
+    addrs = []
     for info in infos:
         addr = info[4][0].split('%')[0]
         ip = ipaddress.ip_address(addr)
@@ -75,6 +84,59 @@ def _check_fetch_url(url):
             ip = ip.ipv4_mapped
         if not ip.is_global:
             raise UnsafeTorrentURL(f"Host '{host}' resolves to a non-public address; refusing to fetch")
+        if addr not in addrs:
+            addrs.append(addr)
+    return addrs
+
+
+def _pinned_connect(conn, addrs):
+    """Open conn's socket to the first reachable address in addrs instead of
+    resolving conn.host again. conn.host is untouched, so the Host header, TLS
+    SNI and certificate verification still use the original hostname."""
+    err = None
+    for addr in addrs:
+        try:
+            return urllib3.util.connection.create_connection(
+                (addr, conn.port), conn.timeout,
+                source_address=conn.source_address, socket_options=conn.socket_options)
+        except OSError as e:
+            err = e
+    raise err
+
+
+def _pinned_adapter(addrs):
+    """An HTTPAdapter whose connections go only to the already-validated addrs."""
+
+    class _PinnedHTTPConnection(HTTPConnection):
+        def _new_conn(self):
+            return _pinned_connect(self, addrs)
+
+    class _PinnedHTTPSConnection(HTTPSConnection):
+        def _new_conn(self):
+            return _pinned_connect(self, addrs)
+
+    class _PinnedHTTPPool(HTTPConnectionPool):
+        ConnectionCls = _PinnedHTTPConnection
+
+    class _PinnedHTTPSPool(HTTPSConnectionPool):
+        ConnectionCls = _PinnedHTTPSConnection
+
+    class _PinnedAdapter(HTTPAdapter):
+        def init_poolmanager(self, *args, **kwargs):
+            super().init_poolmanager(*args, **kwargs)
+            self.poolmanager.pool_classes_by_scheme = {'http': _PinnedHTTPPool, 'https': _PinnedHTTPSPool}
+
+    return _PinnedAdapter()
+
+
+def _fetch_session(addrs):
+    """A one-hop session; with addrs it connects only to those validated addresses."""
+    session = requests.Session()
+    if addrs:
+        adapter = _pinned_adapter(addrs)
+        session.mount('http://', adapter)
+        session.mount('https://', adapter)
+    return session
 
 
 def _fetch_torrent_url(url):
@@ -82,32 +144,35 @@ def _fetch_torrent_url(url):
 
     Returns ('file', bytes) for a download, or ('magnet', magnet_uri) if the
     server redirected to a magnet link. Every hop is checked; redirects are
-    followed by hand so a public URL can't bounce us to an internal one. The
-    body is capped at MAX_TORRENT_DOWNLOAD_BYTES.
+    followed by hand so a public URL can't bounce us to an internal one. Each
+    hop connects to the address that was validated (not a second DNS lookup, so
+    a rebinding resolver can't swap in an internal one). The body is capped at
+    MAX_TORRENT_DOWNLOAD_BYTES.
     """
     for _ in range(MAX_TORRENT_REDIRECTS + 1):
-        _check_fetch_url(url)
-        resp = requests.get(url, timeout=TORRENT_FETCH_TIMEOUT, allow_redirects=False, stream=True)
-        try:
-            if 300 <= resp.status_code < 400 and 'Location' in resp.headers:
-                location = urljoin(url, resp.headers['Location'])
-                if location.startswith('magnet:'):
-                    logging.info(f"HTTP link redirected to magnet link: {location[:60]}...")
-                    return 'magnet', location
-                url = location
-                continue
-            resp.raise_for_status()
-            declared = resp.headers.get('Content-Length')
-            if declared and declared.isdigit() and int(declared) > MAX_TORRENT_DOWNLOAD_BYTES:
-                raise UnsafeTorrentURL("Torrent download is too large")
-            data = bytearray()
-            for chunk in resp.iter_content(65536):
-                data.extend(chunk)
-                if len(data) > MAX_TORRENT_DOWNLOAD_BYTES:
+        addrs = _check_fetch_url(url)
+        with _fetch_session(addrs) as session:
+            resp = session.get(url, timeout=TORRENT_FETCH_TIMEOUT, allow_redirects=False, stream=True)
+            try:
+                if 300 <= resp.status_code < 400 and 'Location' in resp.headers:
+                    location = urljoin(url, resp.headers['Location'])
+                    if location.startswith('magnet:'):
+                        logging.info(f"HTTP link redirected to magnet link: {location[:60]}...")
+                        return 'magnet', location
+                    url = location
+                    continue
+                resp.raise_for_status()
+                declared = resp.headers.get('Content-Length')
+                if declared and declared.isdigit() and int(declared) > MAX_TORRENT_DOWNLOAD_BYTES:
                     raise UnsafeTorrentURL("Torrent download is too large")
-            return 'file', bytes(data)
-        finally:
-            resp.close()
+                data = bytearray()
+                for chunk in resp.iter_content(65536):
+                    data.extend(chunk)
+                    if len(data) > MAX_TORRENT_DOWNLOAD_BYTES:
+                        raise UnsafeTorrentURL("Torrent download is too large")
+                return 'file', bytes(data)
+            finally:
+                resp.close()
     raise UnsafeTorrentURL("Too many redirects")
 
 
