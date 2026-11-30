@@ -265,6 +265,23 @@ class _Resp:
         pass
 
 
+class _FakeSession:
+    """Stands in for the pinned one-hop session _fetch_torrent_url opens."""
+
+    def __init__(self, get):
+        self.get = get
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+
+def _patch_session(atd, get):
+    return mock.patch.object(atd, '_fetch_session', lambda addrs: _FakeSession(get))
+
+
 def test_fetch_blocks_redirect_to_internal_target(atd):
     def fake_get(url, **kw):
         assert kw['allow_redirects'] is False
@@ -275,7 +292,7 @@ def test_fetch_blocks_redirect_to_internal_target(atd):
 
     with mock.patch.object(atd, '_configured_scraper_hosts', return_value=set()), \
             mock.patch.object(atd.socket, 'getaddrinfo', fake_resolve), \
-            mock.patch.object(atd.requests, 'get', fake_get):
+            _patch_session(atd, fake_get):
         with pytest.raises(atd.UnsafeTorrentURL):
             atd._fetch_torrent_url('http://tracker.example.com/x.torrent')
 
@@ -283,17 +300,16 @@ def test_fetch_blocks_redirect_to_internal_target(atd):
 def test_fetch_follows_redirect_to_magnet_and_caps_size(atd):
     with mock.patch.object(atd, '_configured_scraper_hosts', return_value=set()), \
             mock.patch.object(atd.socket, 'getaddrinfo', _resolve('93.184.216.34')):
-        with mock.patch.object(atd.requests, 'get',
-                               return_value=_Resp(302, {'Location': 'magnet:?xt=urn:btih:abc'})):
+        with _patch_session(atd, lambda *a, **kw: _Resp(302, {'Location': 'magnet:?xt=urn:btih:abc'})):
             assert atd._fetch_torrent_url('http://t.example.com/x') == ('magnet', 'magnet:?xt=urn:btih:abc')
-        with mock.patch.object(atd.requests, 'get', return_value=_Resp(200, {}, b'd8:announce')):
+        with _patch_session(atd, lambda *a, **kw: _Resp(200, {}, b'd8:announce')):
             assert atd._fetch_torrent_url('http://t.example.com/x') == ('file', b'd8:announce')
         huge = _Resp(200, {}, b'0' * (atd.MAX_TORRENT_DOWNLOAD_BYTES + 1))
-        with mock.patch.object(atd.requests, 'get', return_value=huge):
+        with _patch_session(atd, lambda *a, **kw: huge):
             with pytest.raises(atd.UnsafeTorrentURL):
                 atd._fetch_torrent_url('http://t.example.com/x')
         loop = _Resp(302, {'Location': 'http://t.example.com/again'})
-        with mock.patch.object(atd.requests, 'get', return_value=loop):
+        with _patch_session(atd, lambda *a, **kw: loop):
             with pytest.raises(atd.UnsafeTorrentURL):
                 atd._fetch_torrent_url('http://t.example.com/x')
 
