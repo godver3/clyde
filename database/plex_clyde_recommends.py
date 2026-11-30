@@ -33,7 +33,6 @@ import xml.etree.ElementTree as ET
 import requests
 
 from utilities import clyde_recommends as cr
-from utilities.settings import get_setting
 
 logger = logging.getLogger(__name__)
 
@@ -215,17 +214,34 @@ def ensure_label(plex_url: str, token: str, section: str, rk: str, label: str) -
     resp.raise_for_status()
 
 
+RECENTLY_ADDED_HUBS = ('movie.recentlyadded', 'tv.recentlyadded')
+
+
 def _promote(ctx: dict, section: str, rk: str, viewer: dict) -> None:
+    """Show the row on the library's Recommended tab, right below "Recently Added in <library>" (not on Home)."""
     from database.plex_preset_collections import _hub_read, _hub_write
-    if viewer.get('is_main'):
-        flags = {'own_home': True, 'shared_home': False,
-                 'recommended': bool(get_setting(cr.SETTINGS_SECTION, 'home_recommended', True))}
-    else:
-        flags = {'own_home': False, 'shared_home': True, 'recommended': False}
+    flags = {'own_home': False, 'shared_home': False, 'recommended': True}
     hub = _hub_read(ctx, section, rk)
     if hub and all(hub[k] == flags[k] for k in flags):
+        identifier = hub['identifier']
+    else:
+        identifier = _hub_write(ctx, section, rk, hub, flags)
+    try:
+        _place_after_recently_added(ctx, section, identifier)
+    except Exception as e:
+        logger.debug(f"[ClydeRecommends] Could not reorder hubs in section {section}: {e}")
+
+
+def _place_after_recently_added(ctx: dict, section: str, identifier: str) -> None:
+    from database.plex_collections import _headers
+    from database.plex_preset_collections import _plex_get
+    order = [h.get('identifier') for h in
+             _plex_get(ctx['plex_url'], ctx['token'], f'/hubs/sections/{section}/manage', {}).get('Hub') or []]
+    anchor = next((i for i in order if i in RECENTLY_ADDED_HUBS), None)
+    if not anchor or identifier not in order or order.index(identifier) == order.index(anchor) + 1:
         return
-    _hub_write(ctx, section, rk, hub, flags)
+    requests.put(f"{ctx['plex_url']}/hubs/sections/{section}/manage/{identifier}/move",
+                 headers=_headers(ctx['token']), params={'after': anchor}, timeout=30).raise_for_status()
 
 
 def _sync_collection(ctx, state, viewer, section, lib_type, ranked, existing) -> int:

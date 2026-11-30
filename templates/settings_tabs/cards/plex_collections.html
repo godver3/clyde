@@ -309,7 +309,7 @@
                {% if _ppc.get('clyde_recommends_enabled') %}checked{% endif %}>
         Clyde Recommends: a row of unwatched library titles for each person you tick
     </label>
-    <div class="settings-description">Up to 20 titles already in your library that the person hasn't watched, ranked by their watch history. Plex gets a private collection per person (hidden from other friends with a sharing restriction Clyde adds and removes itself; the server owner can see every row). Jellyfin and Emby get a playlist per person. Silo isn't supported. Refreshes daily and when you save.</div>
+    <div class="settings-description">Up to 20 titles already in your library that the person hasn't watched, ranked by their watch history. Plex gets a private collection per person, shown on each library's Recommended tab right below Recently Added (hidden from other friends with a sharing restriction Clyde adds and removes itself; the server owner can see every row). Jellyfin and Emby get a playlist per person. Silo isn't supported. Refreshes daily and when you save.</div>
     {% if recommend_viewers %}
     <div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:8px;">
         {% for v in recommend_viewers %}

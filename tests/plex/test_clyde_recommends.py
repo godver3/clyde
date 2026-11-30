@@ -269,8 +269,9 @@ class PlexSyncTests(unittest.TestCase):
         self.assertEqual(self.tv.labels[owner_rk], ['clyde-rec-1'])
         self.assertEqual(self.tv.labels[ann_rk], ['clyde-rec-2'])
         o, a = self.plex.hubs[owner_rk], self.plex.hubs[ann_rk]
-        self.assertEqual((o['own'], o['shared'], o['recommended']), (1, 0, 1))
-        self.assertEqual((a['own'], a['shared'], a['recommended']), (0, 1, 0))
+        # Recommended tab only, for the owner and friends alike
+        self.assertEqual((o['own'], o['shared'], o['recommended']), (0, 0, 1))
+        self.assertEqual((a['own'], a['shared'], a['recommended']), (0, 0, 1))
         self.assertEqual(pcr.parse_filter(self.tv.users['2']['movies'])['label!'], ['clyde-rec-1'])
         self.assertEqual(pcr.parse_filter(self.tv.users['3']['movies'])['label!'], ['mine', 'clyde-rec-1', 'clyde-rec-2'])
         st = cr.get_status()
@@ -425,3 +426,26 @@ class CandidateViewerTests(unittest.TestCase):
             out = cr.build_for_viewer('plex:749')
         self.assertEqual(len(out), 2)
         self.assertTrue(all(o['reason'] == 'Recently added' for o in out))
+
+
+class PlacementTests(unittest.TestCase):
+    """The row is moved to sit right below "Recently Added in <library>" on the Recommended tab."""
+
+    def _run(self, order, ident):
+        ctx = {'plex_url': 'http://pms', 'token': 't'}
+        hubs = {'Hub': [{'identifier': i} for i in order]}
+        with mock.patch('database.plex_preset_collections._plex_get', return_value=hubs), \
+                mock.patch.object(pcr.requests, 'put') as put:
+            pcr._place_after_recently_added(ctx, '1', ident)
+        return put
+
+    def test_moves_below_recently_added(self):
+        put = self._run(['movie.recentlyreleased', 'movie.recentlyadded', 'movie.genre', 'custom.collection.1.9'],
+                        'custom.collection.1.9')
+        put.assert_called_once()
+        self.assertTrue(put.call_args[0][0].endswith('/hubs/sections/1/manage/custom.collection.1.9/move'))
+        self.assertEqual(put.call_args[1]['params'], {'after': 'movie.recentlyadded'})
+
+    def test_no_move_when_already_in_place_or_no_anchor(self):
+        self.assertFalse(self._run(['tv.recentlyadded', 'custom.collection.2.5'], 'custom.collection.2.5').called)
+        self.assertFalse(self._run(['music.recent', 'custom.collection.3.5'], 'custom.collection.3.5').called)
