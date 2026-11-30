@@ -41,10 +41,33 @@ class InMemorySession(CallbackDict, SessionMixin):
         self.permanent = True
         self.modified = False
         self.created = created or time.time()
+        self.old_sid = None
+
+    def rotate(self):
+        """Give the session a new id. Call on login so an id the client chose
+        (or saw before authenticating) never carries an authenticated session."""
+        if self.old_sid is None:
+            self.old_sid = self.sid
+        self.sid = str(uuid4())
+        self.created = time.time()
+        self.modified = True
 
 # Flask-Login writes these keys into every session (including anonymous ones).
 # Sessions that contain only these keys hold no app state and can be skipped.
 _FLASK_LOGIN_INTERNAL_KEYS = frozenset({'_id', '_fresh', '_remember', '_remember_seconds', 'user_id'})
+
+def _request_is_https():
+    proto = request.headers.get('X-Forwarded-Proto', 'http')
+    return request.headers.get('X-Forwarded-Scheme', proto) == 'https'
+
+
+def rotate_session_id():
+    """Issue a new session id for the current session (call right after login)."""
+    from flask import session as _session
+    rotate = getattr(_session, 'rotate', None)
+    if rotate:
+        rotate()
+
 
 class InMemorySessionInterface(SessionInterface):
     """Simple in-memory session interface that avoids file system issues"""
@@ -59,23 +82,47 @@ class InMemorySessionInterface(SessionInterface):
     
     def open_session(self, app, request):
         sid = request.cookies.get(app.config.get('SESSION_COOKIE_NAME', 'session'))
-        if not sid:
-            sid = str(uuid4())
-            return InMemorySession(sid=sid)
-        
-        # Return existing session or create new one if not found
-        if sid in self.session_store:
+        # Only adopt an id this server issued. An unknown id (one the client
+        # made up) gets a fresh one, so a planted cookie never becomes the
+        # session a victim later logs in on (session fixation).
+        if sid and sid in self.session_store:
             data, created = self.session_store[sid]
             data = pickle.loads(data)
             return InMemorySession(data, sid=sid, created=created)
-        return InMemorySession(sid=sid)
-    
+        return InMemorySession(sid=str(uuid4()))
+
+    # Cookie attributes come from the request, not from app.config: writing
+    # them into the shared config on every request let concurrent requests
+    # (different hosts / proxies) overwrite each other's values.
+    def get_cookie_domain(self, app):
+        try:
+            root_domain = get_root_domain(request.host)
+        except RuntimeError:
+            return None
+        return root_domain.strip('.') if root_domain else None
+
+    def get_cookie_secure(self, app):
+        return _request_is_https()
+
+    def get_cookie_samesite(self, app):
+        return 'None' if _request_is_https() else 'Lax'
+
     def save_session(self, app, session, response):
         domain = self.get_cookie_domain(app)
         path = self.get_cookie_path(app)
-        
+
+        # A rotated session leaves its old id behind; drop it so the old
+        # cookie value stops working.
+        old_sid = getattr(session, 'old_sid', None)
+        if old_sid:
+            self.session_store.pop(old_sid, None)
+            session.old_sid = None
+
         if not session:
             if session.modified:
+                # Logout / cleared session: also drop the server-side data,
+                # otherwise the old cookie keeps working.
+                self.session_store.pop(session.sid, None)
                 response.delete_cookie(
                     app.config.get('SESSION_COOKIE_NAME', 'session'),
                     domain=domain,
@@ -329,7 +376,7 @@ app.config['REMEMBER_COOKIE_SAMESITE'] = 'Lax'
 app.config['SESSION_COOKIE_NAME'] = 'session'
 app.config['SESSION_REFRESH_EACH_REQUEST'] = True
 app.config['SESSION_COOKIE_PATH'] = '/'
-app.config['SESSION_COOKIE_DOMAIN'] = None  # Let Flask determine the domain without leading period
+app.config['SESSION_COOKIE_DOMAIN'] = None  # Per-request domain/secure/samesite are computed in InMemorySessionInterface
 
 # Use a session directory that won't be used but needs to exist for Flask-Session to initialize
 app.config['SESSION_FILE_DIR'] = os.path.join(os.environ.get('USER_CONFIG', '/user/config'), 'flask_session_unused')
@@ -338,13 +385,30 @@ app.config['SESSION_FILE_THRESHOLD'] = 500
 
 # Use a persistent secret key
 secret_key_file = os.path.join(os.environ.get('USER_CONFIG', '/user/config'), 'secret_key')
-if os.path.exists(secret_key_file):
-    with open(secret_key_file, 'rb') as f:
-        app.secret_key = f.read()
-else:
-    app.secret_key = os.urandom(24)
-    with open(secret_key_file, 'wb') as f:
-        f.write(app.secret_key)
+
+
+def _load_or_create_secret_key(path):
+    """Read the secret key, creating it (mode 0600) if missing; tighten the
+    mode of an existing file."""
+    if os.path.exists(path):
+        try:
+            os.chmod(path, 0o600)
+        except OSError:
+            pass  # e.g. read-only mount or Windows; the key is still usable
+        with open(path, 'rb') as f:
+            return f.read()
+    key = os.urandom(24)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, 'wb') as f:
+        f.write(key)
+    return key
+
+
+app.secret_key = _load_or_create_secret_key(secret_key_file)
+
+# Reject request bodies over 64 MiB (largest legitimate uploads are overlay
+# images, torrent files and settings/versions JSON).
+app.config['MAX_CONTENT_LENGTH'] = 64 * 1024 * 1024
 
 # Initialize Flask-Session first (required for compatibility)
 from flask_session import Session
@@ -396,28 +460,6 @@ def initialize_app():
             logging.info(f"Generated API tokens for {len(users_without_token)} existing user(s)")
         create_default_admin()
 
-
-@app.before_request
-def configure_session():
-    proto = request.headers.get('X-Forwarded-Proto', 'http')
-    scheme = request.headers.get('X-Forwarded-Scheme', proto)
-    root_domain = get_root_domain(request.host)
-    
-    if root_domain:
-        app.config['SESSION_COOKIE_DOMAIN'] = root_domain.strip('.')
-    else:
-        app.config['SESSION_COOKIE_DOMAIN'] = None
-    
-    is_secure = (scheme == 'https')
-    app.config['SESSION_COOKIE_SECURE'] = is_secure
-    app.config['REMEMBER_COOKIE_SECURE'] = is_secure
-    
-    if is_secure:
-        app.config['SESSION_COOKIE_SAMESITE'] = 'None'
-        app.config['REMEMBER_COOKIE_SAMESITE'] = 'None'
-    else:
-        app.config['SESSION_COOKIE_SAMESITE'] = 'Lax'
-        app.config['REMEMBER_COOKIE_SAMESITE'] = 'Lax'
 
 @app.after_request
 def add_security_headers(response):
