@@ -244,6 +244,8 @@ class PremiumizeProvider(DebridProvider):
 
     # ── Add torrent ─────────────────────────────────────────────────────────
 
+    _ADD_POLL_BUDGET = 30  # seconds add_torrent waits for a transfer to finish
+
     def add_torrent(
         self,
         magnet_link: Optional[str] = None,
@@ -279,26 +281,38 @@ class PremiumizeProvider(DebridProvider):
                     self._cached_torrent_ids[h.lower()] = transfer_id
                     self._all_torrent_ids[h.lower()]    = transfer_id
 
-            # Poll up to 30s for completion
+            # Poll for completion for up to _ADD_POLL_BUDGET seconds. Every poll
+            # lists all transfers, so back off (1s, 2s, 4s, ...) instead of
+            # hammering the endpoint once a second.
             finished_transfer = None
-            for attempt in range(30):
+            poll_start = time.monotonic()
+            delay = 1.0
+            attempt = 0
+            while True:
+                attempt += 1
                 transfers = self._list_transfers_raw()
                 current = next((t for t in transfers if str(t.get('id', '')) == transfer_id), None)
-                if not current:
-                    time.sleep(1)
-                    continue
-                raw_status = (current.get('status') or '').lower()
-                logger.debug(f"Premiumize transfer {transfer_id} status={raw_status} attempt={attempt+1}")
-                if raw_status in ('error', 'deleted', 'timeout'):
-                    raise TorrentAdditionError(
-                        f"Premiumize transfer failed: {current.get('message') or raw_status}")
-                if raw_status in ('finished', 'seeding'):
-                    logger.info(f"Premiumize transfer {transfer_id} ready after {attempt+1}s")
-                    finished_transfer = current
+                if current:
+                    raw_status = (current.get('status') or '').lower()
+                    logger.debug(f"Premiumize transfer {transfer_id} status={raw_status} attempt={attempt}")
+                    if raw_status in ('error', 'deleted', 'timeout'):
+                        reason = current.get('message') or raw_status
+                        # Don't leave a dead transfer on the account.
+                        try:
+                            self.remove_torrent(transfer_id, f"Transfer failed while adding: {reason}")
+                        except Exception as cleanup_err:
+                            logger.warning(f"Premiumize could not delete failed transfer {transfer_id}: {cleanup_err}")
+                        raise TorrentAdditionError(f"Premiumize transfer failed: {reason}")
+                    if raw_status in ('finished', 'seeding'):
+                        logger.info(f"Premiumize transfer {transfer_id} ready after {time.monotonic() - poll_start:.0f}s")
+                        finished_transfer = current
+                        break
+                remaining = self._ADD_POLL_BUDGET - (time.monotonic() - poll_start)
+                if remaining <= 0:
+                    logger.warning(f"Premiumize transfer {transfer_id} not finished after {self._ADD_POLL_BUDGET}s — handing to checking queue")
                     break
-                time.sleep(1)
-            else:
-                logger.warning(f"Premiumize transfer {transfer_id} not finished after 30s — handing to checking queue")
+                time.sleep(min(delay, remaining))
+                delay = min(delay * 2, 8.0)
 
             # Enrich torrent tracking record with debrid info + file list
             hash_for_tracking = None
