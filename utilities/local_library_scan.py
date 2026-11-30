@@ -1148,7 +1148,16 @@ def _additional_video_files(all_video_files: List[str], primary_file: str) -> Li
     """
     from debrid.common.utils import is_unwanted_file
     others = [f for f in all_video_files if f != primary_file]
-    skipped = [f for f in others if is_unwanted_file(os.path.basename(f))]
+    primary_stem = os.path.splitext(os.path.basename(primary_file or ''))[0].lower()
+
+    def _is_sample_of_primary(path):
+        # "sample-<primary name>" / "<primary name>-sample" (any of - . _ space):
+        # the release's own sample, whatever the title words look like.
+        stem = os.path.splitext(os.path.basename(path))[0].lower()
+        stripped = re.sub(r'^sample[-._ ]+|[-._ ]+sample$', '', stem)
+        return bool(primary_stem) and stripped != stem and stripped == primary_stem
+
+    skipped = [f for f in others if is_unwanted_file(os.path.basename(f)) or _is_sample_of_primary(f)]
     if skipped:
         logging.info(f"[MultiFile] Skipping sample/trailer file(s): {[os.path.basename(f) for f in skipped]}")
     return [f for f in others if f not in skipped]
