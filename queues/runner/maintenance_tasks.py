@@ -423,17 +423,25 @@ class MaintenanceTasks:
             items_to_delete_filepath = set()
             checking_dupes_to_delete = set()
 
-            for pair in reconciliation_pairs:
-                # The row that actually holds the file (location_on_disk / collected_at
-                # set) must be the one kept: deleting it as the "duplicate" loses the
-                # file metadata. When the matching row holds the file and the Checking
-                # row does not, the Checking row is the redundant copy — verify that
-                # before promoting it.
-                # Only a Collected/Upgrading row really holds the file: a row sent back to
-                # Wanted/Sleeping can keep stale location_on_disk/collected_at values.
-                # A user's own re-request / manual replace is the copy they asked for: keep
-                # the old promote-Checking path for it (the replace cleanup then handles the
-                # old row) instead of dropping the replacement as a redundant duplicate.
+            def _pair_decision(pair):
+                """What one pair implies for its Checking row:
+                'delete_checking'  — the matching row holds the shared file and the
+                                     Checking row is a redundant same-episode copy
+                'collect_checking' — the matching row holds the shared pack file of
+                                     another episode: coalesce, keep the holder
+                'promote'          — old path: the Checking row becomes Collected
+                                     and the matching row is deleted
+                The row that actually holds the file (location_on_disk / collected_at
+                set) must be the one kept: deleting it as the "duplicate" loses the
+                file metadata. When the matching row holds the file and the Checking
+                row does not, the Checking row is the redundant copy — verify that
+                before promoting it.
+                Only a Collected/Upgrading row really holds the file: a row sent back to
+                Wanted/Sleeping can keep stale location_on_disk/collected_at values.
+                A user's own re-request / manual replace is the copy they asked for: keep
+                the old promote-Checking path for it (the replace cleanup then handles the
+                old row) instead of dropping the replacement as a redundant duplicate.
+                """
                 checking_user_initiated = (
                     pair['checking_content_source'] in ('content_requester', 'Magnet_Assigner')
                     or bool(pair['checking_manual_replace']) or bool(pair['matching_manual_replace'])
@@ -445,22 +453,42 @@ class MaintenanceTasks:
                 if matching_holds_file and not checking_holds_file:
                     same_episode = (pair['checking_season_number'] == pair['matching_season_number']
                                     and pair['checking_episode_number'] == pair['matching_episode_number'])
-                    if same_episode:
+                    return 'delete_checking' if same_episode else 'collect_checking'
+                return 'promote'
+
+            # One Checking row can pair with several matching rows over the same
+            # shared file. Decide the row once: a file-holder pair outranks the
+            # promote path — otherwise the row ends up promoted to Collected next
+            # to the real holder, and the matching rows only its promote pairs
+            # condemned are deleted as "true duplicates" of a row that is itself
+            # being deleted.
+            checking_ids_file_holder_wins = {
+                pair['checking_id'] for pair in reconciliation_pairs
+                if _pair_decision(pair) == 'delete_checking'
+            }
+
+            for pair in reconciliation_pairs:
+                decision = _pair_decision(pair)
+                if pair['checking_id'] in checking_ids_file_holder_wins:
+                    if decision == 'delete_checking' and pair['checking_id'] not in checking_dupes_to_delete:
                         reconciliation_logger.info(
                             f"File-based Reconciliation Found: shared file '{pair['filled_by_file']}'\n"
                             f"  - Keeping (holds the file): ID={pair['matching_id']}, Title='{pair['matching_title']}', State={pair['matching_state']}, Type={pair['matching_type']}\n"
                             f"  - Deleting (redundant Checking entry): ID={pair['checking_id']}, Title='{pair['checking_title']}', Type={pair['checking_type']}"
                         )
                         checking_dupes_to_delete.add(pair['checking_id'])
-                    else:
-                        # Different episode of the same pack file: coalesce the Checking
-                        # row onto the shared file and keep the file-holder untouched.
-                        reconciliation_logger.info(
-                            f"File-based Reconciliation Found: shared file '{pair['filled_by_file']}'\n"
-                            f"  - Keeping (holds the file): ID={pair['matching_id']}, Title='{pair['matching_title']}', State={pair['matching_state']}, Type={pair['matching_type']}\n"
-                            f"  - Marking Collected (Checking pack sibling): ID={pair['checking_id']}, Title='{pair['checking_title']}', Type={pair['checking_type']}"
-                        )
-                        items_to_update.append(pair['checking_id'])
+                    # This row's other pairs are moot: it is a redundant copy of the
+                    # file holder, so they neither promote it nor delete their match.
+                    continue
+                if decision == 'collect_checking':
+                    # Different episode of the same pack file: coalesce the Checking
+                    # row onto the shared file and keep the file-holder untouched.
+                    reconciliation_logger.info(
+                        f"File-based Reconciliation Found: shared file '{pair['filled_by_file']}'\n"
+                        f"  - Keeping (holds the file): ID={pair['matching_id']}, Title='{pair['matching_title']}', State={pair['matching_state']}, Type={pair['matching_type']}\n"
+                        f"  - Marking Collected (Checking pack sibling): ID={pair['checking_id']}, Title='{pair['checking_title']}', Type={pair['checking_type']}"
+                    )
+                    items_to_update.append(pair['checking_id'])
                     continue
                 reconciliation_logger.info(
                     f"File-based Reconciliation Found: shared file '{pair['filled_by_file']}'\n"
