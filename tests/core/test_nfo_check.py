@@ -51,6 +51,19 @@ class CheckShowTests(unittest.TestCase):
         self.assertEqual(r['wrong'][0]['plex'], 'Gohan the Teacher!')
         self.assertEqual([m['episode'] for m in r['missing']], ['S09E09'])
 
+    def test_neighbour_of_a_two_parter_is_wrong(self):
+        """Same air date, but Plex shows the next part's title at this number."""
+        rows = [{'imdb_id': 'tt1', 'season_number': 8, 'episode_number': e, 'episode_title': t,
+                 'release_date': '2006-03-11', 'location_on_disk': self.rows[0]['location_on_disk']}
+                for e, t in ((29, 'Deceit and Assist'), (30, 'Rhapsody in Drew'))]
+        plex = Show([Ep(8, 29, 'Hi Ho Silver Wind! (1)', '2006-03-11'),
+                     Ep(8, 30, 'Deceit and Assist (2)', '2006-03-11'),
+                     Ep(8, 31, 'Rhapsody in Drew (3)', '2006-03-11')])
+        with mock.patch.object(nw, '_episode_rows', return_value=rows), \
+                mock.patch('utilities.plex_order_metadata._plex_show', return_value=(plex, None)):
+            r = nfo_check.check_show('tt1')
+        self.assertEqual((r['right'], [w['episode'] for w in r['wrong']]), (0, ['S08E29', 'S08E30']))
+
     def test_show_not_in_plex(self):
         with mock.patch('utilities.plex_order_metadata._plex_show', return_value=(None, 'show not in Plex yet')):
             self.assertEqual(nfo_check.check_show('tt1')['error'], 'show not in Plex yet')
