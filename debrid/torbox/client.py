@@ -618,36 +618,53 @@ class TorboxProvider(DebridProvider):
             logging.error(f"Error listing Torbox torrents: {str(e)}")
             return []
 
+    @staticmethod
+    def _delete_already_gone(err: Any) -> bool:
+        """True when a delete error just says the torrent no longer exists."""
+        text = str(err or '').lower()
+        return any(marker in text for marker in ('404', 'not found', 'not_found', 'does not exist', 'no such'))
+
     def remove_torrent(self, torrent_id: str, removal_reason: Optional[str] = None) -> bool:
+        """Delete a torrent. Returns True once it is gone (including "already gone").
+
+        Any other failure raises ProviderUnavailableError, like Real-Debrid, AllDebrid
+        and Premiumize, so callers never report a removal that did not happen."""
+        # queued: handles are not yet in mylist - nothing to remove
+        if str(torrent_id).startswith('queued:'):
+            logging.debug(f"[Torbox] Skipping remove for queued handle {torrent_id}")
+            return True
+
         hash_value = None
         try:
-            # queued: handles are not yet in mylist — nothing to remove
-            if str(torrent_id).startswith('queued:'):
-                logging.debug(f"[Torbox] Skipping remove for queued handle {torrent_id}")
-                return True
-
             info = self.get_torrent_info(torrent_id)
             if info:
                 hash_value = info.get('hash', '').lower()
+        except Exception as e:
+            logging.debug(f"[Torbox] Could not read hash before removing {torrent_id}: {e}")
 
+        try:
             make_request(
                 'POST',
                 '/torrents/controltorrent',
                 self.api_key,
                 json_data={'operation': 'delete', 'torrent_id': int(torrent_id)},
             )
+        except Exception as e:
+            if not self._delete_already_gone(e):
+                logging.error(f"Error removing Torbox torrent {torrent_id}: {str(e)}")
+                raise ProviderUnavailableError(f"Torbox delete of {torrent_id} failed: {e}") from e
 
-            self.update_status(torrent_id, TorrentStatus.REMOVED)
-            if hash_value:
+        self.update_status(torrent_id, TorrentStatus.REMOVED)
+        if hash_value:
+            try:
                 from database.torrent_tracking import mark_torrent_removed
                 mark_torrent_removed(hash_value, removal_reason or "Manual removal")
-                self._cached_torrent_ids.pop(hash_value, None)
-                self._cached_torrent_titles.pop(hash_value, None)
-                self._all_torrent_ids.pop(hash_value, None)
-            return True
-        except Exception as e:
-            logging.error(f"Error removing Torbox torrent {torrent_id}: {str(e)}", exc_info=True)
-            return False
+            except Exception as e:
+                logging.warning(f"[Torbox] Removed {torrent_id} but could not record it: {e}")
+            self._cached_torrent_ids.pop(hash_value, None)
+            self._cached_torrent_titles.pop(hash_value, None)
+            self._all_torrent_ids.pop(hash_value, None)
+        return True
 
     def cleanup(self) -> None:
         try:

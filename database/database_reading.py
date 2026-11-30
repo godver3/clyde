@@ -98,19 +98,26 @@ def search_tv_shows(search_term):
     return items
 
 @trace_memory_usage
-def get_all_media_items(state=None, media_type=None, imdb_id=None, tmdb_id=None, limit: Optional[int] = None, columns: Optional[List[str]] = None):
+def get_all_media_items(state=None, media_type=None, imdb_id=None, tmdb_id=None, limit: Optional[int] = None, columns: Optional[List[str]] = None, raise_on_error: bool = False):
     """
     Retrieves all media items matching the criteria and returns them as a list.
     This function is a wrapper around stream_all_media_items for backward compatibility.
     It can be memory-intensive for large datasets.
+
+    With raise_on_error=True a failed query raises instead of returning [], so a
+    caller that mirrors the table (Checking/Upgrading update()) can tell an
+    error apart from an empty result.
     """
-    return list(stream_all_media_items(state, media_type, imdb_id, tmdb_id, limit, columns))
+    return list(stream_all_media_items(state, media_type, imdb_id, tmdb_id, limit, columns, raise_on_error))
 
 @trace_memory_usage
-def stream_all_media_items(state=None, media_type=None, imdb_id=None, tmdb_id=None, limit: Optional[int] = None, columns: Optional[List[str]] = None):
+def stream_all_media_items(state=None, media_type=None, imdb_id=None, tmdb_id=None, limit: Optional[int] = None, columns: Optional[List[str]] = None, raise_on_error: bool = False):
     """
     A generator that streams media items from the database one by one.
     This is memory-efficient and suitable for large datasets.
+
+    By default a query error is logged and the generator ends empty. Pass
+    raise_on_error=True to have the error re-raised instead.
     """
     conn = None
     try:
@@ -153,7 +160,9 @@ def stream_all_media_items(state=None, media_type=None, imdb_id=None, tmdb_id=No
             logging.debug(f"Failed Query: {query}, Params: {params}")
         except NameError:
             logging.debug("Query and params were not available at the time of error.")
-        # An empty generator will be returned implicitly on error after this
+        if raise_on_error:
+            raise
+        # Otherwise the generator simply ends, yielding nothing
     finally:
         if conn:
             conn.close()

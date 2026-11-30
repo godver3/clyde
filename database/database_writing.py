@@ -341,8 +341,56 @@ def update_release_date_and_state(
         if conn:
             conn.close()
     
-@retry_on_db_lock()
 def update_media_item_state(item_id, state, skip_state_change_hook=False, **kwargs):
+    # The DB write is retried on lock errors; the post-processing hooks
+    # (scripts, subtitles, CineSync) are not. They used to run inside the retried
+    # function, so a lock error raised from a hook re-ran the write and the hooks.
+    optional_fields = [
+        'filled_by_title',
+        'filled_by_magnet',
+        'filled_by_file',
+        'filled_by_torrent_id',
+        'scrape_results',
+        'version',
+        'resolution',
+        'upgrading_from',
+        'debrid_folder_name',
+        'original_filename',
+        'debrid_provider',
+    ]
+    written = _write_media_item_state(item_id, state, optional_fields, kwargs)
+    if written is None:
+        return None
+    item_dict, old_state = written
+    if item_dict is None:
+        return None
+
+    try:
+        log_state_change(item_dict, old_state)
+
+        # Handle post-processing based on state. Callers that already ran
+        # handle_state_change() for this exact state transition themselves
+        # (e.g. checking_queue.py, after local_library_scan.py's explicit
+        # call) pass skip_state_change_hook=True to avoid double-running
+        # CineSync, the subtitle downloader, and any custom post-processing
+        # script for the same item in the same cycle.
+        if not skip_state_change_hook and state in ('Collected', 'Upgrading'):
+            handle_state_change(item_dict)
+    except Exception as e:
+        # The row is already committed; a failing hook must not look like a failed write.
+        logging.error(f"Post-processing after state change of item {item_id} to {state} failed: {e}", exc_info=True)
+
+    logging.debug(f"Updated media item (ID: {item_id}) state to {state}")
+    return item_dict
+
+
+@retry_on_db_lock()
+def _write_media_item_state(item_id, state, optional_fields, kwargs):
+    """The retried DB part of update_media_item_state.
+
+    Returns (updated row as a dict or None, previous state), or None when the
+    write failed.
+    """
     conn = get_db_connection()
     try:
         conn.execute('BEGIN TRANSACTION')
@@ -356,19 +404,6 @@ def update_media_item_state(item_id, state, skip_state_change_hook=False, **kwar
         old_state_row = conn.execute('SELECT state FROM media_items WHERE id = ?', (item_id,)).fetchone()
 
         # Add optional fields to the query if they are provided
-        optional_fields = [
-            'filled_by_title',
-            'filled_by_magnet',
-            'filled_by_file',
-            'filled_by_torrent_id',
-            'scrape_results',
-            'version',
-            'resolution',
-            'upgrading_from',
-            'debrid_folder_name',
-            'original_filename',
-            'debrid_provider',
-        ]
         for field in optional_fields:
             if field in kwargs:
                 query += f", {field} = ?"
@@ -393,50 +428,31 @@ def update_media_item_state(item_id, state, skip_state_change_hook=False, **kwar
         # Get updated item for post-processing (while still in transaction)
         updated_item_row = conn.execute('SELECT * FROM media_items WHERE id = ?', (item_id,)).fetchone()
 
-        # Commit BEFORE post-processing to release lock quickly
         conn.commit()
 
-        # Post-processing AFTER commit (lock is released)
-        if updated_item_row:
-            item_dict = dict(updated_item_row)
-            log_state_change(item_dict, old_state_row['state'] if old_state_row else None)
-
-            # Handle post-processing based on state. Callers that already ran
-            # handle_state_change() for this exact state transition themselves
-            # (e.g. checking_queue.py, after local_library_scan.py's explicit
-            # call) pass skip_state_change_hook=True to avoid double-running
-            # CineSync, the subtitle downloader, and any custom post-processing
-            # script for the same item in the same cycle.
-            if not skip_state_change_hook:
-                if state == 'Collected':
-                    handle_state_change(item_dict)
-                elif state == 'Upgrading':
-                    handle_state_change(item_dict)
-
-        logging.debug(f"Updated media item (ID: {item_id}) state to {state}")
-
-        return dict(updated_item_row) if updated_item_row else None
+        old_state = old_state_row['state'] if old_state_row else None
+        return (dict(updated_item_row) if updated_item_row else None), old_state
 
     except sqlite3.OperationalError as e:
-        logging.debug(f"OperationalError in update_media_item_state for item ID {item_id}: {e}. Handing over to retry_on_db_lock.")
+        logging.debug(f"OperationalError in _write_media_item_state for item ID {item_id}: {e}. Handing over to retry_on_db_lock.")
         try:
             if conn: conn.rollback()
         except Exception as rb_ex:
-            logging.error(f"Rollback failed in update_media_item_state after OperationalError: {rb_ex}")
+            logging.error(f"Rollback failed in _write_media_item_state after OperationalError: {rb_ex}")
         raise
     except sqlite3.Error as e:
         logging.error(f"SQLite error updating media item (ID: {item_id}): {str(e)}")
         try:
             if conn: conn.rollback()
         except Exception as rb_ex:
-            logging.error(f"Rollback failed in update_media_item_state after sqlite3.Error: {rb_ex}")
+            logging.error(f"Rollback failed in _write_media_item_state after sqlite3.Error: {rb_ex}")
         return None
     except Exception as e:
         logging.error(f"Error updating media item (ID: {item_id}): {str(e)}")
         try:
             if conn: conn.rollback()
         except Exception as rb_ex:
-            logging.error(f"Rollback failed in update_media_item_state after non-Operational error: {rb_ex}")
+            logging.error(f"Rollback failed in _write_media_item_state after non-Operational error: {rb_ex}")
         return None
     finally:
         if conn:
@@ -1221,14 +1237,46 @@ def update_version_for_items(old_version_id: str, new_version_id: str | None) ->
         conn.close()
 
 
-@retry_on_db_lock()
-def update_media_items_state_batch(item_ids: List[int], state: str, **kwargs):
+# Stay well under SQLite's bound-variable limit (999 on older builds) once the
+# SET parameters are counted.
+_STATE_BATCH_CHUNK = 500
+
+
+def update_media_items_state_batch(item_ids: List[int], state: str, **kwargs) -> bool:
     """Update the state of multiple media items in a single transaction.
-    
+
     Args:
         item_ids: List of item IDs to update
         state: New state for all items
         **kwargs: Additional fields to update
+
+    Returns:
+        True if every item was updated, False if the write failed (nothing was
+        committed in that case).
+    """
+    item_ids = list(item_ids)
+    if not item_ids:
+        return True
+    updated_items = _write_media_items_state_batch(item_ids, state, **kwargs)
+    if updated_items is None:
+        return False
+    if state in ('Collected', 'Upgrading'):
+        for item_dict in updated_items:
+            try:
+                handle_state_change(item_dict)
+            except Exception as e:
+                logging.error(f"Post-processing after batch state change of item {item_dict.get('id')} to {state} failed: {e}", exc_info=True)
+    logging.info(f"Batch updated {len(item_ids)} items to state {state}")
+    return True
+
+
+@retry_on_db_lock()
+def _write_media_items_state_batch(item_ids: List[int], state: str, **kwargs):
+    """The retried DB part of update_media_items_state_batch.
+
+    One transaction; the IN list is chunked so a large batch cannot hit
+    "too many SQL variables". Returns the updated rows as dicts, or None on
+    failure.
     """
     conn = get_db_connection()
     try:
@@ -1245,7 +1293,7 @@ def update_media_items_state_batch(item_ids: List[int], state: str, **kwargs):
         optional_fields = ['filled_by_title', 'filled_by_magnet', 'filled_by_file',
                          'filled_by_torrent_id', 'scrape_results', 'version',
                          'resolution', 'upgrading_from', 'debrid_folder_name']
-        
+
         for field in kwargs:
             if field in optional_fields:
                 query += f", {field} = ?"
@@ -1254,24 +1302,15 @@ def update_media_items_state_batch(item_ids: List[int], state: str, **kwargs):
                     value = json.dumps(value) if value else None
                 base_params.append(value)
 
-        # Complete the query with ID list
-        placeholders = ','.join('?' * len(item_ids))
-        query += f" WHERE id IN ({placeholders})"
-        params = base_params + item_ids
-
-        # Execute the batch update
-        conn.execute(query, params)
+        updated_items = []
+        for i in range(0, len(item_ids), _STATE_BATCH_CHUNK):
+            chunk = item_ids[i:i + _STATE_BATCH_CHUNK]
+            placeholders = ','.join('?' * len(chunk))
+            conn.execute(f"{query} WHERE id IN ({placeholders})", base_params + chunk)
+            rows = conn.execute(f'SELECT * FROM media_items WHERE id IN ({placeholders})', chunk).fetchall()
+            updated_items.extend(dict(row) for row in rows)
         conn.commit()
-
-        # Get updated items for post-processing
-        for item_id in item_ids:
-            updated_item = conn.execute('SELECT * FROM media_items WHERE id = ?', (item_id,)).fetchone()
-            if updated_item:
-                item_dict = dict(updated_item)
-                if state in ['Collected', 'Upgrading']:
-                    handle_state_change(item_dict)
-
-        logging.info(f"Batch updated {len(item_ids)} items to state {state}")
+        return updated_items
     except sqlite3.OperationalError as e:
         logging.debug(f"OperationalError in update_media_items_state_batch: {e}. Handing over to retry_on_db_lock.")
         try:
@@ -1285,14 +1324,14 @@ def update_media_items_state_batch(item_ids: List[int], state: str, **kwargs):
             if conn: conn.rollback()
         except Exception as rb_ex:
             logging.error(f"Rollback failed in update_media_items_state_batch after sqlite3.Error: {rb_ex}")
-        # This function does not return a value, so no return here on error.
+        return None
     except Exception as e:
         logging.error(f"Unexpected error in batch state update: {str(e)}")
         try:
             if conn: conn.rollback()
         except Exception as rb_ex:
             logging.error(f"Rollback failed in update_media_items_state_batch after Exception: {rb_ex}")
-        # This function does not return a value, so no return here on error.
+        return None
     finally:
         if conn:
             conn.close()

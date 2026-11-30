@@ -139,7 +139,15 @@ class APSchedulerMaxInstancesWarningFilter(logging.Filter):
 class ExcludeFilter(logging.Filter):
     def filter(self, record):
         # Exclude logs from specific files and profiling messages
-        if record.filename == 'rules.py' or record.filename == 'rebulk.py' or record.filename == 'processors.py' or 'profiling' in record.msg.lower():
+        if record.filename == 'rules.py' or record.filename == 'rebulk.py' or record.filename == 'processors.py':
+            return False
+        # record.msg need not be a str (logging.info(some_dict) is legal), and a
+        # filter that raises takes the log call down with it.
+        try:
+            text = record.getMessage()
+        except Exception:
+            text = str(record.msg)
+        if 'profiling' in text.lower():
             return False
             
         # Exclude Flask application context error during startup
