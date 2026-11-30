@@ -47,11 +47,27 @@ class MissingTorrentUpgradeFallbackTests(unittest.TestCase):
         self.update = upd
         return q, qm
 
-    def test_restore_failure_reverts_to_collected_and_leaves_queue(self):
-        item = _item()
+    def test_restore_failure_puts_the_old_copy_back(self):
+        item = _item(upgrading_from='Show.S01E01.720p.mkv', upgrading_from_torrent_id='RD_OLD',
+                     upgrading_from_version='720p', filled_by_file='Show.S01E01.2160p.mkv')
         q, qm = self._run(item, restored=False)
         qm.move_to_wanted.assert_not_called()
-        self.update.assert_called_once_with(1, state='Collected', upgrading=False, upgrading_from=None)
+        self.update.assert_called_once()
+        args, kwargs = self.update.call_args
+        self.assertEqual(args, (1,))
+        self.assertEqual(kwargs['state'], 'Collected')
+        self.assertEqual(kwargs['filled_by_file'], 'Show.S01E01.720p.mkv')
+        self.assertEqual(kwargs['filled_by_torrent_id'], 'RD_OLD')
+        self.assertEqual(kwargs['version'], '720p')
+        self.assertIsNone(kwargs['filled_by_magnet'])
+        self.assertIsNone(kwargs['upgrading_from'])
+        self.assertEqual(q.items, [])
+
+    def test_restore_failure_without_the_old_file_goes_to_wanted(self):
+        item = _item()
+        q, qm = self._run(item, restored=False)
+        qm.move_to_wanted.assert_called_once_with(item, 'Checking')
+        self.update.assert_not_called()
         self.assertEqual(q.items, [])
 
     def test_restore_success_does_not_use_fallback(self):
@@ -60,8 +76,8 @@ class MissingTorrentUpgradeFallbackTests(unittest.TestCase):
         self.update.assert_not_called()
         self.assertEqual(q.items, [])
 
-    def test_item_is_never_sent_back_to_wanted(self):
-        q, qm = self._run(_item(state='Blacklisted'), restored=False)
+    def test_ghostlisted_item_without_old_file_is_not_moved(self):
+        q, qm = self._run(_item(ghostlisted=1), restored=False)
         qm.move_to_wanted.assert_not_called()
         self.assertEqual(q.items, [])
 

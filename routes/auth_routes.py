@@ -27,30 +27,44 @@ _login_failures = {}  # key -> deque of failure timestamps
 _login_failures_lock = threading.Lock()
 
 
-def _throttle_client_ip():
-    """The address to count failed logins against.
-
-    ProxyFix (x_for=1) puts the client's X-Forwarded-For into remote_addr, which a
-    client talking to Clyde directly can set to anything, a new value per attempt.
-    Trust it only when the connection itself comes from a private or loopback
-    address (a reverse proxy on the LAN or the same host); otherwise count against
-    the real socket address."""
-    import ipaddress
-    orig = (request.environ.get('werkzeug.proxy_fix.orig') or {}).get('REMOTE_ADDR')
-    peer = orig or request.remote_addr or ''
-    try:
-        peer_ip = ipaddress.ip_address(peer)
-        trusted_proxy = peer_ip.is_private or peer_ip.is_loopback
-    except ValueError:
-        trusted_proxy = False
-    return (request.remote_addr or '') if trusted_proxy else peer
+LOGIN_PEER_MAX_FAILURES = 50  # cap per connecting proxy/gateway, whatever it forwards
 
 
 def _login_keys(username):
-    ip = _throttle_client_ip()
-    keys = [('ip', ip)]
-    if username:
-        keys.append(('ip_user', ip, str(username).strip().lower()))
+    """(key, limit) pairs a failed login counts against.
+
+    ProxyFix (x_for=1) puts the client's X-Forwarded-For into remote_addr, which
+    anyone can set. A peer with a public address is a direct client: count against
+    its real address. A private/loopback peer is a reverse proxy or a shared
+    gateway (Docker NAT, LAN): with X-Forwarded-For, count against the forwarded
+    client; without it, every user behind the gateway shares that address, so only
+    address+username is locked (one attacker can't lock everyone out). Either way
+    the peer as a whole is capped at LOGIN_PEER_MAX_FAILURES, so cycling spoofed
+    X-Forwarded-For values through a trusted peer is still bounded."""
+    import ipaddress
+    orig = (request.environ.get('werkzeug.proxy_fix.orig') or {}).get('REMOTE_ADDR')
+    forwarded = request.remote_addr or ''
+    peer = orig or forwarded
+    user = str(username).strip().lower() if username else ''
+    try:
+        peer_ip = ipaddress.ip_address(peer)
+        behind_proxy = peer_ip.is_private or peer_ip.is_loopback
+    except ValueError:
+        behind_proxy = False
+
+    keys = []
+    if not behind_proxy:
+        keys.append((('ip', peer), LOGIN_MAX_FAILURES))
+        if user:
+            keys.append((('ip_user', peer, user), LOGIN_MAX_FAILURES))
+        return keys
+    if forwarded and forwarded != peer:
+        keys.append((('ip', forwarded), LOGIN_MAX_FAILURES))
+        if user:
+            keys.append((('ip_user', forwarded, user), LOGIN_MAX_FAILURES))
+    elif user:
+        keys.append((('ip_user', peer, user), LOGIN_MAX_FAILURES))
+    keys.append((('peer', peer), LOGIN_PEER_MAX_FAILURES))
     return keys
 
 
@@ -69,9 +83,9 @@ def _prune(key, now):
 def login_throttled(username):
     now = time.time()
     with _login_failures_lock:
-        for key in _login_keys(username):
+        for key, limit in _login_keys(username):
             q = _prune(key, now)
-            if q is not None and len(q) >= LOGIN_MAX_FAILURES:
+            if q is not None and len(q) >= limit:
                 return True
     return False
 
@@ -79,7 +93,7 @@ def login_throttled(username):
 def record_login_failure(username):
     now = time.time()
     with _login_failures_lock:
-        for key in _login_keys(username):
+        for key, _limit in _login_keys(username):
             _login_failures.setdefault(key, deque()).append(now)
         if len(_login_failures) > 5000:  # bound memory under a spray of usernames
             for key in list(_login_failures):
@@ -87,8 +101,13 @@ def record_login_failure(username):
 
 
 def clear_login_failures(username):
+    """A successful login clears that user's own address+username counter. The
+    address-wide counters stay: otherwise anyone with an account could reset their
+    limit by logging in to it between guesses at another account."""
     with _login_failures_lock:
-        _login_failures.pop(('ip_user', _throttle_client_ip(), str(username or '').strip().lower()), None)
+        for key, _limit in _login_keys(username):
+            if key[0] == 'ip_user':
+                _login_failures.pop(key, None)
 
 
 def reset_login_throttle():

@@ -135,14 +135,14 @@ def test_login_throttle_by_username_and_ip():
 
     app = Flask(__name__)
     ar.reset_login_throttle()
-    with app.test_request_context('/auth/login', environ_base={'REMOTE_ADDR': '10.0.0.5'}):
+    with app.test_request_context('/auth/login', environ_base={'REMOTE_ADDR': '93.184.216.34'}):
         for _ in range(ar.LOGIN_MAX_FAILURES - 1):
             ar.record_login_failure('Alice')
         assert not ar.login_throttled('alice')
         ar.record_login_failure('alice')
         assert ar.login_throttled('alice')
         assert ar.login_throttled('someone-else')  # same IP
-    with app.test_request_context('/auth/login', environ_base={'REMOTE_ADDR': '10.0.0.6'}):
+    with app.test_request_context('/auth/login', environ_base={'REMOTE_ADDR': '93.184.216.35'}):
         # Failures from another address never lock the account itself: the real
         # user (or admin) can still log in from their own IP.
         assert not ar.login_throttled('alice')
@@ -399,3 +399,54 @@ def test_webhook_token_schema_and_redaction():
     from routes.settings_routes.page import _redact_config_for_non_admin
     out = _redact_config_for_non_admin({'Webhooks': {'token': 's3cret'}})
     assert out['Webhooks']['token'] != 's3cret'
+
+
+
+def test_spoofing_forwarded_for_through_a_private_peer_is_capped():
+    # A LAN client (or anything behind a trusted-looking peer) cycling X-Forwarded-For
+    # still hits the per-peer cap.
+    from flask import Flask
+    from routes import auth_routes as ar
+
+    app = Flask(__name__)
+    ar.reset_login_throttle()
+    for n in range(ar.LOGIN_PEER_MAX_FAILURES):
+        env = {'REMOTE_ADDR': f'10.66.{n // 250}.{n % 250 + 1}',
+               'werkzeug.proxy_fix.orig': {'REMOTE_ADDR': '192.168.1.50'}}
+        with app.test_request_context('/auth/login', environ_base=env):
+            assert not ar.login_throttled('admin') or n >= ar.LOGIN_PEER_MAX_FAILURES
+            ar.record_login_failure('admin')
+    env = {'REMOTE_ADDR': '10.66.9.9', 'werkzeug.proxy_fix.orig': {'REMOTE_ADDR': '192.168.1.50'}}
+    with app.test_request_context('/auth/login', environ_base=env):
+        assert ar.login_throttled('admin')
+    ar.reset_login_throttle()
+
+
+def test_shared_gateway_without_forwarded_for_does_not_lock_other_users():
+    # Docker NAT / LAN gateway: every user arrives from the same private address.
+    from flask import Flask
+    from routes import auth_routes as ar
+
+    app = Flask(__name__)
+    ar.reset_login_throttle()
+    with app.test_request_context('/auth/login', environ_base={'REMOTE_ADDR': '172.17.0.1'}):
+        for _ in range(ar.LOGIN_MAX_FAILURES):
+            ar.record_login_failure('admin')
+        assert ar.login_throttled('admin')
+        assert not ar.login_throttled('ryan')   # other users behind the gateway can still log in
+    ar.reset_login_throttle()
+
+
+def test_successful_login_clears_only_that_users_counter():
+    from flask import Flask
+    from routes import auth_routes as ar
+
+    app = Flask(__name__)
+    ar.reset_login_throttle()
+    with app.test_request_context('/auth/login', environ_base={'REMOTE_ADDR': '93.184.216.40'}):
+        for _ in range(ar.LOGIN_MAX_FAILURES - 1):
+            ar.record_login_failure('admin')
+        ar.record_login_failure('requester1')
+        ar.clear_login_failures('requester1')   # attacker logs in to their own account
+        assert ar.login_throttled('admin')      # the address-wide count still applies
+    ar.reset_login_throttle()
