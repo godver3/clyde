@@ -46,17 +46,6 @@ def add_statistics_indexes():
             WHERE upgraded = 1 AND last_updated IS NOT NULL
         """)
         
-        # Index for collection counts
-        cursor.execute("""
-            CREATE INDEX IF NOT EXISTS idx_media_items_collected_counts
-            ON media_items (
-                type,
-                state,
-                imdb_id
-            )
-            WHERE state = 'Collected'
-        """)
-        
         conn.commit()
         #logging.info("Successfully added statistics indexes")
         
@@ -72,11 +61,8 @@ def add_search_performance_indexes():
     try:
         cursor = conn.cursor()
 
-        # Index for tmdb_id lookups (critical for live search status checks)
-        cursor.execute("""
-            CREATE INDEX IF NOT EXISTS idx_media_items_tmdb_id
-            ON media_items (tmdb_id)
-        """)
+        # tmdb_id / imdb_id / (tmdb_id,type,season,episode) lookups are served by the
+        # composite indexes below and in schema_management (see drop_redundant_media_items_indexes).
 
         # Composite index for tmdb_id + state (optimizes our batch status query)
         cursor.execute("""
@@ -84,24 +70,11 @@ def add_search_performance_indexes():
             ON media_items (tmdb_id, state)
         """)
 
-        # PHASE 1.3 (TV Episodes): Index for imdb_id lookups (critical for TV show queries)
-        cursor.execute("""
-            CREATE INDEX IF NOT EXISTS idx_media_items_imdb_id
-            ON media_items (imdb_id)
-        """)
-
         # PHASE 1.3 (TV Episodes): Composite index for episode queries
         # Optimizes: WHERE type = 'episode' AND imdb_id = ? AND season_number = ?
         cursor.execute("""
             CREATE INDEX IF NOT EXISTS idx_media_items_episode_lookup
             ON media_items (imdb_id, type, season_number, episode_number)
-        """)
-
-        # PHASE 1.3 (TV Episodes): Composite index for TMDB episode queries
-        # Optimizes: WHERE type = 'episode' AND tmdb_id = ? AND season_number = ?
-        cursor.execute("""
-            CREATE INDEX IF NOT EXISTS idx_media_items_tmdb_episode_lookup
-            ON media_items (tmdb_id, type, season_number, episode_number)
         """)
 
         # Overlay and Plex tasks look items up by ms_item_id (31 call sites); without an
@@ -155,6 +128,38 @@ def add_statistics_composite_indexes():
     finally:
         conn.close()
 
+# Indexes on media_items that are a strict left prefix of (or a partial duplicate of) another
+# index, so the planner serves the same queries from the wider one. Each was checked with
+# EXPLAIN QUERY PLAN on a 50k-row table, with and without sqlite_stat1 (the app never runs
+# ANALYZE). Deliberately kept despite looking redundant:
+#   idx_media_items_collected_at    - serves ORDER BY collected_at DESC LIMIT n; without it that
+#                                     becomes a full scan + sort (0.2 ms -> 9 ms)
+#   idx_media_items_state_ghostlisted - without ANALYZE stats the planner can't skip-scan
+#                                     idx_library_covering, so state+ghostlisted lookups go 0.03 -> 5 ms
+REDUNDANT_MEDIA_ITEMS_INDEXES = (
+    'idx_media_items_imdb_id',                # prefix of idx_media_items_episode_lookup / imdb_type_*
+    'idx_media_items_tmdb_id',                # prefix of idx_media_items_tmdb_state / tmdb_type_*
+    'idx_media_items_state',                  # prefix of idx_media_items_state_title / state_collected_at
+    'idx_media_items_type',                   # prefix of idx_media_items_type_title / type_collected_at
+    'idx_media_items_tmdb_episode_lookup',    # prefix of idx_media_items_tmdb_type_ep_info
+    'idx_media_items_collected_counts',       # partial duplicate of idx_media_items_type_state_imdb
+)
+
+
+def drop_redundant_media_items_indexes():
+    """Drop media_items indexes made redundant by a wider index (idempotent)."""
+    conn = get_db_connection()
+    try:
+        for name in REDUNDANT_MEDIA_ITEMS_INDEXES:
+            conn.execute(f"DROP INDEX IF EXISTS {name}")
+        conn.commit()
+    except Exception as e:
+        logging.error(f"Error dropping redundant media_items indexes: {str(e)}")
+        conn.rollback()
+    finally:
+        conn.close()
+
+
 def add_database_page_indexes():
     """Add indexes to optimize database page filtering and sorting (Phase 1.3)"""
     from database import get_db_connection
@@ -163,8 +168,6 @@ def add_database_page_indexes():
         cursor = conn.cursor()
 
         # Individual column indexes for filtering
-        cursor.execute("CREATE INDEX IF NOT EXISTS idx_media_items_state ON media_items (state)")
-        cursor.execute("CREATE INDEX IF NOT EXISTS idx_media_items_type ON media_items (type)")
         cursor.execute("CREATE INDEX IF NOT EXISTS idx_media_items_content_source ON media_items (content_source) WHERE content_source IS NOT NULL")
         cursor.execute("CREATE INDEX IF NOT EXISTS idx_media_items_version ON media_items (version) WHERE version IS NOT NULL")
         cursor.execute("CREATE INDEX IF NOT EXISTS idx_media_items_ghostlisted ON media_items (ghostlisted, state) WHERE ghostlisted = FALSE OR ghostlisted IS NULL")
