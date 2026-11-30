@@ -234,6 +234,13 @@ def sync_emby():
 
         for item in items:
             user_data = item.get('UserData') or {}
+            if not user_data.get('LastPlayedDate'):
+                # Emby 4.10 leaves LastPlayedDate (and PlayCount) out of list responses;
+                # the item itself still has them (seen on a test server 2026-11-30)
+                try:
+                    user_data = get(f"/Users/{uid}/Items/{item['Id']}").get('UserData') or user_data
+                except Exception:
+                    pass
             watched_at = _emby_date(user_data.get('LastPlayedDate'))
             count = user_data.get('PlayCount') or 1
             if item.get('Type') == 'Movie':

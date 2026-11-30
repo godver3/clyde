@@ -125,6 +125,28 @@ class ViewerHistoryTest(unittest.TestCase):
         self.assertEqual(plays['82728'][:4], ('tv', '82728', None, 'Bluey'))
         self.assertEqual(plays['14160'][0], 'movie')
 
+    def test_emby_list_without_play_date_reads_the_item(self):
+        # Emby 4.10 leaves LastPlayedDate out of list responses; the item has it
+        class EmbyNoListDates(FakeEmbySession):
+            def get(self, url, params=None, timeout=None):
+                path = url.split(':8096', 1)[1]
+                if path == '/System/Info/Public':
+                    return FakeResponse({'ProductName': 'Emby Server'})
+                if path == '/Users/u2/Items' and not (params or {}).get('Ids'):
+                    return FakeResponse({'Items': [{'Id': 'm9', 'Type': 'Movie', 'Name': 'Heat',
+                                                    'ProviderIds': {'Tmdb': '949'},
+                                                    'UserData': {'Played': True, 'PlayCount': 0}}]})
+                if path == '/Users/u2/Items/m9':
+                    return FakeResponse({'UserData': {'Played': True, 'PlayCount': 2,
+                                                      'LastPlayedDate': '2025-10-26T12:00:00.0000000Z'}})
+                return super().get(url, params, timeout)
+        self.settings = {('Debug', 'emby_jellyfin_url'): 'http://em:8096/', ('Debug', 'emby_jellyfin_token'): 'k'}
+        with patch.object(vh.requests, 'Session', EmbyNoListDates):
+            vh.sync_emby()
+        row = {r[1]: r for r in vh.get_plays('emby:u2')}['949']
+        self.assertEqual(row[4], '2025-10-26 12:00:00')
+        self.assertEqual(row[5], 2)
+
     def test_unconfigured_sources_are_skipped_and_keep_old_rows(self):
         vh._store('plex', [(1, 'ryan', True)], {('1', 'movie', '949', None): {'title': 'Heat', 'last': None, 'plays': 1}})
         vh.sync_all()
