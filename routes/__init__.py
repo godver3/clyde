@@ -103,7 +103,7 @@ def index():
 
 # Create a new Blueprint for admin routes
 
-@app.route('/reset_rate_limits')
+@app.route('/reset_rate_limits', methods=['POST'])
 def reset_rate_limits():
     api.rate_limiter.reset_limits()
     flash('Rate limits have been reset successfully.', 'success')
