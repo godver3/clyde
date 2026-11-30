@@ -38,9 +38,24 @@ class MaintenanceTasks:
         reset_trakt_auth()
 
     # Un-sent notifications are retried on later runs, but not forever: after this
-    # many failed runs or this many hours the batch is dropped with an error log.
+    # many failed runs or this many hours a notification is dropped with an error
+    # log. Tracked per notification, so one appended after earlier failures is not
+    # dropped with the old batch.
     NOTIFICATION_MAX_FAILED_RUNS = 5
     NOTIFICATION_MAX_AGE_HOURS = 24
+
+    @staticmethod
+    def _notification_attempt_key(note):
+        """Stable id for one notification's retry bookkeeping: a hash of its
+        content, so a restored entry keeps its count across runs while a
+        notification appended later starts fresh."""
+        import hashlib
+        import json
+        try:
+            blob = json.dumps(note, sort_keys=True, default=str)
+        except Exception:
+            blob = repr(note)
+        return hashlib.sha1(blob.encode('utf-8', 'replace')).hexdigest()
 
     def task_send_notifications(self):
         import json
@@ -73,12 +88,13 @@ class MaintenanceTasks:
                 write_path.replace(notifications_file)
 
         def _load_attempts():
+            """Per-notification send-failure bookkeeping: {entry key: {count, first_failed}}."""
             try:
                 with open(attempts_file, "r") as f:
                     data = json.load(f)
-                return int(data.get('count', 0)), float(data.get('first_failed', time.time()))
+                return data if isinstance(data, dict) else {}
             except Exception:
-                return 0, time.time()
+                return {}
 
         def _clear_attempts():
             try:
@@ -152,14 +168,34 @@ class MaintenanceTasks:
                 except OSError as e_unlink:
                     logging.error(f"Failed to remove processed temp notification file {temp_notifications_file}: {e_unlink}")
             else:
-                count, first_failed = _load_attempts()
-                count += 1
-                age_hours = (time.time() - first_failed) / 3600.0
-                if count >= self.NOTIFICATION_MAX_FAILED_RUNS or age_hours >= self.NOTIFICATION_MAX_AGE_HOURS:
+                # Attempts are tracked per notification: only entries that
+                # individually reach the limit are dropped, so a notification
+                # appended after earlier failures is not dropped with the old batch.
+                attempts = _load_attempts()
+                now = time.time()
+                kept = []
+                kept_attempts = {}
+                dropped = 0
+                for note in notifications:
+                    key = self._notification_attempt_key(note)
+                    previous = attempts.get(key) or {}
+                    try:
+                        count = int(previous.get('count', 0)) + 1
+                        first_failed = float(previous.get('first_failed', now))
+                    except (TypeError, ValueError):
+                        count, first_failed = 1, now
+                    age_hours = (now - first_failed) / 3600.0
+                    if count >= self.NOTIFICATION_MAX_FAILED_RUNS or age_hours >= self.NOTIFICATION_MAX_AGE_HOURS:
+                        dropped += 1
+                        continue
+                    kept_attempts[key] = {'count': count, 'first_failed': first_failed}
+                    kept.append(note)
+                if dropped:
                     logging.error(
-                        f"Dropping {len(notifications)} notification(s) after {count} failed send run(s) over "
-                        f"{age_hours:.1f}h; they will not be retried."
+                        f"Dropping {dropped} notification(s) after {self.NOTIFICATION_MAX_FAILED_RUNS} failed send run(s) "
+                        f"or {self.NOTIFICATION_MAX_AGE_HOURS}h; they will not be retried."
                     )
+                if not kept:
                     _clear_attempts()
                     try:
                         temp_notifications_file.unlink()
@@ -168,13 +204,13 @@ class MaintenanceTasks:
                 else:
                     try:
                         with open(attempts_file, "w") as f:
-                            json.dump({'count': count, 'first_failed': first_failed}, f)
+                            json.dump(kept_attempts, f)
                     except Exception as e_attempts:
-                        logging.warning(f"Could not record notification send attempt: {e_attempts}")
+                        logging.warning(f"Could not record notification send attempts: {e_attempts}")
                     # Put the un-sent notifications back so the next run retries them.
                     try:
-                        _restore(notifications, temp_notifications_file)
-                        logging.info(f"Restored {len(notifications)} un-sent notification(s) for the next run (failed run {count}/{self.NOTIFICATION_MAX_FAILED_RUNS}).")
+                        _restore(kept, temp_notifications_file)
+                        logging.info(f"Restored {len(kept)} un-sent notification(s) for the next run.")
                     except Exception as e_restore:
                         logging.error(f"Failed to restore un-sent notifications to {notifications_file}: {e_restore}")
             return

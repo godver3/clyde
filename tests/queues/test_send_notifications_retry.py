@@ -121,11 +121,51 @@ def test_notifications_dropped_after_max_age(notif_dir):
     _run(mock.Mock(side_effect=RuntimeError('boom')))
     attempts = notif_dir / 'collected_notifications.attempts.json'
     import json, time
-    attempts.write_text(json.dumps({'count': 1, 'first_failed': time.time() - 25 * 3600}))
+    data = json.loads(attempts.read_text())
+    for entry in data.values():
+        entry['first_failed'] = time.time() - 25 * 3600
+    attempts.write_text(json.dumps(data))
 
     _run(mock.Mock(side_effect=RuntimeError('boom')))
 
     assert not _live(notif_dir).exists()
+    assert not attempts.exists()
+
+
+def test_notification_appended_after_earlier_failures_is_not_dropped_with_the_old_batch(notif_dir):
+    # Review finding: the failed-run counter covered the whole merged file, so a
+    # notification appended after earlier failures was dropped together with the
+    # batch that had actually failed. Attempts are now tracked per notification.
+    _write(_live(notif_dir), [_note(1)])
+    limit = ProgramRunner.NOTIFICATION_MAX_FAILED_RUNS
+    for _ in range(limit - 1):
+        _run(mock.Mock(side_effect=RuntimeError('boom')))
+    # note 2 arrives between runs, after note 1 already failed limit - 1 times
+    _write(_live(notif_dir), [_note(1), _note(2)])
+
+    _run(mock.Mock(side_effect=RuntimeError('boom')))  # note 1 hits the limit; note 2 keeps its own count
+
+    assert _read(_live(notif_dir)) == [_note(2)]
+    send_ok = mock.Mock()
+    _run(send_ok)
+    assert send_ok.call_args[0][0] == [_note(2)]
+    assert not _live(notif_dir).exists()
+
+
+def test_only_the_entry_past_the_age_limit_is_dropped(notif_dir):
+    import json, time
+    _write(_live(notif_dir), [_note(1)])
+    _run(mock.Mock(side_effect=RuntimeError('boom')))
+    attempts = notif_dir / 'collected_notifications.attempts.json'
+    data = json.loads(attempts.read_text())
+    for entry in data.values():
+        entry['first_failed'] = time.time() - 25 * 3600
+    attempts.write_text(json.dumps(data))
+    _write(_live(notif_dir), [_note(1), _note(2)])  # note 2 arrived after note 1's failures
+
+    _run(mock.Mock(side_effect=RuntimeError('boom')))
+
+    assert _read(_live(notif_dir)) == [_note(2)]
 
 
 def test_fresh_processing_file_of_a_running_send_is_left_alone(notif_dir):
