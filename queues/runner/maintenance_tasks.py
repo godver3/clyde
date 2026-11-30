@@ -36,47 +36,145 @@ class MaintenanceTasks:
         from utilities.trakt_auth_cleanup import reset_trakt_auth
         reset_trakt_auth()
 
+    # Un-sent notifications are retried on later runs, but not forever: after this
+    # many failed runs or this many hours the batch is dropped with an error log.
+    NOTIFICATION_MAX_FAILED_RUNS = 5
+    NOTIFICATION_MAX_AGE_HOURS = 24
+
     def task_send_notifications(self):
+        import json
+        from database import database_writing
+
         db_content_dir = os.environ.get('USER_DB_CONTENT', '/user/db_content/')
         notifications_file = Path(db_content_dir) / "collected_notifications.pkl"
-        
+        attempts_file = notifications_file.with_name("collected_notifications.attempts.json")
+        # Producers (add_to_collected_notifications) read-append-write the live file
+        # under this lock; every rename/overwrite of it here must hold it too.
+        lock = database_writing._collected_notifications_lock
+
+        def _read_notifications(path):
+            with open(path, "rb") as f:
+                data = pickle.load(f)
+            return data if isinstance(data, list) else []
+
+        def _restore(notifications_to_restore, write_path):
+            """Fold un-sent notifications back into the live file without
+            clobbering anything appended since the file was claimed."""
+            with lock:
+                merged = list(notifications_to_restore)
+                try:
+                    if notifications_file.exists():
+                        merged += _read_notifications(notifications_file)
+                except Exception as e_existing:
+                    logging.warning(f"Could not read live notifications file while restoring; overwriting it: {e_existing}")
+                with open(write_path, "wb") as f:
+                    pickle.dump(merged, f)
+                write_path.replace(notifications_file)
+
+        def _load_attempts():
+            try:
+                with open(attempts_file, "r") as f:
+                    data = json.load(f)
+                return int(data.get('count', 0)), float(data.get('first_failed', time.time()))
+            except Exception:
+                return 0, time.time()
+
+        def _clear_attempts():
+            try:
+                attempts_file.unlink()
+            except FileNotFoundError:
+                pass
+            except OSError as e_attempts:
+                logging.debug(f"Could not remove notification attempts file: {e_attempts}")
+
+        # Recover processing files orphaned by a crash between the atomic claim
+        # and the send, so those notifications are not stranded.
+        for orphan in sorted(notifications_file.parent.glob(f"{notifications_file.stem}.*.tmp")):
+            try:
+                orphan_notifications = _read_notifications(orphan)
+            except Exception as e_orphan:
+                logging.error(f"Error reading orphaned notifications file ({orphan}): {e_orphan}. Discarding file.")
+                try:
+                    orphan.unlink()
+                except OSError as e_unlink:
+                    logging.error(f"Failed to remove orphaned notifications file {orphan}: {e_unlink}")
+                continue
+            try:
+                _restore(orphan_notifications, orphan)
+                logging.info(f"Restored {len(orphan_notifications)} notification(s) orphaned by an earlier run ({orphan.name}).")
+            except Exception as e_restore_orphan:
+                logging.error(f"Failed to restore orphaned notifications file {orphan}: {e_restore_orphan}")
+
         if not notifications_file.exists():
             return
 
-        # Generate a unique temporary filename in the same directory
+        # Claim the file atomically (under the producers' lock, so an in-flight
+        # append is not split across the rename). It is only deleted after a
+        # successful send, so a failure or crash never loses notifications.
         unique_suffix = f".{uuid.uuid4()}.tmp"
         temp_notifications_file = notifications_file.with_suffix(unique_suffix)
-
         try:
-            # Atomically move the file for processing
-            notifications_file.rename(temp_notifications_file)
+            with lock:
+                notifications_file.rename(temp_notifications_file)
         except FileNotFoundError:
             logging.debug("Notifications file disappeared before processing, another worker likely picked it up.")
             return
 
-        notifications = []
         try:
-            with open(temp_notifications_file, "rb") as f:
-                notifications = pickle.load(f)
+            notifications = _read_notifications(temp_notifications_file)
         except (pickle.UnpicklingError, EOFError, FileNotFoundError) as pe:
             logging.error(f"Error reading notifications pickle file ({temp_notifications_file}): {pe}. Discarding file.")
         except Exception as e_read:
             logging.error(f"Error processing unique temp file read ({temp_notifications_file}): {e_read}", exc_info=True)
-        finally:
-            # Always attempt to clean up the temporary file
-            try:
-                temp_notifications_file.unlink()
-            except OSError as e_unlink:
-                logging.error(f"Failed to remove processed temp notification file {temp_notifications_file}: {e_unlink}")
+        else:
+            sent = True
+            if notifications:
+                try:
+                    from routes.notifications import get_enabled_notifications
+                    send_notifications(notifications, get_enabled_notifications())
+                    logging.info(f"Sent {len(notifications)} notifications.")
+                except Exception as e_send:
+                    logging.error(f"Error sending notifications: {str(e_send)}", exc_info=True)
+                    sent = False
+            if sent:
+                _clear_attempts()
+                try:
+                    temp_notifications_file.unlink()
+                except OSError as e_unlink:
+                    logging.error(f"Failed to remove processed temp notification file {temp_notifications_file}: {e_unlink}")
+            else:
+                count, first_failed = _load_attempts()
+                count += 1
+                age_hours = (time.time() - first_failed) / 3600.0
+                if count >= self.NOTIFICATION_MAX_FAILED_RUNS or age_hours >= self.NOTIFICATION_MAX_AGE_HOURS:
+                    logging.error(
+                        f"Dropping {len(notifications)} notification(s) after {count} failed send run(s) over "
+                        f"{age_hours:.1f}h; they will not be retried."
+                    )
+                    _clear_attempts()
+                    try:
+                        temp_notifications_file.unlink()
+                    except OSError as e_unlink:
+                        logging.error(f"Failed to remove dropped notification file {temp_notifications_file}: {e_unlink}")
+                else:
+                    try:
+                        with open(attempts_file, "w") as f:
+                            json.dump({'count': count, 'first_failed': first_failed}, f)
+                    except Exception as e_attempts:
+                        logging.warning(f"Could not record notification send attempt: {e_attempts}")
+                    # Put the un-sent notifications back so the next run retries them.
+                    try:
+                        _restore(notifications, temp_notifications_file)
+                        logging.info(f"Restored {len(notifications)} un-sent notification(s) for the next run (failed run {count}/{self.NOTIFICATION_MAX_FAILED_RUNS}).")
+                    except Exception as e_restore:
+                        logging.error(f"Failed to restore un-sent notifications to {notifications_file}: {e_restore}")
+            return
 
-        if notifications:
-            try:
-                from routes.notifications import get_enabled_notifications
-                send_notifications(notifications, get_enabled_notifications())
-                logging.info(f"Sent {len(notifications)} notifications.")
-
-            except Exception as e_send:
-                logging.error(f"Error sending notifications: {str(e_send)}", exc_info=True)
+        # Unreadable claimed file: discard it rather than blocking future runs.
+        try:
+            temp_notifications_file.unlink()
+        except OSError as e_unlink:
+            logging.error(f"Failed to remove unreadable temp notification file {temp_notifications_file}: {e_unlink}")
 
     def task_sync_time(self):
         """Check system clock against NTP and log any significant offset.
@@ -255,7 +353,11 @@ class MaintenanceTasks:
             cursor.execute("""
                 SELECT
                     c.id as checking_id, c.title as checking_title, c.type as checking_type, c.filled_by_file,
-                    m.id as matching_id, m.title as matching_title, m.state as matching_state, m.type as matching_type
+                    c.season_number as checking_season_number, c.episode_number as checking_episode_number,
+                    c.location_on_disk as checking_location_on_disk, c.collected_at as checking_collected_at,
+                    m.id as matching_id, m.title as matching_title, m.state as matching_state, m.type as matching_type,
+                    m.season_number as matching_season_number, m.episode_number as matching_episode_number,
+                    m.location_on_disk as matching_location_on_disk, m.collected_at as matching_collected_at
                 FROM media_items c
                 JOIN media_items m ON c.filled_by_file = m.filled_by_file AND c.id != m.id
                   AND c.type = m.type
@@ -272,8 +374,36 @@ class MaintenanceTasks:
 
             items_to_update = []
             items_to_delete_filepath = set()
+            checking_dupes_to_delete = set()
 
             for pair in reconciliation_pairs:
+                # The row that actually holds the file (location_on_disk / collected_at
+                # set) must be the one kept: deleting it as the "duplicate" loses the
+                # file metadata. When the matching row holds the file and the Checking
+                # row does not, the Checking row is the redundant copy — verify that
+                # before promoting it.
+                matching_holds_file = bool(pair['matching_location_on_disk'] or pair['matching_collected_at'])
+                checking_holds_file = bool(pair['checking_location_on_disk'] or pair['checking_collected_at'])
+                if matching_holds_file and not checking_holds_file:
+                    same_episode = (pair['checking_season_number'] == pair['matching_season_number']
+                                    and pair['checking_episode_number'] == pair['matching_episode_number'])
+                    if same_episode:
+                        reconciliation_logger.info(
+                            f"File-based Reconciliation Found: shared file '{pair['filled_by_file']}'\n"
+                            f"  - Keeping (holds the file): ID={pair['matching_id']}, Title='{pair['matching_title']}', State={pair['matching_state']}, Type={pair['matching_type']}\n"
+                            f"  - Deleting (redundant Checking entry): ID={pair['checking_id']}, Title='{pair['checking_title']}', Type={pair['checking_type']}"
+                        )
+                        checking_dupes_to_delete.add(pair['checking_id'])
+                    else:
+                        # Different episode of the same pack file: coalesce the Checking
+                        # row onto the shared file and keep the file-holder untouched.
+                        reconciliation_logger.info(
+                            f"File-based Reconciliation Found: shared file '{pair['filled_by_file']}'\n"
+                            f"  - Keeping (holds the file): ID={pair['matching_id']}, Title='{pair['matching_title']}', State={pair['matching_state']}, Type={pair['matching_type']}\n"
+                            f"  - Marking Collected (Checking pack sibling): ID={pair['checking_id']}, Title='{pair['checking_title']}', Type={pair['checking_type']}"
+                        )
+                        items_to_update.append(pair['checking_id'])
+                    continue
                 reconciliation_logger.info(
                     f"File-based Reconciliation Found: shared file '{pair['filled_by_file']}'\n"
                     f"  - Keeping (was Checking, now Collected): ID={pair['checking_id']}, Title='{pair['checking_title']}', Type={pair['checking_type']}\n"
@@ -328,6 +458,15 @@ class MaintenanceTasks:
                         cursor.execute(delete_sql, true_dupes)
                         deleted_count_filepath = cursor.rowcount
                         reconciliation_logger.info(f"Deleted {deleted_count_filepath} true duplicate items (file-based reconciliation). IDs: {true_dupes}")
+
+            if checking_dupes_to_delete:
+                # Checking rows whose shared file is held by the kept matching row.
+                dupe_checking_ids = list(checking_dupes_to_delete - set(items_to_update) - items_to_delete_filepath)
+                if dupe_checking_ids:
+                    delete_sql_checking_dupes = f"DELETE FROM media_items WHERE id IN ({','.join(['?']*len(dupe_checking_ids))})"
+                    cursor.execute(delete_sql_checking_dupes, dupe_checking_ids)
+                    deleted_count_filepath += cursor.rowcount
+                    reconciliation_logger.info(f"Deleted {cursor.rowcount} redundant 'Checking' duplicates (matching entry holds the file). IDs: {dupe_checking_ids}")
 
             # --- Step 1b: Replace Season/Movie cleanup ---
             # Periodic backstop for the same manual_replace=1 cleanup that
@@ -734,7 +873,7 @@ class MaintenanceTasks:
             reconciliation_logger.info("Starting semantic deduplication for 'Wanted', 'Scraping', 'Unreleased' items (IMDB ID, S/E, Version - with '*' trimmed from version)...")
             
             cursor.execute("""
-                SELECT id, imdb_id, season_number, episode_number, version, state, type, title
+                SELECT id, imdb_id, season_number, episode_number, version, state, type, title, content_source
                 FROM media_items
                 WHERE state IN ('Wanted', 'Scraping', 'Unreleased')
                   AND imdb_id IS NOT NULL
@@ -763,18 +902,28 @@ class MaintenanceTasks:
                 processed_groups[group_key].append(item) # Store original item for logging/details
 
             state_priority = {'Scraping': 0, 'Wanted': 1, 'Unreleased': 2}
+            # User-initiated adds (Request button / content_requester, manual
+            # Magnet_Assigner) are an explicit request for a second/replacement copy
+            # and are never deleted as duplicates — the same exemption
+            # queues/wanted_queue.py and database/wanted_items.py apply.
+            user_initiated_sources = ('content_requester', 'Magnet_Assigner')
 
             for group_key, items_in_group in processed_groups.items():
                 if len(items_in_group) > 1:
-                    # Sort items: by state priority, then by ID (smallest ID is older)
-                    items_in_group.sort(key=lambda x: (state_priority.get(x['state'], 99), x['id']))
-                    
+                    # Sort items: by state priority, user-initiated adds first, then by ID (smallest ID is older)
+                    items_in_group.sort(key=lambda x: (
+                        state_priority.get(x['state'], 99),
+                        0 if x.get('content_source') in user_initiated_sources else 1,
+                        x['id']))
+
                     item_to_keep = items_in_group[0]
-                    ids_in_group_to_delete = [i['id'] for i in items_in_group[1:]]
+                    items_to_delete_group = [i for i in items_in_group[1:]
+                                             if i.get('content_source') not in user_initiated_sources]
+                    ids_in_group_to_delete = [i['id'] for i in items_to_delete_group]
 
                     if ids_in_group_to_delete:
                         # Log with original version for clarity, but mention grouping logic
-                        deleted_titles_log = [f"ID:{i['id']} '{i['title']}' (State:{i['state']}, OrigV:'{i['version']}')" for i in items_in_group[1:]]
+                        deleted_titles_log = [f"ID:{i['id']} '{i['title']}' (State:{i['state']}, OrigV:'{i['version']}')" for i in items_to_delete_group]
                         group_key_log = (group_key[0], group_key[1], group_key[2], group_key[3]) # imdb, trimmed_version, s, e
                         reconciliation_logger.info(
                             f"Semantic Deduplication for group (key: {group_key_log}):\n"
@@ -797,6 +946,10 @@ class MaintenanceTasks:
             # with the same imdb_id + season + episode + version (ignoring * suffix).
             # This cleans up duplicates created by Plex scan inserting Default* Collected rows
             # while the original Default Wanted row still exists.
+            # User-initiated adds (content_requester / Magnet_Assigner) are exempt: they are
+            # an explicit request for a second/replacement copy and must be allowed to scrape
+            # and collect their own file (same exemption as queues/wanted_queue.py and
+            # database/wanted_items.py).
             deleted_count_collected_dup = 0
             try:
                 cursor.execute("""
@@ -804,6 +957,7 @@ class MaintenanceTasks:
                     WHERE state IN ('Wanted', 'Scraping', 'Unreleased')
                       AND imdb_id IS NOT NULL
                       AND (ghostlisted IS NULL OR ghostlisted = 0)
+                      AND (content_source IS NULL OR content_source NOT IN ('content_requester', 'Magnet_Assigner'))
                       AND EXISTS (
                           SELECT 1 FROM media_items c
                           WHERE c.state = 'Collected'
