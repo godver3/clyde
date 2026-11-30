@@ -5,6 +5,7 @@ from typing import List, Dict, Any, Tuple
 import os
 import pickle
 from datetime import datetime, timedelta
+from content_checkers.content_cache_management import seen_request_ids
 
 DEFAULT_TAKE = 100
 REQUEST_TIMEOUT = 15  # seconds
@@ -368,22 +369,24 @@ def get_wanted_from_overseerr(versions: Dict[str, bool], source_id: str | None =
                             cache_key += f"_s{'_'.join(map(str, wanted_item['requested_seasons']))}"
                         
                         cache_item = cache.get(cache_key)
-                        
-                        if cache_item:
-                            last_processed = cache_item['timestamp']
-                            # For TV shows, only use cache if it's the same seasons
-                            if (current_time - last_processed < timedelta(days=CACHE_EXPIRY_DAYS) and
-                                # a different request for the same title (a re-request) is new
-                                cache_item['data'].get('overseerr_request_id') == request_id and
+                        fresh = bool(cache_item) and current_time - cache_item['timestamp'] < timedelta(days=CACHE_EXPIRY_DAYS)
+                        seen = seen_request_ids(cache_item) if fresh else set()
+
+                        if fresh:
+                            # For TV shows, only use cache if it's the same seasons. A request id
+                            # this entry hasn't seen (a re-request of the same title) is new.
+                            if (str(request_id) in seen and
                                 (wanted_item['media_type'] != 'tv' or
                                  wanted_item.get('requested_seasons') == cache_item['data'].get('requested_seasons'))):
                                 cache_skipped += 1
                                 continue
-                        
-                        # Add or update cache entry
+
+                        # Add or update cache entry; every request id seen for this title is kept,
+                        # so several requests for one title don't replace each other every run
                         cache[cache_key] = {
                             'timestamp': current_time,
-                            'data': wanted_item
+                            'data': wanted_item,
+                            'request_ids': sorted(seen | {str(request_id)}),
                         }
                     
                     wanted_items.append(wanted_item)
