@@ -43,12 +43,16 @@ class EngineTests(unittest.TestCase):
         self.assertIn(('tv', '11'), keys)
         self.assertEqual(next(o for o in out if o['key'] == ('tv', '11'))['reason'], 'Continue tv11')
 
-    def test_score_order_then_recently_added_fallback(self):
-        library = lib(('movie', 1, 1, 1), ('movie', 2, 2, 1), ('movie', 3, 9, 1), ('movie', 4, 5, 1))
+    def test_score_order_then_server_popularity_not_date_added(self):
+        # 3 is the newest addition but nobody watched it; 4 was watched by two people, 5 by one
+        library = lib(('movie', 1, 1, 1), ('movie', 2, 2, 1), ('movie', 3, 9, 1), ('movie', 4, 5, 1),
+                      ('movie', 5, 6, 1))
         recs = [(seed(('movie', '9'), 2.0), [{'id': 2}, {'id': 1}])]
-        out = cr.rank_for_viewer(library, {}, recs)
-        self.assertEqual([o['key'][1] for o in out], ['2', '1', '3', '4'])
-        self.assertEqual(out[2]['reason'], 'Recently added')
+        popular = {('movie', '4'): (2, 3), ('movie', '5'): (1, 8)}
+        out = cr.rank_for_viewer(library, {}, recs, popular=popular)
+        self.assertEqual([o['key'][1] for o in out], ['2', '1', '4', '5', '3'])
+        self.assertEqual([o['reason'] for o in out[2:]],
+                         ['Popular on this server', 'Popular on this server', 'In your library'])
 
     def test_available_filter(self):
         out = cr.rank_for_viewer(lib(('movie', 1, 1, 1), ('movie', 2, 2, 1)), {}, [], available={('movie', '2')})
@@ -418,13 +422,19 @@ class CandidateViewerTests(unittest.TestCase):
                 mock.patch('database.plex_collections._get_plex_credentials', side_effect=RuntimeError('no plex')):
             self.assertEqual([v['id'] for v in cr.candidate_viewers()], ['plex:1'])
 
-    def test_viewer_without_history_gets_recently_added(self):
+    def test_viewer_without_history_gets_server_favourites(self):
         library = lib(('movie', 1, 1, 1), ('movie', 2, 2, 1))
+        viewers = [{'id': 'plex:1'}, {'id': 'plex:2'}]
+        plays = {'plex:1': [('movie', '1', None, 'a', None, 1, 1)],
+                 'plex:2': [('movie', '1', None, 'a', None, 2, 1), ('tv', '7', None, 'b', None, 1, 1)]}
         with mock.patch('utilities.library_recommendations._resolve_viewer', return_value=None), \
-                mock.patch.object(cr, '_library', return_value=library):
+                mock.patch.object(cr, '_library', return_value=library), \
+                mock.patch('utilities.viewer_history.get_viewers', return_value=viewers), \
+                mock.patch('utilities.viewer_history.get_plays', side_effect=lambda v: plays[v]):
+            self.assertEqual(cr._server_popularity(), {('movie', '1'): (2, 3), ('tv', '7'): (1, 1)})
             out = cr.build_for_viewer('plex:749')
-        self.assertEqual(len(out), 2)
-        self.assertTrue(all(o['reason'] == 'Recently added' for o in out))
+        self.assertEqual([(o['key'][1], o['reason']) for o in out],
+                         [('1', 'Popular on this server'), ('2', 'In your library')])
 
 
 class PlacementTests(unittest.TestCase):

@@ -118,18 +118,21 @@ def get_status() -> dict:
 # ── Engine ───────────────────────────────────────────────────────────────────
 
 def rank_for_viewer(library: List[dict], watched: Dict[tuple, dict], recs: List[tuple],
-                    available: Optional[set] = None) -> List[dict]:
+                    available: Optional[set] = None, popular: Optional[Dict[tuple, tuple]] = None) -> List[dict]:
     """Rank library titles the viewer hasn't finished.
 
     library:   [{'key': (media_type, tmdb_id), 'title', 'collected_at', 'episodes'}]
     watched:   {(media_type, tmdb_id): {'items': distinct watched, 'plays'}}
     recs:      [(seed, [tmdb rec dicts in rank order])], seed = {'weight', 'title', 'verb', 'key'}
     available: optional set of keys that exist on the media server (anything else is dropped)
+    popular:   {(media_type, tmdb_id): (viewers who watched it, total plays)} across the server
 
     Movies: dropped once watched. Shows: dropped once FINISHED_RATIO of the library's
     episodes are watched; a partly watched show stays and also earns its own taste
     weight ("Continue ..."). TMDB recommendations of the seeds come first; when they
-    fill less than the library holds, the rest follows newest-collected first.
+    fill less than the library holds, the rest follows by how many people on the server
+    watched it ("Popular on this server"), not by date added: Plex already has a
+    Recently Added row right above.
     """
     by_key = {t['key']: t for t in library if available is None or t['key'] in available}
     score: Dict[tuple, float] = {}
@@ -160,13 +163,31 @@ def rank_for_viewer(library: List[dict], watched: Dict[tuple, dict], recs: List[
             why[key] = f"Continue {by_key[key]['title']}"
 
     ranked = sorted(score, key=lambda k: score[k], reverse=True)
+    popular = popular or {}
     rest = sorted((k for k in by_key if k not in score and not done(k)),
-                  key=lambda k: str(by_key[k].get('collected_at') or ''), reverse=True)
+                  key=lambda k: (popular.get(k, (0, 0)), str(by_key[k].get('collected_at') or '')), reverse=True)
     out = []
     for key in ranked + rest:
+        reason = why.get(key) or ('Popular on this server' if popular.get(key) else 'In your library')
         out.append({'key': key, 'title': by_key[key]['title'], 'score': round(score.get(key, 0.0), 3),
-                    'reason': why.get(key, 'Recently added')})
+                    'reason': reason})
     return out
+
+
+def _server_popularity() -> Dict[tuple, tuple]:
+    """{(media_type, tmdb_id): (distinct viewers, total plays)} from everyone's watch history."""
+    from utilities import viewer_history as vh
+    counts: Dict[tuple, list] = {}
+    try:
+        for v in vh.get_viewers():
+            for mt, tmdb_id, _imdb, _title, _at, plays, _items in vh.get_plays(v['id']):
+                if mt in ('movie', 'tv') and tmdb_id:
+                    c = counts.setdefault((mt, str(tmdb_id)), [0, 0])
+                    c[0] += 1
+                    c[1] += plays or 1
+    except Exception as e:
+        logger.debug(f"[ClydeRecommends] Server popularity unavailable: {e}")
+    return {k: tuple(v) for k, v in counts.items()}
 
 
 def _library() -> List[dict]:
@@ -208,8 +229,9 @@ def build_for_viewer(viewer_id: str, available: Optional[set] = None) -> List[di
     api_key = str(get_setting('TMDB', 'api_key', '') or '').strip()
     viewer = lr._resolve_viewer(viewer_id)
     library = _library()
-    if viewer is None:  # no watch history yet: recently added titles only
-        return rank_for_viewer(library, {}, [], available)
+    popular = _server_popularity()
+    if viewer is None:  # no watch history yet: what's popular with everyone else
+        return rank_for_viewer(library, {}, [], available, popular)
     watched = _watched_map(viewer, api_key) if api_key else {}
     recs = []
     if api_key:
@@ -218,7 +240,7 @@ def build_for_viewer(viewer_id: str, available: Optional[set] = None) -> List[di
             fetched = list(ex.map(lambda s: lr._seed_recommendations(s['key'], api_key), seeds))
         lr._save_file_cache()
         recs = list(zip(seeds, fetched))
-    return rank_for_viewer(library, watched, recs, available)
+    return rank_for_viewer(library, watched, recs, available, popular)
 
 
 # ── Daily entry point ────────────────────────────────────────────────────────
