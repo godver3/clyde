@@ -458,3 +458,21 @@ class PlacementTests(unittest.TestCase):
     def test_no_move_when_already_in_place_or_no_anchor(self):
         self.assertFalse(self._run(['tv.recentlyadded', 'custom.collection.2.5'], 'custom.collection.2.5').called)
         self.assertFalse(self._run(['music.recent', 'custom.collection.3.5'], 'custom.collection.3.5').called)
+
+
+class WiringTests(unittest.TestCase):
+    def test_own_settings_section_and_task(self):
+        from queues.runner.task_registry import SPECS
+        spec = SPECS['task_clyde_recommends']
+        self.assertEqual(spec.setting, ('Clyde Recommends', 'clyde_recommends_enabled'))
+        self.assertEqual(cr.SETTINGS_SECTION, 'Clyde Recommends')
+
+    def test_preset_task_no_longer_runs_recommends(self):
+        with mock.patch.object(ppc, '_run', return_value={'success': True}), \
+                mock.patch.object(cr, 'run') as rec:
+            ppc.run_preset_collections()
+        rec.assert_not_called()
+
+    def test_run_is_single_flight(self):
+        with cr._run_lock:
+            self.assertEqual(cr.run()['message'], 'Already running')

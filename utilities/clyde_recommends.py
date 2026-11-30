@@ -23,7 +23,7 @@ from utilities.settings import get_setting
 
 logger = logging.getLogger(__name__)
 
-SETTINGS_SECTION = 'Plex Preset Collections'
+SETTINGS_SECTION = 'Clyde Recommends'
 ROW_SIZE = 20
 FINISHED_RATIO = 0.9   # a show counts as watched once this share of its library episodes is
 CONTINUE_BONUS = 1.0   # partly watched shows stay, scored by their own taste weight times this
@@ -112,6 +112,7 @@ def get_status() -> dict:
         'enabled': enabled(),
         'users': state.get('users') or {},
         'messages': state.get('messages') or [],
+        'last_run': state.get('last_run'),
     }
 
 
@@ -245,8 +246,20 @@ def build_for_viewer(viewer_id: str, available: Optional[set] = None) -> List[di
 
 # ── Daily entry point ────────────────────────────────────────────────────────
 
+_run_lock = threading.Lock()
+
+
 def run(now: Optional[datetime] = None) -> dict:
-    """Refresh every ticked user's row on Plex and Jellyfin/Emby; tidy up what was switched off."""
+    """Daily task / Run now / save: refresh every ticked user's row; tidy up what was switched off."""
+    if not _run_lock.acquire(blocking=False):
+        return {'success': False, 'message': 'Already running'}
+    try:
+        return _run(now)
+    finally:
+        _run_lock.release()
+
+
+def _run(now: Optional[datetime] = None) -> dict:
     now = now or datetime.now()
     state = load_state()
     selected = selected_viewers()

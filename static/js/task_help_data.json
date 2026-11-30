@@ -315,6 +315,11 @@
       "action": "Sync the movie box set collections in Plex.",
       "runs": "When Plex is the media server. Does nothing unless Plex Movie Box Sets is enabled."
     },
+    "task_clyde_recommends": {
+      "description": "Clyde Recommends. Refreshes each ticked person's row of unwatched titles already in your library, picked from their watch history. On Plex it's a private collection on each library's Recommended tab; on Jellyfin and Emby it's a playlist in that person's account.",
+      "action": "Refresh everyone's Clyde Recommends rows and remove rows for people no longer ticked.",
+      "runs": "Daily, only when Clyde Recommends is switched on in Settings → Media Server. Does nothing otherwise."
+    },
     "task_library_cleanup": {
       "description": "Curtain Call. Flags movies and shows nobody watches (watched long ago, never watched, fully watched) into a Leaving Soon collection, then deletes the ones that were flagged for the whole grace period and still match. Titles still on a watchlist or other content source are never touched, and neither are titles you excluded.",
       "action": "Update the Leaving Soon list and delete expired titles.",
