@@ -297,7 +297,12 @@ class UpgradingQueue:
 
     def update(self):
         from database import get_all_media_items
-        self.items = [dict(row) for row in get_all_media_items(state="Upgrading")]
+        try:
+            self.items = [dict(row) for row in get_all_media_items(state="Upgrading", raise_on_error=True)]
+        except Exception as e:
+            # A failed read is not an empty queue; keep what we had.
+            logging.error(f"UpgradingQueue.update: could not read Upgrading items; keeping the previous {len(self.items)} item(s): {e}")
+            return
         # Sort hub pre-seeded items first (they have a magnet ready — no scraping needed)
         try:
             from database.zilean_upgrade import _queued_magnets, _ensure_cache_initialized

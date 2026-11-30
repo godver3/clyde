@@ -112,6 +112,8 @@ class CheckingQueue:
             self._rediscovery_exhausted = set()
         if not hasattr(self, '_immediate_scan_at'):
             self._immediate_scan_at = {}  # directory -> time of its last ffprobe-path immediate scan
+        if not hasattr(self, '_queued_promoted'):
+            self._queued_promoted = set()  # queued: handles already rewritten to their real id
         if not hasattr(self, '_cli_ids_sent'):
             self._cli_ids_sent = {}  # infohash -> cli_ids map last registered with cli_mount
 
@@ -131,9 +133,37 @@ class CheckingQueue:
             self._cli_ids_sent.pop(next(iter(self._cli_ids_sent)))
         return True
 
+    @staticmethod
+    def _checking_columns():
+        """Every media_items column except the scrape_results blob, or None to select *.
+
+        Checking never reads scrape_results (those candidates are consumed by
+        Adding), but the column holds the full scrape output per row, so
+        SELECT * every 30 s dragged all of it through for nothing. The column
+        list is read from the table because migrations add columns over time.
+        """
+        conn = None
+        try:
+            conn = get_db_connection()
+            cols = [row[1] for row in conn.execute("PRAGMA table_info(media_items)")]
+        except Exception as e:
+            logging.debug(f"CheckingQueue: could not read media_items columns, selecting *: {e}")
+            return None
+        finally:
+            if conn:
+                conn.close()
+        cols = [c for c in cols if c != 'scrape_results']
+        return cols or None
+
     def update(self):
         from database import get_all_media_items
-        db_items = get_all_media_items(state="Checking")
+        try:
+            db_items = get_all_media_items(state="Checking", columns=self._checking_columns(), raise_on_error=True)
+        except Exception as e:
+            # An error is not an empty queue: treating it as one would drop every
+            # item's per-torrent state (providers, strikes, times) below.
+            logging.error(f"CheckingQueue.update: could not read Checking items; keeping the previous {len(self.items)} item(s): {e}")
+            return
         old_item_ids = {item['id'] for item in self.items}
         old_torrent_ids = {item.get('filled_by_torrent_id') for item in self.items if item.get('filled_by_torrent_id')}
         
@@ -839,6 +869,32 @@ class CheckingQueue:
         except Exception as e:
             logging.warning(f"Could not persist debrid_provider for torrent {torrent_id}: {e}")
 
+    def _promote_queued_handle(self, handle, real_id) -> None:
+        """Persist a resolved TorBox ``queued:<id>`` handle as the real torrent id.
+
+        The provider keeps answering for the handle by looking the torrent up on
+        every call, and the handle is all a restart would find in the row. Once
+        the provider reports a real id, write it to every row sharing the handle.
+        self.items is left alone: callers are mid-pass keyed on the old id, and
+        the next update() reloads the rows under the new one.
+        """
+        handle = str(handle) if handle else ''
+        real_id = str(real_id) if real_id is not None else ''
+        if not handle.startswith('queued:') or not real_id or real_id == handle \
+                or real_id.startswith('queued:') or handle in self._queued_promoted:
+            return
+        try:
+            from database.database_reading import get_media_items_by_torrent_id
+            from database.database_writing import update_media_item
+            rows = get_media_items_by_torrent_id(handle, columns=['id'])
+            for row in rows:
+                update_media_item(row['id'], filled_by_torrent_id=real_id)
+        except Exception as e:
+            logging.warning(f"Could not persist resolved torrent id {real_id} for {handle}: {e}")
+            return
+        self._queued_promoted.add(handle)
+        logging.info(f"Queued handle {handle} resolved to torrent {real_id}; updated {len(rows)} row(s)")
+
     def get_torrent_progress(self, torrent_id: str) -> Union[int, str, None]:
         """
         Get the current progress percentage for a torrent or a status string.
@@ -866,6 +922,7 @@ class CheckingQueue:
 
             if status_result.status == TorrentFetchStatus.OK:
                 if isinstance(status_result.data, dict):
+                    self._promote_queued_handle(torrent_id, status_result.data.get('id'))
                     progress = status_result.data.get('progress', 0)
                     rd_status = status_result.data.get('status', '')
                     # If RD says it's actively downloading but progress hasn't ticked up yet,
