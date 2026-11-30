@@ -346,9 +346,12 @@ class FakeEmby(cre._Server):
     def req(self, method, path, **params):
         self.calls.append((method, path, params))
         if path.endswith('/Items') and path.startswith('/Users/'):
-            return {'Items': [{'Id': f's{i}', 'Type': 'Movie', 'ProviderIds': {'Tmdb': str(i)}} for i in range(1, 6)]}
+            return {'Items': [{'Id': f's{i}', 'Type': 'Movie', 'ProviderIds': {'Tmdb': str(i)}} for i in range(1, 6)]
+                    + [{'Id': 'sh9', 'Type': 'Series', 'ProviderIds': {'Tmdb': '9'}}]}
+        if path == '/Shows/NextUp':
+            return {'Items': [{'Id': 'ep2'}]}
         if method == 'POST' and path == '/Playlists':
-            self.playlists['p1'] = [{'Id': i, 'PlaylistItemId': 'e' + i} for i in params['Ids'].split(',')]
+            self.playlists['p1'] = [self._entry(i) for i in params['Ids'].split(',')]
             return {'Id': 'p1'}
         if method == 'GET':
             return {'Items': list(self.playlists[path.split('/')[2]])}
@@ -357,12 +360,21 @@ class FakeEmby(cre._Server):
             self.playlists['p1'] = [e for e in self.playlists['p1'] if e['PlaylistItemId'] not in gone]
             return {}
         if method == 'POST':
-            self.playlists['p1'] += [{'Id': i, 'PlaylistItemId': 'e' + i} for i in params['Ids'].split(',')]
+            self.playlists['p1'] += [self._entry(i) for i in params['Ids'].split(',')]
             return {}
         if method == 'DELETE' and path == '/Items/p1':
             self.playlists.pop('p1')
             return {}
         raise AssertionError((method, path))
+
+    @staticmethod
+    def _entry(item_id):
+        # a Series id would be expanded into every episode by Jellyfin; Clyde must never send one
+        assert not item_id.startswith('sh'), 'series id sent to a playlist'
+        e = {'Id': item_id, 'PlaylistItemId': 'e' + item_id, 'Type': 'Movie'}
+        if item_id.startswith('ep'):
+            e.update(Type='Episode', SeriesId='sh9')
+        return e
 
 
 class EmbyTests(unittest.TestCase):
@@ -394,6 +406,22 @@ class EmbyTests(unittest.TestCase):
         self.sync([])
         self.assertNotIn('p1', self.srv.playlists)
         self.assertEqual(self.state['emby'], {})
+
+    def test_show_goes_in_as_one_next_up_episode_without_churn(self):
+        self.ranked = [{'key': ('movie', '1')}, {'key': ('tv', '9')}]
+        self.sync([self.viewer])
+        self.assertEqual(self.ids(), ['s1', 'ep2'])
+        posts = len([c for c in self.srv.calls if c[0] in ('POST', 'DELETE')])
+        self.sync([self.viewer])  # the episode stands for the show: nothing to change
+        self.assertEqual(len([c for c in self.srv.calls if c[0] in ('POST', 'DELETE')]), posts)
+        self.ranked = [{'key': ('movie', '1')}]
+        self.sync([self.viewer])
+        self.assertEqual(self.ids(), ['s1'])
+
+    def test_jellyfin_gets_the_authorization_header(self):
+        h = cre._Server('http://jf', 'k').session.headers
+        self.assertEqual(h['Authorization'], 'MediaBrowser Token="k"')
+        self.assertEqual(h['X-Emby-Token'], 'k')  # Emby still reads this one
 
 
 if __name__ == '__main__':

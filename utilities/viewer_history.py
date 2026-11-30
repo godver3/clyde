@@ -197,7 +197,9 @@ def sync_emby():
     if not url or not token:
         return None
     session = requests.Session()
-    session.headers.update({'X-Emby-Token': token, 'Accept': 'application/json'})
+    from utilities.jellyfin_auth import jellyfin_auth_headers
+    session_headers = {**jellyfin_auth_headers(token), 'Accept': 'application/json'}
+    session.headers.update(session_headers)
 
     def get(path, **params):
         r = session.get(f"{url}{path}", params=params, timeout=30)
