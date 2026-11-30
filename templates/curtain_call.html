@@ -1,0 +1,177 @@
+{% extends "base.html" %}
+{% block title %}Curtain Call{% endblock %}
+{% block head %}
+<style>
+.cc{max-width:960px;margin:0 auto;padding:16px;color:#ddd}
+.cc h2{margin:4px 0}
+.cc .sub{color:#999;margin:0 0 16px}
+.cc .card{background:#1e1e1e;border:1px solid #333;border-radius:8px;padding:14px 16px;margin-bottom:14px}
+.cc .row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.cc .btn{background:#2d6cdf;color:#fff;border:0;border-radius:6px;padding:6px 12px;cursor:pointer}
+.cc .btn.sec{background:#3a3a3a}
+.cc .btn:disabled{opacity:.5;cursor:default}
+.cc .muted{color:#999;font-size:.9em}
+.cc .ok{color:#6c6}.cc .warn{color:#e0a040}.cc .bad{color:#e66}
+.cc table{width:100%;border-collapse:collapse;font-size:.92em}
+.cc td,.cc th{padding:5px 6px;border-bottom:1px solid #2a2a2a;text-align:left;vertical-align:top}
+.cc input[type=number]{width:70px;background:#111;color:#ddd;border:1px solid #333;border-radius:4px;padding:3px 5px}
+.cc select,.cc input[type=text]{background:#111;color:#ddd;border:1px solid #333;border-radius:4px;padding:3px 5px}
+.cc .rule{display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding:5px 0}
+.cc .rule .d{flex:1;min-width:220px}
+.cc h3{margin:0 0 8px;font-size:1.05em}
+</style>
+{% endblock %}
+{% block content %}
+<div class="cc">
+  <h2>Curtain Call</h2>
+  <p class="sub">Retire titles nobody watches. Titles that match a rule go into a <b>Leaving Soon</b> collection
+    (Plex, Jellyfin and Emby; Silo has no collections, so the list below is the display). After the grace period, a title
+    that <b>still matches</b> is deleted from your library and debrid. If it stops matching (watched again, back on a
+    watchlist, excluded) it leaves the list and its timer starts over. Titles still on an enabled content source are never
+    flagged, because Clyde would just add them back. Only titles Clyde itself added are ever touched.</p>
+
+  <div class="card">
+    <div class="row"><label><input type="checkbox" id="enabled"> <b>Curtain Call is on</b></label>
+      <span class="muted" id="server"></span></div>
+    <p class="muted" style="margin:6px 0 0">Off by default. Switching it off removes the Leaving Soon collection and clears all flags.</p>
+  </div>
+
+  <div class="card">
+    <h3>Rules</h3>
+    <div class="rule"><label class="d"><input type="checkbox" id="movie_watched_long_ago_enabled"> Movies: <b>watched long ago</b></label>
+      last watched more than <input type="number" min="1" id="movie_watched_long_ago_days"> days ago</div>
+    <div class="rule"><label class="d"><input type="checkbox" id="movie_never_watched_enabled"> Movies: <b>never watched</b></label>
+      in the library more than <input type="number" min="1" id="movie_never_watched_days"> days, nobody has played it</div>
+    <div class="rule"><label class="d"><input type="checkbox" id="show_watched_long_ago_enabled"> Shows: <b>watched long ago</b></label>
+      last watched more than <input type="number" min="1" id="show_watched_long_ago_days"> days ago</div>
+    <div class="rule"><label class="d"><input type="checkbox" id="show_never_watched_enabled"> Shows: <b>never watched</b></label>
+      in the library more than <input type="number" min="1" id="show_never_watched_days"> days, nobody has played it</div>
+    <div class="rule"><label class="d"><input type="checkbox" id="show_fully_watched_enabled"> Shows: <b>fully watched</b></label>
+      every episode watched, and the last play was more than <input type="number" min="0" id="show_fully_watched_days"> days ago (0 = no wait)</div>
+  </div>
+
+  <div class="card">
+    <h3>Whose watching counts</h3>
+    <select id="viewer_mode">
+      <option value="owner">The account owner (main server account)</option>
+      <option value="any">Anyone: the most recent play by any viewer</option>
+      <option value="all">Everyone: every known viewer must have watched it</option>
+    </select>
+    <p class="muted" style="margin:6px 0 0">Watch history is synced from your media server. For "never watched", Anyone and Everyone both mean nobody has played it.</p>
+    <div class="row" style="margin-top:10px">
+      <label>Grace period <input type="number" min="1" id="grace_days"> days</label>
+      <label>Delete at most <input type="number" min="0" id="max_deletes_per_run"> titles per run</label>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="row">
+      <button class="btn" id="save">Save</button>
+      <button class="btn sec" id="preview">Preview</button>
+      <button class="btn sec" id="run">Run now</button>
+      <span id="msg" class="muted"></span>
+    </div>
+    <p class="muted" style="margin:6px 0 0">Preview shows what would be flagged or deleted and why, and changes nothing. It uses the saved settings. The task also runs daily.</p>
+    <div id="last" class="muted" style="margin-top:8px"></div>
+  </div>
+
+  <div class="card" id="previewCard" style="display:none">
+    <h3>Preview</h3><div id="previewWarn"></div><div id="previewList"></div>
+  </div>
+
+  <div class="card">
+    <h3>Leaving Soon</h3>
+    <div id="flagged" class="muted">Nothing flagged.</div>
+  </div>
+
+  <div class="card">
+    <h3>Excluded titles</h3>
+    <p class="muted" style="margin:0 0 6px">Never flagged. Use Exclude on a row above, or add one by id.</p>
+    <div id="exclusions"></div>
+    <div class="row" style="margin-top:8px">
+      <select id="exType"><option value="movie">Movie</option><option value="show">Show</option></select>
+      <input type="text" id="exImdb" placeholder="IMDb id (tt...)">
+      <input type="text" id="exTmdb" placeholder="TMDB id">
+      <input type="text" id="exTitle" placeholder="Title (optional)">
+      <button class="btn sec" id="exAdd">Exclude</button>
+    </div>
+  </div>
+</div>
+{% endblock %}
+{% block scripts %}
+<script>
+(function () {
+  const $ = s => document.querySelector(s);
+  const esc = s => String(s == null ? '' : s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+  const RULES = ['movie_watched_long_ago','movie_never_watched','show_watched_long_ago','show_never_watched','show_fully_watched'];
+  const FIELDS = ['enabled','viewer_mode','grace_days','max_deletes_per_run'].concat(RULES.flatMap(r => [r + '_enabled', r + '_days']));
+  const api = (url, body) => fetch(url, body === undefined ? {} : {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)}).then(r => r.json());
+  const say = (t, cls) => { const m = $('#msg'); m.className = cls || 'muted'; m.textContent = t || ''; };
+  let exData = [];
+
+  function fill(s) {
+    FIELDS.forEach(f => { const el = document.getElementById(f); if (!el) return;
+      if (el.type === 'checkbox') el.checked = !!s[f]; else el.value = s[f]; });
+  }
+  function collect() {
+    const o = {};
+    FIELDS.forEach(f => { const el = document.getElementById(f);
+      o[f] = el.type === 'checkbox' ? el.checked : (el.type === 'number' ? Number(el.value) : el.value); });
+    return o;
+  }
+  function itemRows(list, withAction) {
+    if (!list.length) return '<span class="muted">Nothing.</span>';
+    return '<table><tr><th>Title</th><th>Why</th><th>' + (withAction ? 'Plan' : 'Days left') + '</th><th></th></tr>' + list.map((i, n) =>
+      `<tr><td>${esc(i.title)}${i.year ? ' (' + esc(i.year) + ')' : ''} <span class="muted">${i.type === 'show' ? 'show' : 'movie'}</span></td>` +
+      `<td>${(i.reasons || []).map(esc).join('<br>')}</td>` +
+      `<td>${withAction ? planText(i) : esc(i.days_left) + ' days'}</td>` +
+      `<td><button class="btn sec" data-ex="${n}" data-list="${withAction ? 'p' : 'f'}">Exclude</button></td></tr>`).join('') + '</table>';
+  }
+  function planText(i) {
+    if (i.action === 'delete') return '<span class="bad">Delete now</span>';
+    if (i.action === 'delete_next_run') return '<span class="warn">Due, over the per-run cap</span>';
+    return 'Leaving soon, ' + esc(i.days_left) + ' days left';
+  }
+  let lists = {p: [], f: []};
+  function render(st) {
+    fill(st.settings);
+    $('#server').textContent = 'Media server: ' + ({plex: 'Plex', jellyfin: 'Jellyfin/Emby', silo: 'Silo (no collection; list below)'}[st.server] || st.server);
+    lists.f = st.flagged || [];
+    $('#flagged').innerHTML = itemRows(lists.f, false);
+    exData = st.exclusions || [];
+    $('#exclusions').innerHTML = exData.length ? '<table>' + exData.map((e, n) =>
+      `<tr><td>${esc(e.title || e.imdb || e.tmdb)} <span class="muted">${esc(e.type)} ${esc(e.imdb || '')} ${e.tmdb ? 'tmdb ' + esc(e.tmdb) : ''}</span></td>` +
+      `<td><button class="btn sec" data-rm="${n}">Remove</button></td></tr>`).join('') + '</table>' : '<span class="muted">None.</span>';
+    const ls = st.last_summary || {};
+    $('#last').innerHTML = st.last_run ? `Last run ${esc(st.last_run)}: ${ls.flagged || 0} leaving soon, ${ls.deleted || 0} deleted` +
+      (ls.stale_sources && ls.stale_sources.length ? `<br><span class="warn">Not polling, treated as still on source: ${esc(ls.stale_sources.join(', '))}</span>` : '') +
+      (ls.delete_blocked ? `<br><span class="warn">${esc(ls.delete_blocked)}</span>` : '') +
+      (ls.errors && ls.errors.length ? `<br><span class="bad">${ls.errors.map(esc).join('<br>')}</span>` : '') : 'Has not run yet.';
+  }
+  function load() { return api('/curtain-call/api/status').then(render); }
+
+  $('#save').onclick = () => { say('Saving…'); api('/curtain-call/api/settings', collect()).then(r => { say(r.success ? 'Saved' : 'Save failed', r.success ? 'ok' : 'bad'); setTimeout(load, 800); }); };
+  $('#preview').onclick = () => { say('Working out the preview…'); api('/curtain-call/api/preview', {}).then(r => {
+    say(''); $('#previewCard').style.display = '';
+    if (!r.success) { $('#previewWarn').innerHTML = `<span class="bad">${esc(r.message)}</span>`; $('#previewList').innerHTML = ''; return; }
+    lists.p = r.flagged || [];
+    let w = r.message ? `<span class="muted">${esc(r.message)}</span>` : '';
+    if (r.delete_blocked) w += `<div class="warn">${esc(r.delete_blocked)}</div>`;
+    if ((r.stale_sources || []).length) w += `<div class="warn">Sources not polling (all their items count as on-source): ${esc(r.stale_sources.join(', '))}</div>`;
+    const sk = r.skipped || {};
+    w += `<div class="muted">Skipped: ${sk.on_source || 0} still on a content source, ${sk.excluded || 0} excluded.</div>`;
+    $('#previewWarn').innerHTML = w; $('#previewList').innerHTML = itemRows(lists.p, true); }); };
+  $('#run').onclick = () => { if (!confirm('Run now? Titles past their grace period that still match will be deleted.')) return;
+    api('/curtain-call/api/run', {}).then(r => { say(r.message, r.success ? 'ok' : 'bad'); if (r.success) setTimeout(load, 4000); }); };
+  $('#exAdd').onclick = () => api('/curtain-call/api/exclusions', {type: $('#exType').value, imdb: $('#exImdb').value, tmdb: $('#exTmdb').value, title: $('#exTitle').value})
+    .then(r => { say(r.success ? 'Excluded' : r.message, r.success ? 'ok' : 'bad'); load(); });
+  document.addEventListener('click', e => {
+    const x = e.target.closest('[data-ex]'), rm = e.target.closest('[data-rm]');
+    if (x) { const i = lists[x.dataset.list][+x.dataset.ex];
+      api('/curtain-call/api/exclusions', {type: i.type, imdb: i.imdb, tmdb: i.tmdb, title: i.title}).then(() => { say('Excluded ' + i.title, 'ok'); load(); }); }
+    if (rm) { const i = exData[+rm.dataset.rm]; api('/curtain-call/api/exclusions/remove', i).then(load); }
+  });
+  load();
+})();
+</script>
+{% endblock %}
