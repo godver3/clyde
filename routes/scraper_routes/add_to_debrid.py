@@ -18,9 +18,98 @@ from ..utils import is_user_system_enabled
 import re
 import json
 import iso8601
+import ipaddress
+import socket
+from urllib.parse import urljoin, urlsplit
 from utilities.reverse_parser import parse_filename_for_version
 from ._common import ContentProcessor, _record_manual_grab, obfuscate_magnet_link, scraper_bp
 from .usenet_add import _add_nzb_pack_to_usenet, _add_nzb_to_usenet, _build_debrid_title
+
+# --- Server-side fetch of a torrent URL (SSRF guard) --------------------------
+MAX_TORRENT_DOWNLOAD_BYTES = 10 * 1024 * 1024
+MAX_TORRENT_REDIRECTS = 5
+TORRENT_FETCH_TIMEOUT = 30
+
+
+class UnsafeTorrentURL(Exception):
+    """The URL (or a redirect target) may not be fetched by the server."""
+
+
+def _configured_scraper_hosts():
+    """Hostnames of the user's own scrapers (Jackett, Prowlarr, ...). Torrent
+    links from those usually point back at the same LAN host, so those hosts
+    stay reachable even when they are private addresses."""
+    hosts = set()
+    try:
+        for cfg in (get_setting('Scrapers') or {}).values():
+            if isinstance(cfg, dict) and cfg.get('url'):
+                host = urlsplit(str(cfg['url']).strip()).hostname
+                if host:
+                    hosts.add(host.lower())
+    except Exception:
+        pass
+    return hosts
+
+
+def _check_fetch_url(url):
+    """Raise UnsafeTorrentURL unless url is http(s) and every address its host
+    resolves to is public (or the host is one of the configured scrapers)."""
+    parts = urlsplit(url)
+    if parts.scheme not in ('http', 'https'):
+        raise UnsafeTorrentURL(f"Unsupported URL scheme: {parts.scheme or 'none'}")
+    host = parts.hostname
+    if not host:
+        raise UnsafeTorrentURL("URL has no host")
+    if host.lower() in _configured_scraper_hosts():
+        return
+    try:
+        infos = socket.getaddrinfo(host, parts.port or (443 if parts.scheme == 'https' else 80), type=socket.SOCK_STREAM)
+    except socket.gaierror as e:
+        raise UnsafeTorrentURL(f"Cannot resolve host '{host}': {e}")
+    if not infos:
+        raise UnsafeTorrentURL(f"Cannot resolve host '{host}'")
+    for info in infos:
+        addr = info[4][0].split('%')[0]
+        ip = ipaddress.ip_address(addr)
+        if getattr(ip, 'ipv4_mapped', None):
+            ip = ip.ipv4_mapped
+        if not ip.is_global:
+            raise UnsafeTorrentURL(f"Host '{host}' resolves to a non-public address; refusing to fetch")
+
+
+def _fetch_torrent_url(url):
+    """Fetch a torrent file by URL.
+
+    Returns ('file', bytes) for a download, or ('magnet', magnet_uri) if the
+    server redirected to a magnet link. Every hop is checked; redirects are
+    followed by hand so a public URL can't bounce us to an internal one. The
+    body is capped at MAX_TORRENT_DOWNLOAD_BYTES.
+    """
+    for _ in range(MAX_TORRENT_REDIRECTS + 1):
+        _check_fetch_url(url)
+        resp = requests.get(url, timeout=TORRENT_FETCH_TIMEOUT, allow_redirects=False, stream=True)
+        try:
+            if 300 <= resp.status_code < 400 and 'Location' in resp.headers:
+                location = urljoin(url, resp.headers['Location'])
+                if location.startswith('magnet:'):
+                    logging.info(f"HTTP link redirected to magnet link: {location[:60]}...")
+                    return 'magnet', location
+                url = location
+                continue
+            resp.raise_for_status()
+            declared = resp.headers.get('Content-Length')
+            if declared and declared.isdigit() and int(declared) > MAX_TORRENT_DOWNLOAD_BYTES:
+                raise UnsafeTorrentURL("Torrent download is too large")
+            data = bytearray()
+            for chunk in resp.iter_content(65536):
+                data.extend(chunk)
+                if len(data) > MAX_TORRENT_DOWNLOAD_BYTES:
+                    raise UnsafeTorrentURL("Torrent download is too large")
+            return 'file', bytes(data)
+        finally:
+            resp.close()
+    raise UnsafeTorrentURL("Too many redirects")
+
 
 @scraper_bp.route('/add_to_debrid', methods=['POST'])
 @user_required
@@ -188,40 +277,17 @@ def add_torrent_to_debrid():
         # If it's a URL rather than a magnet link
         if magnet_link.startswith('http'):
             try:
-                # For Jackett URLs or any other torrent URLs, attempt to download
-                # but handle redirects to magnet links.
-                response = requests.get(magnet_link, timeout=30, allow_redirects=False) # Key change: allow_redirects=False
-                
-                if response.status_code >= 200 and response.status_code < 300:
-                    # Direct download successful
+                kind, payload = _fetch_torrent_url(magnet_link)
+                if kind == 'magnet':
+                    actual_magnet_to_add = payload # This is the magnet link to add
+                    temp_file = None # No temp file in this case
+                else:
                     with tempfile.NamedTemporaryFile(delete=False, suffix='.torrent') as tmp:
-                        tmp.write(response.content)
+                        tmp.write(payload)
                         tmp.flush()
                         temp_file = tmp.name
                         logging.info(f"Downloaded torrent file to {temp_file}")
                         actual_magnet_to_add = None # We'll use the temp_file for adding
-                elif response.status_code >= 300 and response.status_code < 400 and 'Location' in response.headers:
-                    redirect_url = response.headers['Location']
-                    if redirect_url.startswith('magnet:'):
-                        logging.info(f"HTTP link redirected to magnet link: {redirect_url[:60]}...")
-                        actual_magnet_to_add = redirect_url # This is the magnet link to add
-                        temp_file = None # No temp file in this case
-                    elif redirect_url.startswith('http'):
-                        # Handle HTTP to HTTP redirect if necessary, or error out
-                        # For simplicity, we'll try to download from the new HTTP URL once.
-                        logging.info(f"HTTP link redirected to another HTTP URL: {redirect_url}. Attempting download again.")
-                        response = requests.get(redirect_url, timeout=30) # Allow redirects for this second attempt by default
-                        response.raise_for_status() # Raise an error if this also fails or redirects badly
-                        with tempfile.NamedTemporaryFile(delete=False, suffix='.torrent') as tmp:
-                            tmp.write(response.content)
-                            tmp.flush()
-                            temp_file = tmp.name
-                            logging.info(f"Downloaded torrent file from redirected URL to {temp_file}")
-                            actual_magnet_to_add = None # Use temp_file
-                    else:
-                        raise Exception(f"Unhandled redirect location: {redirect_url}")
-                else:
-                    response.raise_for_status() # Raise an exception for other error codes
 
             except Exception as e:
                 error_message = str(e)
