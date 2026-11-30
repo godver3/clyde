@@ -2,7 +2,9 @@
 
 handle_missing_torrent used to only log when restore_item_state failed: the row
 stayed 'Checking', reloaded every 30 s and re-sent the failed-upgrade
-notification each time. It now falls back to Wanted like the stalled path.
+notification each time. It now reverts to Collected (the old file is still in the
+library), like the Adding queue's fallback for the same case, instead of sending a
+working item back to Wanted to be re-scraped.
 """
 import unittest
 from unittest import mock
@@ -39,22 +41,26 @@ class MissingTorrentUpgradeFallbackTests(unittest.TestCase):
         up = mock.Mock()
         up.restore_item_state.return_value = restored
         with mock.patch.object(checking_queue, 'UpgradingQueue', return_value=up), \
-                mock.patch.object(checking_queue, 'send_upgrade_failed_notification'):
+                mock.patch.object(checking_queue, 'send_upgrade_failed_notification'), \
+                mock.patch('database.database_writing.update_media_item') as upd:
             q.handle_missing_torrent(TID, qm)
+        self.update = upd
         return q, qm
 
-    def test_restore_failure_moves_item_to_wanted_and_out_of_queue(self):
+    def test_restore_failure_reverts_to_collected_and_leaves_queue(self):
         item = _item()
         q, qm = self._run(item, restored=False)
-        qm.move_to_wanted.assert_called_once_with(item, 'Checking')
+        qm.move_to_wanted.assert_not_called()
+        self.update.assert_called_once_with(1, state='Collected', upgrading=False, upgrading_from=None)
         self.assertEqual(q.items, [])
 
     def test_restore_success_does_not_use_fallback(self):
         q, qm = self._run(_item(), restored=True)
         qm.move_to_wanted.assert_not_called()
+        self.update.assert_not_called()
         self.assertEqual(q.items, [])
 
-    def test_blacklisted_item_is_not_moved_to_wanted_but_leaves_queue(self):
+    def test_item_is_never_sent_back_to_wanted(self):
         q, qm = self._run(_item(state='Blacklisted'), restored=False)
         qm.move_to_wanted.assert_not_called()
         self.assertEqual(q.items, [])

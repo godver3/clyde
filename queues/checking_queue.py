@@ -386,14 +386,13 @@ class CheckingQueue:
                         logging.info(f"Successfully reverted failed upgrade for {item_identifier}")
                     else:
                         # No snapshot to restore. Leaving the row in Checking made it reload
-                        # every cycle and re-send the failed-upgrade notification, so fall back
-                        # like the stalled path: send it back to Wanted (unless ghostlisted /
-                        # blacklisted, which stay where they are).
-                        if item.get('ghostlisted') == 1 or item.get('state', '') == 'Blacklisted':
-                            logging.info(f"⛔ Skipping item {item_id} - ghostlisted/blacklisted, not moving back to Wanted (missing torrent, no upgrade snapshot)")
-                        else:
-                            logging.error(f"Failed to restore previous state for {item_identifier} after missing torrent detection. Moving to Wanted as fallback.")
-                            queue_manager.move_to_wanted(item, "Checking")
+                        # every cycle and re-send the failed-upgrade notification. The old
+                        # file is still in the library, so revert to Collected and clear the
+                        # upgrade fields, like the Adding queue's fallback for the same case,
+                        # instead of sending a working item back to Wanted to be re-scraped.
+                        logging.error(f"Failed to restore previous state for {item_identifier} after missing torrent detection. Reverting to Collected.")
+                        from database.database_writing import update_media_item
+                        update_media_item(item_id, state='Collected', upgrading=False, upgrading_from=None)
 
                     # Remove the item from the checking queue since state is restored
                     if item in self.items:

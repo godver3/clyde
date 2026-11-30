@@ -96,5 +96,43 @@ class QueuedHandleKeepsResolvingTests(unittest.TestCase):
         self.assertEqual(info['id'], '555')
 
 
+class QueuedHandleRemovalAndLossTests(unittest.TestCase):
+    def test_removing_a_resolved_handle_deletes_the_real_torrent(self):
+        p = _provider({HASH: HANDLE})
+        p._queued_handle_resolved()[HANDLE] = '555'
+        p.update_status = mock.Mock()
+        with mock.patch.object(p, 'get_torrent_info', return_value={'id': '555', 'hash': HASH}), \
+                mock.patch('debrid.torbox.client.make_request', return_value={'success': True}) as req, \
+                mock.patch('database.torrent_tracking.mark_torrent_removed'):
+            self.assertTrue(p.remove_torrent(HANDLE))
+        sent = req.call_args.kwargs.get('json_data') or {}
+        self.assertEqual(sent.get('torrent_id'), 555)
+
+    def test_unresolved_handle_removal_is_a_noop(self):
+        p = _provider()
+        with mock.patch.object(p, '_find_existing_torrent', return_value=None), \
+                mock.patch('database.database_reading.get_media_items_by_torrent_id', return_value=[]), \
+                mock.patch('debrid.torbox.client.make_request') as req:
+            self.assertTrue(p.remove_torrent(HANDLE))
+        req.assert_not_called()
+
+    def test_resolved_torrent_that_disappeared_reads_as_missing(self):
+        p = _provider({HASH: HANDLE})
+        p._queued_handle_resolved()[HANDLE] = '555'
+        with mock.patch('debrid.torbox.client.make_request', return_value={'data': []}):
+            self.assertIsNone(p.get_torrent_info(HANDLE))
+
+    def test_unresolved_handle_lookups_are_rate_limited(self):
+        p = _provider({HASH: HANDLE})
+        with mock.patch.object(p, '_find_existing_torrent', return_value=None) as find:
+            p.get_torrent_info(HANDLE)
+            p.get_torrent_info(HANDLE)
+        self.assertEqual(find.call_count, 1)
+
+    def test_already_gone_needs_a_real_404(self):
+        self.assertTrue(TorboxProvider._delete_already_gone('404 Client Error: Not Found'))
+        self.assertFalse(TorboxProvider._delete_already_gone('500 error deleting transfer 140412'))
+
+
 if __name__ == '__main__':
     unittest.main()

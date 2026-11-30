@@ -150,6 +150,29 @@ def test_login_throttle_by_username_and_ip():
     ar.reset_login_throttle()
 
 
+def test_spoofed_forwarded_for_from_a_public_peer_is_ignored():
+    # A client connecting directly can't dodge the lock with a new X-Forwarded-For
+    # on every attempt: only a private/loopback peer (a reverse proxy) is trusted.
+    from flask import Flask
+    from routes import auth_routes as ar
+
+    app = Flask(__name__)
+    ar.reset_login_throttle()
+    for n in range(ar.LOGIN_MAX_FAILURES):
+        env = {'REMOTE_ADDR': f'10.9.{n}.1',
+               'werkzeug.proxy_fix.orig': {'REMOTE_ADDR': '93.184.216.34'}}
+        with app.test_request_context('/auth/login', environ_base=env):
+            ar.record_login_failure('admin')
+    env = {'REMOTE_ADDR': '10.9.99.1', 'werkzeug.proxy_fix.orig': {'REMOTE_ADDR': '93.184.216.34'}}
+    with app.test_request_context('/auth/login', environ_base=env):
+        assert ar.login_throttled('admin')
+    # Behind a LAN reverse proxy the forwarded client address is used.
+    env = {'REMOTE_ADDR': '203.0.113.50', 'werkzeug.proxy_fix.orig': {'REMOTE_ADDR': '172.18.0.2'}}
+    with app.test_request_context('/auth/login', environ_base=env):
+        assert not ar.login_throttled('admin')
+    ar.reset_login_throttle()
+
+
 def test_failed_logins_for_admin_cannot_lock_the_admin_out_elsewhere():
     from flask import Flask
     from routes import auth_routes as ar

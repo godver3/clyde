@@ -117,3 +117,18 @@ def test_step1_stale_file_columns_on_a_wanted_row_do_not_cost_the_checking_row(a
 
     assert states.get(checking) == 'Collected'
     assert stale not in states
+
+
+@pytest.mark.parametrize('extra', [{'content_source': 'content_requester'}, {'manual_replace': 1}])
+def test_step1_user_replacement_in_checking_is_not_dropped(app_db, reconcile, extra):
+    # Review finding: a Replace / re-request that re-grabbed the same filename lost
+    # the new Checking row to the old Collected row.
+    conn = app_db()
+    old = _add(conn, **MOVIE, state='Collected', filled_by_file='Some.Movie.mkv',
+               location_on_disk='/m/Some.Movie.mkv', collected_at='2025-01-01 00:00:00')
+    new = _add(conn, **MOVIE, state='Checking', filled_by_file='Some.Movie.mkv', **extra)
+
+    states = reconcile()
+
+    assert states.get(new) == 'Collected'
+    assert old not in states

@@ -437,6 +437,20 @@ class TorboxProvider(DebridProvider):
             self._queued_real_ids = {}
         return self._queued_real_ids
 
+    _QUEUED_LOOKUP_INTERVAL = 30  # seconds between mylist lookups per unresolved handle
+
+    def _queued_lookup_due(self, handle: str) -> bool:
+        """Rate-limit mylist lookups for a handle that has not resolved yet: the
+        queue cycle and the queue page both poll it."""
+        if not hasattr(self, '_queued_lookup_at'):
+            self._queued_lookup_at = {}
+        now = time.monotonic()
+        last = self._queued_lookup_at.get(handle)
+        if last is not None and now - last < self._QUEUED_LOOKUP_INTERVAL:
+            return False
+        self._queued_lookup_at[handle] = now
+        return True
+
     def _queued_handle_hash(self, handle: str) -> str:
         """The hash behind a handle: from the add, the add-time id map, or (after a
         restart, when both are empty) the magnet stored on the item's row."""
@@ -470,7 +484,7 @@ class TorboxProvider(DebridProvider):
         """
         real_id = self._queued_handle_resolved().get(handle)
         hash_value = self._queued_handle_hash(handle)
-        if not real_id and hash_value:
+        if not real_id and hash_value and self._queued_lookup_due(handle):
             try:
                 existing = self._find_existing_torrent(hash_value)
             except Exception as e:
@@ -482,9 +496,9 @@ class TorboxProvider(DebridProvider):
                 self._all_torrent_ids[hash_value] = real_id
                 logging.info(f"[Torbox] Queued handle {handle} is now torrent {real_id}")
         if real_id:
-            real = self.get_torrent_info(real_id)
-            if real:
-                return real
+            # Once resolved, the handle is that torrent: if it is gone from the
+            # account, report it missing so Checking can act on it right away.
+            return self.get_torrent_info(real_id)
         return {
             'id': handle,
             'hash': hash_value,
@@ -664,17 +678,34 @@ class TorboxProvider(DebridProvider):
     def _delete_already_gone(err: Any) -> bool:
         """True when a delete error just says the torrent no longer exists."""
         text = str(err or '').lower()
-        return any(marker in text for marker in ('404', 'not found', 'not_found', 'does not exist', 'no such'))
+        return has_status(text, 404) or any(marker in text for marker in ('not found', 'not_found', 'does not exist', 'no such'))
 
     def remove_torrent(self, torrent_id: str, removal_reason: Optional[str] = None) -> bool:
         """Delete a torrent. Returns True once it is gone (including "already gone").
 
         Any other failure raises ProviderUnavailableError, like Real-Debrid, AllDebrid
         and Premiumize, so callers never report a removal that did not happen."""
-        # queued: handles are not yet in mylist - nothing to remove
+        # A queued: handle that already turned into a real torrent removes that
+        # torrent. One that never showed up in mylist has nothing to remove yet.
         if str(torrent_id).startswith('queued:'):
-            logging.debug(f"[Torbox] Skipping remove for queued handle {torrent_id}")
-            return True
+            handle = str(torrent_id)
+            real_id = self._queued_handle_resolved().get(handle)
+            if not real_id:
+                hash_value = self._queued_handle_hash(handle)
+                if hash_value:
+                    try:
+                        existing = self._find_existing_torrent(hash_value)
+                    except Exception as e:
+                        logging.debug(f"[Torbox] Could not look up queued handle {handle} before removing: {e}")
+                        existing = None
+                    if existing and existing.get('id') is not None:
+                        real_id = str(existing['id'])
+                        self._queued_handle_resolved()[handle] = real_id
+            if not real_id:
+                logging.debug(f"[Torbox] Skipping remove for queued handle {handle}: not on the account yet")
+                return True
+            logging.info(f"[Torbox] Removing torrent {real_id} for queued handle {handle}")
+            torrent_id = real_id
 
         hash_value = None
         try:

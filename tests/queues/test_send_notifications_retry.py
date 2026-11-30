@@ -5,6 +5,7 @@ dropped every queued notification. Un-sent ones are now put back for the next ru
 dropped after repeated failures so a permanently broken target can't loop forever.
 """
 import os
+import time
 import pickle
 from pathlib import Path
 from unittest import mock
@@ -92,6 +93,8 @@ def test_retry_after_failure_sends_again(notif_dir):
 def test_orphaned_processing_file_is_recovered(notif_dir):
     orphan = notif_dir / 'collected_notifications.1234.tmp'
     _write(orphan, [_note(5)])
+    old = time.time() - 3600  # left by a crash an hour ago
+    os.utime(orphan, (old, old))
     send = mock.Mock()
 
     _run(send)
@@ -123,3 +126,16 @@ def test_notifications_dropped_after_max_age(notif_dir):
     _run(mock.Mock(side_effect=RuntimeError('boom')))
 
     assert not _live(notif_dir).exists()
+
+
+def test_fresh_processing_file_of_a_running_send_is_left_alone(notif_dir):
+    # Another run is still sending this batch: restoring it would send it twice.
+    inflight = notif_dir / 'collected_notifications.5678.tmp'
+    _write(inflight, [_note(7)])
+
+    send = mock.Mock()
+
+    _run(send)
+
+    send.assert_not_called()
+    assert inflight.exists()

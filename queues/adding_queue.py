@@ -475,6 +475,14 @@ class AddingQueue:
             removal_reason="Removed due to no matching files for media item"
         )
 
+    @staticmethod
+    def _added_torrent_id(item):
+        """The torrent this attempt added, or None when it reused one that was
+        already on the account (that one may be the user's own)."""
+        if item.get('_torrent_reused'):
+            return None
+        return item.get('torrent_id')
+
     def _remove_failed_item_torrent(self, torrent_id, item_id, is_nzb: bool = False):
         """Remove a torrent this item added but can no longer use, so it isn't
         orphaned on the debrid account after a failure before move_to_checking.
@@ -1156,6 +1164,9 @@ class AddingQueue:
                     if torrent_info.get('_is_nzb') and not str(_exc_torrent_id).startswith('nzb:'):
                         _exc_torrent_id = f"nzb:{_exc_torrent_id}"
                     item['torrent_id'] = _exc_torrent_id
+                    # Was on the account before this add (maybe the user's own): the
+                    # failure cleanup must never delete it.
+                    item['_torrent_reused'] = bool(torrent_info.get('_reused'))
                 self._handle_failed_item(item, f"Processing error: {str(e)}", queue_manager,
                                          is_nzb=bool(torrent_info and torrent_info.get('_is_nzb')))
 
@@ -1317,7 +1328,7 @@ class AddingQueue:
                     # Only item['torrent_id'] — the torrent added for the failed
                     # upgrade. filled_by_torrent_id can point at the old collected
                     # file's torrent after the state restore and must never be removed.
-                    self._remove_failed_item_torrent(item.get('torrent_id'), item_id, is_nzb=is_nzb)
+                    self._remove_failed_item_torrent(self._added_torrent_id(item), item_id, is_nzb=is_nzb)
 
                 # Remove from Adding queue memory regardless of restore success for upgrades
                 self.remove_item(item)
@@ -1360,7 +1371,7 @@ class AddingQueue:
                     from database.database_writing import enable_fallback_to_single_scraper
                     enable_fallback_to_single_scraper({**item, 'id': item_id}, reason=f"Adding-queue error: {error}")
 
-                self._remove_failed_item_torrent(item.get('torrent_id'), item_id, is_nzb=is_nzb)
+                self._remove_failed_item_torrent(self._added_torrent_id(item), item_id, is_nzb=is_nzb)
                 queue_manager.move_to_scraping(item, "Adding")
                 # move_to_scraping handles removal from self.items
                 return
@@ -1385,9 +1396,6 @@ class AddingQueue:
                         logging.warning(f"Blacklisting old item {item_identifier} due to adding failure: {error}")
                         queue_manager.move_to_blacklisted(item, "Adding")
 
-                        # Remove the torrent this item added before failing, so it
-                        # isn't orphaned on the debrid account.
-                        self._remove_failed_item_torrent(item.get('torrent_id'), item_id, is_nzb=is_nzb)
 
                         # Blacklist siblings that actually depended on the same dead
                         # torrent/NZB job — not every episode in the season. A per-episode
@@ -1415,6 +1423,11 @@ class AddingQueue:
                                 except Exception as iter_err:
                                     logging.error(f"Error while blacklisting related items for torrent {failed_torrent_id}: {iter_err}")
 
+                        # Remove the torrent this item added before failing, so it isn't
+                        # orphaned on the debrid account. After the siblings above: while
+                        # they were still in Adding/Checking the owner check kept it.
+                        self._remove_failed_item_torrent(self._added_torrent_id(item), item_id, is_nzb=is_nzb)
+
                         # move_to_blacklisted handles removal from self.items
                         return
                 except ValueError:
@@ -1424,7 +1437,7 @@ class AddingQueue:
 
             # --- Default: Move to Sleeping ---
             logging.warning(f"Moving item to Sleeping state due to adding failure: {item_identifier} - {error}")
-            self._remove_failed_item_torrent(item.get('torrent_id'), item_id, is_nzb=is_nzb)
+            self._remove_failed_item_torrent(self._added_torrent_id(item), item_id, is_nzb=is_nzb)
             queue_manager.move_to_sleeping(item, "Adding")
             # move_to_sleeping handles removal from self.items
 
