@@ -17,6 +17,7 @@ from database.database_reading import get_all_media_items, get_media_item_by_id,
 from scraper.functions.ptt_parser import parse_with_ptt
 from concurrent.futures import ThreadPoolExecutor, TimeoutError
 from utilities.paths import safe_realpath
+from debrid.base import has_status
 
 # Check MediaInfo availability at module load (optional dependency)
 _MEDIAINFO_AVAILABLE = False
@@ -2132,7 +2133,7 @@ def check_local_file_for_item(item: Dict[str, Any], is_webhook: bool = False, ex
                             removal_successful = True
                         except Exception as remove_err:
                             # Check if it's a 404 (Not Found), which might mean it was already deleted
-                            if '404' in str(remove_err):
+                            if has_status(remove_err, 404):
                                 logging.warning(f"[UPGRADE] Old torrent {old_torrent_id} not found on debrid (likely already removed). Proceeding.")
                                 removal_successful = True
                             else:

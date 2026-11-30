@@ -17,8 +17,10 @@ from routes.poster_cache import load_cache, UNAVAILABLE_POSTER
 auth_bp = Blueprint('auth', __name__, url_prefix='/auth')
 
 # --- Login throttle (in memory) ---------------------------------------------
-# Too many failed logins from one IP, or against one username, lock further
-# attempts (429) until the oldest failures age out of the window.
+# Too many failed logins from one IP, or for one username from one IP, lock
+# further attempts from that IP (429) until the oldest failures age out of the
+# window. There is no username-only lock: anyone could otherwise lock the admin
+# out from every address by failing ten logins for "admin".
 LOGIN_MAX_FAILURES = 10
 LOGIN_FAILURE_WINDOW = 15 * 60  # seconds
 _login_failures = {}  # key -> deque of failure timestamps
@@ -26,9 +28,10 @@ _login_failures_lock = threading.Lock()
 
 
 def _login_keys(username):
-    keys = [('ip', request.remote_addr or '')]
+    ip = request.remote_addr or ''
+    keys = [('ip', ip)]
     if username:
-        keys.append(('user', str(username).strip().lower()))
+        keys.append(('ip_user', ip, str(username).strip().lower()))
     return keys
 
 
@@ -66,7 +69,7 @@ def record_login_failure(username):
 
 def clear_login_failures(username):
     with _login_failures_lock:
-        _login_failures.pop(('user', str(username or '').strip().lower()), None)
+        _login_failures.pop(('ip_user', request.remote_addr or '', str(username or '').strip().lower()), None)
 
 
 def reset_login_throttle():

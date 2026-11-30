@@ -73,6 +73,14 @@ class AllDebridRemoveTests(unittest.TestCase):
         self.assertIn('429', str(ctx.exception))
         self.p.update_status.assert_not_called()
 
+    def test_failed_delete_of_an_id_containing_404_is_not_already_gone(self):
+        # Review finding: the "no response" error names the torrent id, and the
+        # "already gone" check used a bare '404' substring test on that message.
+        with mock.patch('debrid.alldebrid.client.make_request', return_value=None):
+            with self.assertRaises(ProviderUnavailableError):
+                self.p.remove_torrent('1404077')
+        self.p.update_status.assert_not_called()
+
     def test_success_status(self):
         with mock.patch('debrid.alldebrid.client.make_request',
                         return_value={'status': 'success', 'data': {'message': 'deleted'}}):
@@ -154,3 +162,14 @@ class DebridLinkRemoveTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class HasStatusTests(unittest.TestCase):
+    def test_status_codes_match_only_as_their_own_number(self):
+        from debrid.base import has_status
+        self.assertTrue(has_status('Request failed: 404 Client Error: Not Found', 404))
+        self.assertTrue(has_status(Exception('no response after retries (HTTP 429/503 or network error)'), 429))
+        self.assertTrue(has_status('HTTP 429', 429))
+        self.assertFalse(has_status('Failed to remove torrent 1404077', 404))
+        self.assertFalse(has_status('Torbox delete of 4290 failed', 429))
+        self.assertFalse(has_status(None, 404))

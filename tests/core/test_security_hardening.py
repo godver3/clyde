@@ -143,8 +143,26 @@ def test_login_throttle_by_username_and_ip():
         assert ar.login_throttled('alice')
         assert ar.login_throttled('someone-else')  # same IP
     with app.test_request_context('/auth/login', environ_base={'REMOTE_ADDR': '10.0.0.6'}):
-        assert ar.login_throttled('alice')  # same username, other IP
+        # Failures from another address never lock the account itself: the real
+        # user (or admin) can still log in from their own IP.
+        assert not ar.login_throttled('alice')
         assert not ar.login_throttled('bob')
+    ar.reset_login_throttle()
+
+
+def test_failed_logins_for_admin_cannot_lock_the_admin_out_elsewhere():
+    from flask import Flask
+    from routes import auth_routes as ar
+
+    app = Flask(__name__)
+    ar.reset_login_throttle()
+    for ip in ('203.0.113.1', '203.0.113.2', '203.0.113.3'):
+        with app.test_request_context('/auth/login', environ_base={'REMOTE_ADDR': ip}):
+            for _ in range(ar.LOGIN_MAX_FAILURES):
+                ar.record_login_failure('admin')
+            assert ar.login_throttled('admin')  # the attacking address is locked
+    with app.test_request_context('/auth/login', environ_base={'REMOTE_ADDR': '192.168.1.10'}):
+        assert not ar.login_throttled('admin')
     ar.reset_login_throttle()
 
 

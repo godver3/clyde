@@ -26,6 +26,7 @@ from ..common import extract_hash_from_magnet, is_video_file, timed_lru_cache
 from ..status import TorrentFetchStatus, TorrentInfoStatus, TorrentStatus
 from .api import get_api_key, get_all_torrents, make_request
 from utilities.settings import get_setting
+from ..base import has_status
 
 logger = logging.getLogger(__name__)
 
@@ -519,7 +520,7 @@ class DebridLinkProvider(DebridProvider):
             make_request('DELETE', f'/seedbox/{torrent_id}/remove', self.api_key)
         except Exception as e:
             err = str(e).lower()
-            if not ('404' in err or 'notfound' in err or 'not found' in err or 'not_found' in err):
+            if not (has_status(err, 404) or 'notfound' in err or 'not found' in err or 'not_found' in err):
                 logger.error(f"Debrid-Link remove_torrent error for {torrent_id}: {e}")
                 raise ProviderUnavailableError(f"Debrid-Link delete of {torrent_id} failed: {e}") from e
         # Clean internal caches
