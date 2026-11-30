@@ -38,9 +38,24 @@ class MaintenanceTasks:
         reset_trakt_auth()
 
     # Un-sent notifications are retried on later runs, but not forever: after this
-    # many failed runs or this many hours the batch is dropped with an error log.
+    # many failed runs or this many hours a notification is dropped with an error
+    # log. Tracked per notification, so one appended after earlier failures is not
+    # dropped with the old batch.
     NOTIFICATION_MAX_FAILED_RUNS = 5
     NOTIFICATION_MAX_AGE_HOURS = 24
+
+    @staticmethod
+    def _notification_attempt_key(note):
+        """Stable id for one notification's retry bookkeeping: a hash of its
+        content, so a restored entry keeps its count across runs while a
+        notification appended later starts fresh."""
+        import hashlib
+        import json
+        try:
+            blob = json.dumps(note, sort_keys=True, default=str)
+        except Exception:
+            blob = repr(note)
+        return hashlib.sha1(blob.encode('utf-8', 'replace')).hexdigest()
 
     def task_send_notifications(self):
         import json
@@ -73,12 +88,13 @@ class MaintenanceTasks:
                 write_path.replace(notifications_file)
 
         def _load_attempts():
+            """Per-notification send-failure bookkeeping: {entry key: {count, first_failed}}."""
             try:
                 with open(attempts_file, "r") as f:
                     data = json.load(f)
-                return int(data.get('count', 0)), float(data.get('first_failed', time.time()))
+                return data if isinstance(data, dict) else {}
             except Exception:
-                return 0, time.time()
+                return {}
 
         def _clear_attempts():
             try:
@@ -152,14 +168,34 @@ class MaintenanceTasks:
                 except OSError as e_unlink:
                     logging.error(f"Failed to remove processed temp notification file {temp_notifications_file}: {e_unlink}")
             else:
-                count, first_failed = _load_attempts()
-                count += 1
-                age_hours = (time.time() - first_failed) / 3600.0
-                if count >= self.NOTIFICATION_MAX_FAILED_RUNS or age_hours >= self.NOTIFICATION_MAX_AGE_HOURS:
+                # Attempts are tracked per notification: only entries that
+                # individually reach the limit are dropped, so a notification
+                # appended after earlier failures is not dropped with the old batch.
+                attempts = _load_attempts()
+                now = time.time()
+                kept = []
+                kept_attempts = {}
+                dropped = 0
+                for note in notifications:
+                    key = self._notification_attempt_key(note)
+                    previous = attempts.get(key) or {}
+                    try:
+                        count = int(previous.get('count', 0)) + 1
+                        first_failed = float(previous.get('first_failed', now))
+                    except (TypeError, ValueError):
+                        count, first_failed = 1, now
+                    age_hours = (now - first_failed) / 3600.0
+                    if count >= self.NOTIFICATION_MAX_FAILED_RUNS or age_hours >= self.NOTIFICATION_MAX_AGE_HOURS:
+                        dropped += 1
+                        continue
+                    kept_attempts[key] = {'count': count, 'first_failed': first_failed}
+                    kept.append(note)
+                if dropped:
                     logging.error(
-                        f"Dropping {len(notifications)} notification(s) after {count} failed send run(s) over "
-                        f"{age_hours:.1f}h; they will not be retried."
+                        f"Dropping {dropped} notification(s) after {self.NOTIFICATION_MAX_FAILED_RUNS} failed send run(s) "
+                        f"or {self.NOTIFICATION_MAX_AGE_HOURS}h; they will not be retried."
                     )
+                if not kept:
                     _clear_attempts()
                     try:
                         temp_notifications_file.unlink()
@@ -168,13 +204,13 @@ class MaintenanceTasks:
                 else:
                     try:
                         with open(attempts_file, "w") as f:
-                            json.dump({'count': count, 'first_failed': first_failed}, f)
+                            json.dump(kept_attempts, f)
                     except Exception as e_attempts:
-                        logging.warning(f"Could not record notification send attempt: {e_attempts}")
+                        logging.warning(f"Could not record notification send attempts: {e_attempts}")
                     # Put the un-sent notifications back so the next run retries them.
                     try:
-                        _restore(notifications, temp_notifications_file)
-                        logging.info(f"Restored {len(notifications)} un-sent notification(s) for the next run (failed run {count}/{self.NOTIFICATION_MAX_FAILED_RUNS}).")
+                        _restore(kept, temp_notifications_file)
+                        logging.info(f"Restored {len(kept)} un-sent notification(s) for the next run.")
                     except Exception as e_restore:
                         logging.error(f"Failed to restore un-sent notifications to {notifications_file}: {e_restore}")
             return
@@ -387,17 +423,25 @@ class MaintenanceTasks:
             items_to_delete_filepath = set()
             checking_dupes_to_delete = set()
 
-            for pair in reconciliation_pairs:
-                # The row that actually holds the file (location_on_disk / collected_at
-                # set) must be the one kept: deleting it as the "duplicate" loses the
-                # file metadata. When the matching row holds the file and the Checking
-                # row does not, the Checking row is the redundant copy — verify that
-                # before promoting it.
-                # Only a Collected/Upgrading row really holds the file: a row sent back to
-                # Wanted/Sleeping can keep stale location_on_disk/collected_at values.
-                # A user's own re-request / manual replace is the copy they asked for: keep
-                # the old promote-Checking path for it (the replace cleanup then handles the
-                # old row) instead of dropping the replacement as a redundant duplicate.
+            def _pair_decision(pair):
+                """What one pair implies for its Checking row:
+                'delete_checking'  — the matching row holds the shared file and the
+                                     Checking row is a redundant same-episode copy
+                'collect_checking' — the matching row holds the shared pack file of
+                                     another episode: coalesce, keep the holder
+                'promote'          — old path: the Checking row becomes Collected
+                                     and the matching row is deleted
+                The row that actually holds the file (location_on_disk / collected_at
+                set) must be the one kept: deleting it as the "duplicate" loses the
+                file metadata. When the matching row holds the file and the Checking
+                row does not, the Checking row is the redundant copy — verify that
+                before promoting it.
+                Only a Collected/Upgrading row really holds the file: a row sent back to
+                Wanted/Sleeping can keep stale location_on_disk/collected_at values.
+                A user's own re-request / manual replace is the copy they asked for: keep
+                the old promote-Checking path for it (the replace cleanup then handles the
+                old row) instead of dropping the replacement as a redundant duplicate.
+                """
                 checking_user_initiated = (
                     pair['checking_content_source'] in ('content_requester', 'Magnet_Assigner')
                     or bool(pair['checking_manual_replace']) or bool(pair['matching_manual_replace'])
@@ -409,22 +453,42 @@ class MaintenanceTasks:
                 if matching_holds_file and not checking_holds_file:
                     same_episode = (pair['checking_season_number'] == pair['matching_season_number']
                                     and pair['checking_episode_number'] == pair['matching_episode_number'])
-                    if same_episode:
+                    return 'delete_checking' if same_episode else 'collect_checking'
+                return 'promote'
+
+            # One Checking row can pair with several matching rows over the same
+            # shared file. Decide the row once: a file-holder pair outranks the
+            # promote path — otherwise the row ends up promoted to Collected next
+            # to the real holder, and the matching rows only its promote pairs
+            # condemned are deleted as "true duplicates" of a row that is itself
+            # being deleted.
+            checking_ids_file_holder_wins = {
+                pair['checking_id'] for pair in reconciliation_pairs
+                if _pair_decision(pair) == 'delete_checking'
+            }
+
+            for pair in reconciliation_pairs:
+                decision = _pair_decision(pair)
+                if pair['checking_id'] in checking_ids_file_holder_wins:
+                    if decision == 'delete_checking' and pair['checking_id'] not in checking_dupes_to_delete:
                         reconciliation_logger.info(
                             f"File-based Reconciliation Found: shared file '{pair['filled_by_file']}'\n"
                             f"  - Keeping (holds the file): ID={pair['matching_id']}, Title='{pair['matching_title']}', State={pair['matching_state']}, Type={pair['matching_type']}\n"
                             f"  - Deleting (redundant Checking entry): ID={pair['checking_id']}, Title='{pair['checking_title']}', Type={pair['checking_type']}"
                         )
                         checking_dupes_to_delete.add(pair['checking_id'])
-                    else:
-                        # Different episode of the same pack file: coalesce the Checking
-                        # row onto the shared file and keep the file-holder untouched.
-                        reconciliation_logger.info(
-                            f"File-based Reconciliation Found: shared file '{pair['filled_by_file']}'\n"
-                            f"  - Keeping (holds the file): ID={pair['matching_id']}, Title='{pair['matching_title']}', State={pair['matching_state']}, Type={pair['matching_type']}\n"
-                            f"  - Marking Collected (Checking pack sibling): ID={pair['checking_id']}, Title='{pair['checking_title']}', Type={pair['checking_type']}"
-                        )
-                        items_to_update.append(pair['checking_id'])
+                    # This row's other pairs are moot: it is a redundant copy of the
+                    # file holder, so they neither promote it nor delete their match.
+                    continue
+                if decision == 'collect_checking':
+                    # Different episode of the same pack file: coalesce the Checking
+                    # row onto the shared file and keep the file-holder untouched.
+                    reconciliation_logger.info(
+                        f"File-based Reconciliation Found: shared file '{pair['filled_by_file']}'\n"
+                        f"  - Keeping (holds the file): ID={pair['matching_id']}, Title='{pair['matching_title']}', State={pair['matching_state']}, Type={pair['matching_type']}\n"
+                        f"  - Marking Collected (Checking pack sibling): ID={pair['checking_id']}, Title='{pair['checking_title']}', Type={pair['checking_type']}"
+                    )
+                    items_to_update.append(pair['checking_id'])
                     continue
                 reconciliation_logger.info(
                     f"File-based Reconciliation Found: shared file '{pair['filled_by_file']}'\n"

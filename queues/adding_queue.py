@@ -483,6 +483,24 @@ class AddingQueue:
             return None
         return item.get('torrent_id')
 
+    @staticmethod
+    def _stamp_failed_attempt_torrent(item, torrent_info) -> bool:
+        """Record on the item the torrent/NZB job this attempt added, so
+        _handle_failed_item can clean it up: 'nzb:' prefix for cli_mount jobs
+        (their ids mean nothing to the debrid provider) and _torrent_reused for
+        a torrent that was already on the account (that one may be the user's
+        own — never delete it). Returns True for NZB jobs, to pass as is_nzb
+        to _handle_failed_item."""
+        if not torrent_info or not torrent_info.get('id'):
+            return False
+        torrent_id = torrent_info.get('id')
+        is_nzb = bool(torrent_info.get('_is_nzb'))
+        if is_nzb and not str(torrent_id).startswith('nzb:'):
+            torrent_id = f"nzb:{torrent_id}"
+        item['torrent_id'] = torrent_id
+        item['_torrent_reused'] = bool(torrent_info.get('_reused'))
+        return is_nzb
+
     def _remove_failed_item_torrent(self, torrent_id, item_id, is_nzb: bool = False):
         """Remove a torrent this item added but can no longer use, so it isn't
         orphaned on the debrid account after a failure before move_to_checking.
@@ -793,10 +811,7 @@ class AddingQueue:
                         log_deferred(item_identifier, 'remaining releases need an acquisition backend that is unavailable')
                         continue
                     logging.error(f"No valid torrent info or magnet found for {item_identifier} after checking cache/uncached modes.")
-                    if torrent_info and torrent_info.get('id'):
-                       item['torrent_id'] = torrent_info.get('id')
-                    elif chosen_result_info:
-                        pass
+                    _failure_is_nzb = self._stamp_failed_attempt_torrent(item, torrent_info)
                     # NZB item: if results remain, stay in Adding and retry next tick.
                     # Re-read from item dict since process_results may have popped result[0].
                     _remaining_sr = item.get('scrape_results', [])
@@ -834,7 +849,7 @@ class AddingQueue:
                         if item.get('_nzb_all_missing_segments')
                         else "No valid results found after cache/uncached processing"
                     )
-                    self._handle_failed_item(item, _nzb_exhausted_error, queue_manager)
+                    self._handle_failed_item(item, _nzb_exhausted_error, queue_manager, is_nzb=_failure_is_nzb)
                     continue
 
                 # --- Apply filename filters ---
@@ -893,7 +908,7 @@ class AddingQueue:
                     original_torrent_filename_lower = original_torrent_filename.lower()
                     if any(filter_term in original_torrent_filename_lower for filter_term in filters):
                         logging.warning(f"Torrent's original_filename '{original_torrent_filename}' matches filter list: {filters}. Rejecting entire torrent.")
-                        item['torrent_id'] = torrent_info.get('id')
+                        self._stamp_failed_attempt_torrent(item, torrent_info)
                         _suppress_filtered_result("filename filter match")
                         self._handle_failed_item(item, f"Torrent's original name '{original_torrent_filename}' matched filter-out list", queue_manager, is_nzb=_is_nzb_result)
                         processed_this_item = True
@@ -908,7 +923,7 @@ class AddingQueue:
                     potential_torrent_title_lower = potential_torrent_title_from_info.lower()
                     if any(filter_term in potential_torrent_title_lower for filter_term in filters):
                         logging.warning(f"Torrent's determined title '{potential_torrent_title_from_info}' matches filter list: {filters}. Rejecting torrent.")
-                        item['torrent_id'] = torrent_info.get('id')
+                        self._stamp_failed_attempt_torrent(item, torrent_info)
                         _suppress_filtered_result("title filter match")
                         self._handle_failed_item(item, f"Torrent's title '{potential_torrent_title_from_info}' matched filter-out list", queue_manager, is_nzb=_is_nzb_result)
                         processed_this_item = True
@@ -1006,8 +1021,8 @@ class AddingQueue:
                     # The log here is redundant if the one above captures the content of filtered_raw_files correctly.
                     # If filtered_raw_files was empty, the log above would show that.
                     # If it had files but parsing yielded nothing, the log above shows what was attempted.
-                    item['torrent_id'] = torrent_info.get('id') # Ensure torrent_id is set for removal
-                    self._handle_failed_item(item, "No valid video files found in torrent", queue_manager)
+                    _no_videos_is_nzb = self._stamp_failed_attempt_torrent(item, torrent_info) # Ensure torrent_id is set for removal
+                    self._handle_failed_item(item, "No valid video files found in torrent", queue_manager, is_nzb=_no_videos_is_nzb)
                     continue
 
                 # --- Extract Score and Update DB (Use chosen_result_info directly) ---
@@ -1075,9 +1090,9 @@ class AddingQueue:
 
                 if not match_result:
                     logging.error(f"No matching files found in parsed files for primary item {item_identifier} (XEM used: {xem_mapping is not None})")
-                    item['torrent_id'] = torrent_info.get('id') # Ensure torrent_id is set for removal
+                    _no_match_is_nzb = self._stamp_failed_attempt_torrent(item, torrent_info) # Ensure torrent_id is set for removal
                     # Update error message slightly
-                    self._handle_failed_item(item, f"No matching files found in torrent (parsed, XEM used: {xem_mapping is not None})", queue_manager)
+                    self._handle_failed_item(item, f"No matching files found in torrent (parsed, XEM used: {xem_mapping is not None})", queue_manager, is_nzb=_no_match_is_nzb)
                     continue
 
                 matched_file_basename = match_result[0] # Now contains basename
@@ -1159,16 +1174,9 @@ class AddingQueue:
 
             except Exception as e:
                 logging.error(f"Error processing item {item_identifier}: {str(e)}", exc_info=True)
-                if torrent_info and torrent_info.get('id'):
-                    _exc_torrent_id = torrent_info.get('id')
-                    if torrent_info.get('_is_nzb') and not str(_exc_torrent_id).startswith('nzb:'):
-                        _exc_torrent_id = f"nzb:{_exc_torrent_id}"
-                    item['torrent_id'] = _exc_torrent_id
-                    # Was on the account before this add (maybe the user's own): the
-                    # failure cleanup must never delete it.
-                    item['_torrent_reused'] = bool(torrent_info.get('_reused'))
+                _exc_is_nzb = self._stamp_failed_attempt_torrent(item, torrent_info)
                 self._handle_failed_item(item, f"Processing error: {str(e)}", queue_manager,
-                                         is_nzb=bool(torrent_info and torrent_info.get('_is_nzb')))
+                                         is_nzb=_exc_is_nzb)
 
             finally: # Apply delay if an item was processed (successfully or moved by error handling)
                 if processed_this_item and delay_seconds > 0:

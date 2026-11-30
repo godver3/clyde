@@ -132,3 +132,38 @@ def test_step1_user_replacement_in_checking_is_not_dropped(app_db, reconcile, ex
 
     assert states.get(new) == 'Collected'
     assert old not in states
+
+
+def test_step1_file_holder_decision_wins_over_the_promote_path_for_the_same_checking_row(app_db, reconcile):
+    # Review finding: one Checking row pairing with a Collected file holder (delete
+    # the redundant row) AND with a stale Wanted row (old promote path: promote the
+    # Checking row, delete the Wanted one) ended with both the promoted row and the
+    # real holder Collected on the same file. The file-holder decision now wins.
+    conn = app_db()
+    holder = _add(conn, **MOVIE, state='Collected', filled_by_file='Some.Movie.mkv',
+                  location_on_disk='/m/Some.Movie.mkv', collected_at='2025-01-01 00:00:00')
+    checking = _add(conn, **MOVIE, state='Checking', filled_by_file='Some.Movie.mkv')
+    stale = _add(conn, **MOVIE, state='Wanted', filled_by_file='Some.Movie.mkv')
+
+    states = reconcile()
+
+    assert states == {holder: 'Collected'}
+    assert checking not in states
+    assert stale not in states  # same-version Wanted twin of the Collected holder (Step 3)
+
+
+def test_step1_file_holder_decision_drops_the_matching_deletes_the_promote_path_caused(app_db, reconcile):
+    # The stale row is a user's own re-request, which Step 3 keeps — so only Step 1's
+    # promote path could delete it, and that path lost to the file holder.
+    conn = app_db()
+    holder = _add(conn, **MOVIE, state='Collected', filled_by_file='Some.Movie.mkv',
+                  location_on_disk='/m/Some.Movie.mkv', collected_at='2025-01-01 00:00:00')
+    checking = _add(conn, **MOVIE, state='Checking', filled_by_file='Some.Movie.mkv')
+    user = _add(conn, **MOVIE, state='Wanted', filled_by_file='Some.Movie.mkv',
+                content_source='content_requester')
+
+    states = reconcile()
+
+    assert states[holder] == 'Collected'
+    assert checking not in states
+    assert states[user] == 'Wanted'
