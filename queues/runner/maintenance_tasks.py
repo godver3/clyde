@@ -13,6 +13,7 @@ import uuid
 import ntplib
 from utilities.log_redaction import RedactingFormatter
 from utilities.settings import get_setting
+from debrid.base import has_status
 
 
 class MaintenanceTasks:
@@ -382,7 +383,10 @@ class MaintenanceTasks:
                 # file metadata. When the matching row holds the file and the Checking
                 # row does not, the Checking row is the redundant copy — verify that
                 # before promoting it.
-                matching_holds_file = bool(pair['matching_location_on_disk'] or pair['matching_collected_at'])
+                # Only a Collected/Upgrading row really holds the file: a row sent back to
+                # Wanted/Sleeping can keep stale location_on_disk/collected_at values.
+                matching_holds_file = (pair['matching_state'] in ('Collected', 'Upgrading')
+                                       and bool(pair['matching_location_on_disk'] or pair['matching_collected_at']))
                 checking_holds_file = bool(pair['checking_location_on_disk'] or pair['checking_collected_at'])
                 if matching_holds_file and not checking_holds_file:
                     same_episode = (pair['checking_season_number'] == pair['matching_season_number']
@@ -507,7 +511,7 @@ class MaintenanceTasks:
                                 get_usenet_client().remove_nzb(old_torrent_id[4:])
                                 logging.info(f"[{log_tag}] Removed old NZB job {old_torrent_id} for replaced item {old_id}")
                             except Exception as _nzb_err:
-                                if '404' in str(_nzb_err):
+                                if has_status(_nzb_err, 404):
                                     logging.debug(f"[{log_tag}] Old NZB job {old_torrent_id} already removed (404)")
                                 else:
                                     logging.error(f"[{log_tag}] Failed to remove old NZB job {old_torrent_id}: {_nzb_err}")
@@ -516,7 +520,7 @@ class MaintenanceTasks:
                                 _debrid_prov.remove_torrent(old_torrent_id, removal_reason=removal_reason)
                                 logging.info(f"[{log_tag}] Removed debrid torrent {old_torrent_id} for replaced item {old_id}")
                             except Exception as _debrid_err:
-                                if '404' in str(_debrid_err):
+                                if has_status(_debrid_err, 404):
                                     logging.debug(f"[{log_tag}] Old torrent {old_torrent_id} already removed (404)")
                                 else:
                                     logging.error(f"[{log_tag}] Failed to remove torrent {old_torrent_id}: {_debrid_err}")

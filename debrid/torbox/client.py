@@ -17,6 +17,7 @@ from .exceptions import TorboxAPIError, TorboxAuthError
 from database.not_wanted_magnets import add_to_not_wanted
 from utilities.phalanx_db_cache_manager import PhalanxDBClassManager
 from utilities.settings import get_setting
+from ..base import has_status
 
 
 class TorboxProvider(DebridProvider):
@@ -359,6 +360,8 @@ class TorboxProvider(DebridProvider):
                 if not torrent_id:
                     # Queued but not yet in mylist — treat queued_id as the handle
                     torrent_id = f"queued:{payload['queued_id']}"
+                    if queued_hash:
+                        self._queued_handle_hashes()[torrent_id] = str(queued_hash).lower()
                     logging.info(f"Torbox torrent queued (queued_id={payload['queued_id']}), using queued handle")
 
             if not torrent_id:
@@ -422,15 +425,52 @@ class TorboxProvider(DebridProvider):
             logging.error(f"Error getting Torbox traffic information: {str(e)}")
             raise ProviderUnavailableError(f"Failed to get user traffic: {str(e)}")
 
+    def _queued_handle_hashes(self) -> Dict[str, str]:
+        """queued:<id> handle -> torrent hash, recorded when TorBox queues an add."""
+        if not hasattr(self, '_queued_hashes'):
+            self._queued_hashes = {}
+        return self._queued_hashes
+
+    def _queued_handle_resolved(self) -> Dict[str, str]:
+        """queued:<id> handle -> the real torrent id it turned into."""
+        if not hasattr(self, '_queued_real_ids'):
+            self._queued_real_ids = {}
+        return self._queued_real_ids
+
+    def _queued_handle_hash(self, handle: str) -> str:
+        """The hash behind a handle: from the add, the add-time id map, or (after a
+        restart, when both are empty) the magnet stored on the item's row."""
+        hash_value = self._queued_handle_hashes().get(handle)
+        if hash_value:
+            return hash_value
+        hash_value = next((h for h, tid in self._all_torrent_ids.items() if tid == handle), '')
+        if not hash_value:
+            try:
+                from database.database_reading import get_media_items_by_torrent_id
+                from ..common import extract_hash_from_magnet
+                for row in get_media_items_by_torrent_id(handle, columns=['filled_by_magnet']):
+                    hash_value = extract_hash_from_magnet(row.get('filled_by_magnet') or '') or ''
+                    if hash_value:
+                        break
+            except Exception as e:
+                logging.debug(f"[Torbox] Could not read the hash for queued handle {handle}: {e}")
+        if hash_value:
+            hash_value = hash_value.lower()
+            self._queued_handle_hashes()[handle] = hash_value
+        return hash_value
+
     def _queued_handle_info(self, handle: str) -> Dict[str, Any]:
         """Info for a ``queued:<id>`` handle (accepted by TorBox, not in mylist yet).
 
-        Resolves to the real torrent once it shows up in mylist (by hash, from the
-        add-time mapping). Until then it reports a queued/downloading placeholder so
-        Checking keeps waiting instead of reading "not found" and dropping the job.
+        Resolves to the real torrent once it shows up in mylist (by hash). The
+        handle keeps resolving on every later call, and after a restart, until the
+        Checking queue has rewritten the rows to the real id. Until then it reports
+        a queued/downloading placeholder so Checking keeps waiting instead of
+        reading "not found" and dropping the job.
         """
-        hash_value = next((h for h, tid in self._all_torrent_ids.items() if tid == handle), '')
-        if hash_value:
+        real_id = self._queued_handle_resolved().get(handle)
+        hash_value = self._queued_handle_hash(handle)
+        if not real_id and hash_value:
             try:
                 existing = self._find_existing_torrent(hash_value)
             except Exception as e:
@@ -438,11 +478,13 @@ class TorboxProvider(DebridProvider):
                 existing = None
             if existing and existing.get('id') is not None:
                 real_id = str(existing['id'])
+                self._queued_handle_resolved()[handle] = real_id
                 self._all_torrent_ids[hash_value] = real_id
                 logging.info(f"[Torbox] Queued handle {handle} is now torrent {real_id}")
-                real = self.get_torrent_info(real_id)
-                if real:
-                    return real
+        if real_id:
+            real = self.get_torrent_info(real_id)
+            if real:
+                return real
         return {
             'id': handle,
             'hash': hash_value,
@@ -483,7 +525,7 @@ class TorboxProvider(DebridProvider):
 
             return normalized
         except Exception as e:
-            if "404" in str(e):
+            if has_status(e, 404):
                 self.update_status(torrent_id, TorrentStatus.REMOVED)
             else:
                 logging.error(f"Error getting Torbox torrent info: {str(e)}")

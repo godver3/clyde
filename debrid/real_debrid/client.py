@@ -10,6 +10,7 @@ import asyncio
 import math
 import json
 
+from ..base import has_status
 from ..base import DebridProvider, TooManyDownloadsError, ProviderUnavailableError, TorrentAdditionError, is_provider_fault
 from ..common import (
     extract_hash_from_magnet,
@@ -307,7 +308,7 @@ class RealDebridProvider(DebridProvider):
                         torrent_id = self.add_torrent(magnet_link if magnet_link and magnet_link.startswith('magnet:') else None, temp_file_path)
                         break  # Success, exit retry loop
                     except ProviderUnavailableError as e:
-                        if "429" in str(e) and retry_attempt < max_retries - 1:
+                        if has_status(e, 429) and retry_attempt < max_retries - 1:
                             wait_time = retry_delay * (2 ** retry_attempt)  # Exponential backoff
                             logging.warning(f"{log_prefix} Rate limit (429) hit when adding torrent. Waiting {wait_time}s before retry {retry_attempt + 1}/{max_retries}.")
                             time.sleep(wait_time)
@@ -349,7 +350,7 @@ class RealDebridProvider(DebridProvider):
                         info = self.get_torrent_info(torrent_id)
                         break  # Success, exit retry loop
                     except ProviderUnavailableError as e:
-                        if "429" in str(e) and retry_attempt < max_retries - 1:
+                        if has_status(e, 429) and retry_attempt < max_retries - 1:
                             wait_time = retry_delay * (2 ** retry_attempt)  # Exponential backoff
                             logging.warning(f"{log_prefix} Rate limit (429) hit when getting torrent info. Waiting {wait_time}s before retry {retry_attempt + 1}/{max_retries}.")
                             time.sleep(wait_time)
@@ -866,7 +867,7 @@ class RealDebridProvider(DebridProvider):
             return info
             
         except Exception as e:
-            if "404" in str(e):
+            if has_status(e, 404):
                 # Torrent not found in Real-Debrid
                 self.update_status(torrent_id, TorrentStatus.REMOVED)
                 # Try to get hash from our cache to mark as removed
@@ -1091,11 +1092,11 @@ class RealDebridProvider(DebridProvider):
                         logging.error(f"Unexpected response format from DELETE request: {result}")
                         raise ProviderUnavailableError(f"Unexpected response format: {result}")
                 except ProviderUnavailableError as e:
-                    if "429" in str(e) and retry_attempt < max_retries - 1:
+                    if has_status(e, 429) and retry_attempt < max_retries - 1:
                         wait_time = retry_delay * (2 ** retry_attempt)  # Exponential backoff
                         logging.warning(f"Rate limit (429) hit when removing torrent {torrent_id}. Waiting {wait_time}s before retry {retry_attempt + 1}/{max_retries}.")
                         time.sleep(wait_time)
-                    elif "404" in str(e):
+                    elif has_status(e, 404):
                         # Torrent already not found, consider as successful removal
                         removal_successful = True
                         break
@@ -1147,7 +1148,7 @@ class RealDebridProvider(DebridProvider):
         except ProviderUnavailableError:
             raise
         except Exception as e:
-            if "404" in str(e):
+            if has_status(e, 404):
                 logging.warning(f"Torrent {torrent_id} already removed from Real-Debrid")
                 # Still try to update tracking if we have the hash
                 if hash_value:

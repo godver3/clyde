@@ -21,6 +21,7 @@ from database.database_reading import get_media_item_by_id
 from database.core import get_db_connection
 import threading
 import functools
+from debrid.base import has_status
 
 # Define a constant for clarity when get_torrent_progress signals a missing torrent
 PROGRESS_RESULT_MISSING = "MISSING_TORRENT"
@@ -887,10 +888,14 @@ class CheckingQueue:
             from database.database_reading import get_media_items_by_torrent_id
             from database.database_writing import update_media_item
             rows = get_media_items_by_torrent_id(handle, columns=['id'])
-            for row in rows:
-                update_media_item(row['id'], filled_by_torrent_id=real_id)
+            failed = [row['id'] for row in rows
+                      if update_media_item(row['id'], filled_by_torrent_id=real_id) is False]
         except Exception as e:
             logging.warning(f"Could not persist resolved torrent id {real_id} for {handle}: {e}")
+            return
+        if failed:
+            # Leave the handle unpromoted so the next poll tries the write again.
+            logging.warning(f"Could not persist resolved torrent id {real_id} for {handle} on row(s) {failed}")
             return
         self._queued_promoted.add(handle)
         logging.info(f"Queued handle {handle} resolved to torrent {real_id}; updated {len(rows)} row(s)")
@@ -2225,7 +2230,7 @@ class CheckingQueue:
             logging.info(f"Handling ProviderUnavailableError for torrent {torrent_id}. Exception string: '{exc_str}'")
 
             # Explicitly check for 429 first
-            if "429" in exc_str:
+            if has_status(exc_str, 429):
                 logging.warning(
                     f"Rate limit (429) detected for torrent {torrent_id} (ProviderUnavailableError). "
                     f"Details: {exc_str}. Aborting stalled handling for this torrent in this cycle to allow for later retry."
@@ -2233,7 +2238,7 @@ class CheckingQueue:
                 return # This is the key retry mechanism: abort current handling
 
             # Then check for 404
-            elif "404" in exc_str:
+            elif has_status(exc_str, 404):
                 logging.warning(
                     f"Not found (404) detected for torrent {torrent_id} (ProviderUnavailableError). "
                     f"Details: {exc_str}. Continuing with stalled handling as if already removed."

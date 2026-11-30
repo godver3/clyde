@@ -1429,7 +1429,15 @@ class ScrapingQueue:
                         # If so, this is a duplicate — delete the DB entry entirely rather than adding to queue.
                         _nzb_url_check = best_result.get('nzb_url') or best_result.get('magnet') or ''
                         _is_duplicate = False
-                        if _nzb_url_check and item_to_process.get('type') == 'episode':
+                        # A user's own re-request (Request page, Magnet Assigner), a manual
+                        # replace or an upgrade asks for this copy on purpose (e.g. to replace a
+                        # broken file): never drop it as a duplicate of the Collected row.
+                        _user_initiated = (
+                            item_to_process.get('content_source') in ('content_requester', 'Magnet_Assigner')
+                            or bool(item_to_process.get('manual_replace'))
+                            or bool(item_to_process.get('upgrading'))
+                        )
+                        if _nzb_url_check and item_to_process.get('type') == 'episode' and not _user_initiated:
                             try:
                                 from database import get_db_connection as _gdb_sc
                                 _conn_sc = _gdb_sc()

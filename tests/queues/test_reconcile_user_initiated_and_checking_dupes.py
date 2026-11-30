@@ -102,3 +102,18 @@ def test_step1_pack_sibling_holding_file_is_not_deleted(app_db, reconcile):
 
     assert states[holder] == 'Collected'
     assert states[checking] == 'Collected'
+
+
+def test_step1_stale_file_columns_on_a_wanted_row_do_not_cost_the_checking_row(app_db, reconcile):
+    # Review finding: the keep-the-file-holder branch only looked at location_on_disk /
+    # collected_at, so a row sent back to Wanted with stale values won and the Checking
+    # row (the download that was finishing) was deleted.
+    conn = app_db()
+    stale = _add(conn, **MOVIE, state='Wanted', filled_by_file='Some.Movie.mkv',
+                 location_on_disk='/m/Some.Movie.mkv', collected_at='2025-01-01 00:00:00')
+    checking = _add(conn, **MOVIE, state='Checking', filled_by_file='Some.Movie.mkv')
+
+    states = reconcile()
+
+    assert states.get(checking) == 'Collected'
+    assert stale not in states

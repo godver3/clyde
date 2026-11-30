@@ -23,6 +23,7 @@ from utilities.settings import get_setting
 from .exceptions import AllDebridAuthError, AllDebridAPIError, AllDebridNotFoundError
 
 from debrid.status import TorrentInfoStatus, TorrentFetchStatus
+from ..base import has_status
 
 
 # AllDebrid status code mapping
@@ -958,7 +959,7 @@ class AllDebridProvider(DebridProvider):
             return info
 
         except Exception as e:
-            if "404" in str(e) or isinstance(e, AllDebridNotFoundError):
+            if has_status(e, 404) or isinstance(e, AllDebridNotFoundError):
                 self.update_status(torrent_id, TorrentStatus.REMOVED)
                 for hash_value, tid in self._cached_torrent_ids.items():
                     if tid == torrent_id:
@@ -1096,7 +1097,7 @@ class AllDebridProvider(DebridProvider):
                     del self._all_torrent_ids[hash_value]
 
         except Exception as e:
-            if isinstance(e, AllDebridNotFoundError) or "404" in str(e) or "MAGNET_INVALID_ID" in str(e):
+            if isinstance(e, AllDebridNotFoundError) or has_status(e, 404) or "MAGNET_INVALID_ID" in str(e):
                 # Already gone from the account: that is the state the caller wanted.
                 logging.warning(f"Torrent {torrent_id} already removed from AllDebrid")
                 self.update_status(torrent_id, TorrentStatus.REMOVED)
