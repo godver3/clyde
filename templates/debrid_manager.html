@@ -798,34 +798,6 @@
                 </div>
             </div>
 
-            <div class="rs-section" data-rs-root="nzb">
-                <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;flex-wrap:wrap;gap:10px">
-                    <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-                        <div class="un-title">Nightly Repair Scan</div>
-                        <span class="rs-running-badge" data-rs="running" style="display:none">Running now</span>
-                        <span data-rs="control-state" hidden></span>
-                    </div>
-                    <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
-                        <div data-rs="controls"></div>
-                        <button type="button" onclick="repairScanRefresh()" class="un-btn"><i class="fa-solid fa-rotate" style="color:#e8601c"></i> Refresh</button>
-                    </div>
-                </div>
-                <div class="rs-meta">
-                    <span data-rs="window">—</span>
-                    <span data-rs="sep" style="display:none">&middot;</span>
-                    <span data-rs="coverage"></span>
-                </div>
-                <div data-rs="control-error" role="status"></div>
-                <div data-rs="runs-container">
-                    <p style="color:var(--text-secondary,#666);padding:14px 0;margin:0">Loading scan history…</p>
-                </div>
-                <div data-rs="pagination" style="display:none;margin-top:12px;justify-content:center;align-items:center;gap:8px">
-                    <button type="button" class="un-btn" data-rs="prev-btn" onclick="repairScanPage(-1)" disabled>&#8592; Previous</button>
-                    <span data-rs="page-info" style="font-size:13px;color:var(--text-secondary,#666);padding:0 10px"></span>
-                    <button type="button" class="un-btn" data-rs="next-btn" onclick="repairScanPage(1)" disabled>Next &#8594;</button>
-                </div>
-            </div>
-
             <div id="usenet-inflight-section" style="display:none;margin-bottom:20px">
                 <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:12px;flex-wrap:wrap;gap:10px">
                     <div class="un-title">In-Flight Repairs <span id="usenet-inflight-badge" style="background:#ffaa44;color:#111;border-radius:10px;padding:1px 8px;font-size:0.75rem;margin-left:6px">0</span></div>
@@ -857,6 +829,34 @@
                     </tr></thead>
                     <tbody id="usenet-broken-tbody"></tbody>
                 </table>
+            </div>
+
+            <div class="rs-section" data-rs-root="nzb">
+                <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;flex-wrap:wrap;gap:10px">
+                    <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+                        <div class="un-title">Nightly Repair Scan</div>
+                        <span class="rs-running-badge" data-rs="running" style="display:none">Running now</span>
+                        <span data-rs="control-state" hidden></span>
+                    </div>
+                    <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+                        <div data-rs="controls"></div>
+                        <button type="button" onclick="repairScanRefresh()" class="un-btn"><i class="fa-solid fa-rotate" style="color:#e8601c"></i> Refresh</button>
+                    </div>
+                </div>
+                <div class="rs-meta">
+                    <span data-rs="window">—</span>
+                    <span data-rs="sep" style="display:none">&middot;</span>
+                    <span data-rs="coverage"></span>
+                </div>
+                <div data-rs="control-error" role="status"></div>
+                <div data-rs="runs-container">
+                    <p style="color:var(--text-secondary,#666);padding:14px 0;margin:0">Loading scan history…</p>
+                </div>
+                <div data-rs="pagination" style="display:none;margin-top:12px;justify-content:center;align-items:center;gap:8px">
+                    <button type="button" class="un-btn" data-rs="prev-btn" onclick="repairScanPage(-1)" disabled>&#8592; Previous</button>
+                    <span data-rs="page-info" style="font-size:13px;color:var(--text-secondary,#666);padding:0 10px"></span>
+                    <button type="button" class="un-btn" data-rs="next-btn" onclick="repairScanPage(1)" disabled>Next &#8594;</button>
+                </div>
             </div>
 
             <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:16px;flex-wrap:wrap;gap:10px">
