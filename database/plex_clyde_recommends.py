@@ -11,7 +11,8 @@ ASSUMPTIONS (to be verified on a test server, none verified yet):
   A2 a friend's server account id (viewer 'plex:<id>') equals their plex.tv user id
   A3 PUT https://plex.tv/api/v2/sharings/{id}?filterMovies=..&filterTelevision=.. replaces
      only those two restrictions and keeps the friend's library access
-  A4 managed (restricted) Home users use another endpoint: they are skipped with a message
+  A4 managed (restricted) Home users take the same label filters through the same
+     /api/v2/sharings call as friends (Plex Web: Restrictions -> exclude labels)
   A5 PUT /library/sections/{s}/all?type=18&id={rk}&label[0].tag.tag=.. adds a label to a collection
 """
 
@@ -102,10 +103,6 @@ def apply_filters(state: dict, token: str, friends: List[dict], wanted_ids: List
     ok = True
     for f in friends:
         uid = f['id']
-        if f['restricted']:
-            if wanted_ids:
-                messages.append(f"{f['name']}: managed Home user, can't be restricted, may see other users' rows")
-            continue
         wanted = [label_for(i) for i in wanted_ids if i != uid]
         prev = tracked.get(uid) or {}
         new_m, add_m = merge_filter(f['filterMovies'], prev.get('movies', []), wanted)

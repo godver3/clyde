@@ -162,11 +162,11 @@ class ApplyFiltersTests(unittest.TestCase):
         self.assertEqual(self.tv.users['2']['tv'], '')
         self.assertEqual(self.state['filters'], {})
 
-    def test_managed_user_skipped_with_message(self):
+    def test_managed_home_user_gets_label_filters_like_a_friend(self):
         self.tv.users['3']['restricted'] = True
-        self.run_filters(['1'])
-        self.assertNotIn('3', self.tv.puts)
-        self.assertTrue(any('managed Home user' in m for m in self.msgs))
+        self.assertTrue(self.run_filters(['1']))
+        self.assertIn('3', self.tv.puts)
+        self.assertEqual(pcr.parse_filter(self.tv.users['3']['movies'])['label!'], ['mine', 'clyde-rec-1'])
 
     def test_write_failure_reports_unprotected(self):
         self.tv.fail.add('2')
