@@ -6,20 +6,28 @@ restriction gets `label!=clyde-rec-<every other id>` merged into their existing
 filterMovies / filterTelevision; only the labels Clyde added are ever removed again.
 The owner can't be filtered and sees every row (accepted).
 
-ASSUMPTIONS (to be verified on a test server, none verified yet):
-  A1 a `label!=` sharing restriction hides a labelled COLLECTION from that friend
-  A2 a friend's server account id (viewer 'plex:<id>') equals their plex.tv user id
-  A3 PUT https://plex.tv/api/v2/sharings/{id}?filterMovies=..&filterTelevision=.. replaces
-     only those two restrictions and keeps the friend's library access
-  A4 managed (restricted) Home users take the same label filters through the same
-     /api/v2/sharings call as friends (Plex Web: Restrictions -> exclude labels)
-  A5 PUT /library/sections/{s}/all?type=18&id={rk}&label[0].tag.tag=.. adds a label to a collection
+Verified on a live server 2026-11-30 (a managed and a full Plex Home account):
+  - `label!=<label>` in a user's filterMovies hides a collection carrying that label
+    (the Collections tab), while every item stays visible; other users still see it.
+    Plex capitalises collection labels; matching is case-insensitive.
+  - The write is PUT https://plex.tv/api/users/{id} with filterMovies / filterTelevision as
+    query params. plex.tv stores the value verbatim, so it's sent encoded (requests params)
+    to keep strings like `label!=Music%20Archive` byte-identical. /api/v2/sharings 404s for
+    Home users. Library access is unchanged by the write.
+  - PMS reads `&` between conditions as AND and `|` as OR. A `label!=` joined with `|`
+    hides nothing and voids the other condition, so Clyde only ever joins with `&` and
+    refuses to touch a filter that already contains `|`.
+  - Managed users with a parental preset (restrictionProfile little_kid/older_kid/teen)
+    can't take label filters (Plex: the profile must be None); they're skipped.
+Still assumed: a friend's server account id (viewer 'plex:<id>') equals their plex.tv id
+(true for the Home accounts tested).
 """
 
 import logging
+import re
 from datetime import datetime
 from typing import Dict, List, Optional
-from urllib.parse import quote, unquote
+from urllib.parse import unquote
 import xml.etree.ElementTree as ET
 
 import requests
@@ -45,56 +53,106 @@ def collection_name(viewer: dict) -> str:
 
 # ── plex.tv sharing filters ──────────────────────────────────────────────────
 
+class UnsafeFilter(ValueError):
+    """A restriction Clyde can't extend without weakening it (it uses `|`, which Plex reads as OR)."""
+
+
+_CONDITION_SPLIT = re.compile(r'[&|]')
+
+
 def parse_filter(raw: Optional[str]) -> Dict[str, List[str]]:
-    """'label!=a%2Cb|contentRating=G' -> {'label!': ['a', 'b'], 'contentRating': ['G']}, order kept."""
+    """Read-only view: 'label!=a%2Cb&contentRating=G' -> {'label!': ['a', 'b'], 'contentRating': ['G']}.
+    Values are decoded; `&` and `|` are both understood (Plex Web writes `&`, plexapi `|`)."""
     out: Dict[str, List[str]] = {}
-    for part in (raw or '').split('|'):
+    for part in _CONDITION_SPLIT.split(raw or ''):
         key, sep, vals = part.partition('=')
         if key and sep:
-            out[key] = [v for v in unquote(vals).split(',') if v]
+            out.setdefault(key, []).extend(v for v in unquote(vals).split(',') if v)
     return out
 
 
-def format_filter(filt: Dict[str, List[str]]) -> str:
-    return '|'.join(f"{k}={quote(','.join(v), safe='')}" for k, v in filt.items() if v)
+def _same(a: str, b: str) -> bool:
+    return unquote(a).casefold() == unquote(b).casefold()
+
+
+def _split_values(vals: str) -> tuple:
+    """(values kept raw, the separator this condition already uses)."""
+    sep = '%2C' if '%' in vals else ','   # encoded values (Plex Web, plexapi) get an encoded comma
+    parts = re.split(r'%2[cC]|,', vals) if vals else []
+    return [v for v in parts if v], sep
 
 
 def merge_filter(raw: Optional[str], previously_added: List[str], wanted: List[str]) -> tuple:
-    """New `label!` restriction string and the labels Clyde added (not already the user's own).
+    """(new filter string, labels Clyde added that weren't already the user's own).
 
-    Every other key/value is kept as is; only labels in previously_added are dropped first.
+    Every condition and value Clyde didn't add stays byte-identical. Clyde's labels go into
+    the first `label!` condition, or a new one ANDed on with `&`. Labels in previously_added
+    are removed first. Raises UnsafeFilter when the filter contains `|` (OR) and would change.
     """
-    filt = parse_filter(raw)
-    current = [v for v in filt.get('label!', [])]
-    mine = set(previously_added)
-    base = [v for v in current if v not in mine]
-    added = [w for w in wanted if w not in base]
-    merged = base + added
-    if merged:
-        filt['label!'] = merged
-    else:
-        filt.pop('label!', None)
-    return format_filter(filt), added
+    raw = raw or ''
+    conds = [c for c in raw.split('&')] if raw else []
+    out, label_idx, present = [], None, []
+    for c in conds:
+        key, eq, vals = c.partition('=')
+        if key == 'label!' and eq:
+            values, vsep = _split_values(vals)
+            kept = [v for v in values if not any(_same(v, p) for p in previously_added)]
+            if not kept:
+                continue
+            present.extend(kept)
+            c = 'label!=' + vsep.join(kept) if kept != values else c
+            if label_idx is None:
+                label_idx = len(out)
+        out.append(c)
+    added = [w for w in wanted if not any(_same(w, p) for p in present)]
+    if added:
+        if label_idx is None:
+            out.append('label!=' + ','.join(added))
+        else:
+            key, _, vals = out[label_idx].partition('=')
+            vsep = _split_values(vals)[1]
+            out[label_idx] = f'{key}={vals}{vsep}' + vsep.join(added)
+    new = '&'.join(out)
+    if new != raw and '|' in raw:
+        raise UnsafeFilter("this user's restrictions use OR (|); Clyde won't change them")
+    return new, added
 
 
 def _tv_headers(token: str) -> dict:
     return {'X-Plex-Token': token, 'Accept': 'application/xml'}
 
 
+def _restriction_profiles(token: str) -> Dict[str, str]:
+    """{home user id: restrictionProfile or ''}; {} when plex.tv can't say."""
+    try:
+        resp = requests.get(f'{PLEX_TV}/api/v2/home/users', timeout=30,
+                            headers={'X-Plex-Token': token, 'Accept': 'application/json'})
+        resp.raise_for_status()
+        data = resp.json()
+        users = data.get('users', []) if isinstance(data, dict) else data
+        return {str(u.get('id')): u.get('restrictionProfile') or '' for u in users or []}
+    except Exception as e:
+        logger.debug(f"[ClydeRecommends] Home restriction profiles unavailable: {e}")
+        return {}
+
+
 def fetch_friends(token: str) -> List[dict]:
     resp = requests.get(f'{PLEX_TV}/api/users', headers=_tv_headers(token), timeout=30)
     resp.raise_for_status()
+    profiles = _restriction_profiles(token)
     out = []
     for u in ET.fromstring(resp.content).iter('User'):
         out.append({'id': u.get('id'), 'name': u.get('title') or u.get('username'),
                     'restricted': u.get('restricted') == '1',
+                    'profile': profiles.get(str(u.get('id')), ''),
                     'filterMovies': u.get('filterMovies') or '', 'filterTelevision': u.get('filterTelevision') or ''})
     return out
 
 
 def write_filters(token: str, uid: str, movies: str, television: str) -> None:
-    url = f'{PLEX_TV}/api/v2/sharings/{uid}?filterMovies={movies}&filterTelevision={television}'
-    requests.put(url, headers=_tv_headers(token), timeout=30).raise_for_status()
+    """plex.tv stores the values verbatim; params= encodes them so they round-trip exactly."""
+    requests.put(f'{PLEX_TV}/api/users/{uid}', headers=_tv_headers(token), timeout=30,
+                 params={'filterMovies': movies, 'filterTelevision': television}).raise_for_status()
 
 
 def apply_filters(state: dict, token: str, friends: List[dict], wanted_ids: List[str], messages: List[str]) -> bool:
@@ -103,12 +161,22 @@ def apply_filters(state: dict, token: str, friends: List[dict], wanted_ids: List
     ok = True
     for f in friends:
         uid = f['id']
+        if f.get('profile'):
+            if wanted_ids:
+                messages.append(f"{f['name']}: managed user with the '{f['profile']}' parental preset; "
+                                f"Plex won't take label restrictions for it")
+            continue
         wanted = [label_for(i) for i in wanted_ids if i != uid]
         prev = tracked.get(uid) or {}
-        new_m, add_m = merge_filter(f['filterMovies'], prev.get('movies', []), wanted)
-        new_t, add_t = merge_filter(f['filterTelevision'], prev.get('television', []), wanted)
-        changed = parse_filter(new_m) != parse_filter(f['filterMovies']) or \
-            parse_filter(new_t) != parse_filter(f['filterTelevision'])
+        try:
+            new_m, add_m = merge_filter(f['filterMovies'], prev.get('movies', []), wanted)
+            new_t, add_t = merge_filter(f['filterTelevision'], prev.get('television', []), wanted)
+        except UnsafeFilter as e:
+            messages.append(f"{f['name']}: {e}")
+            if wanted:
+                ok = False
+            continue
+        changed = new_m != f['filterMovies'] or new_t != f['filterTelevision']
         if changed:
             try:
                 write_filters(token, uid, new_m, new_t)

@@ -2,9 +2,10 @@
 import os
 import tempfile
 import unittest
+from xml.sax.saxutils import quoteattr
 from datetime import datetime
 from unittest import mock
-from urllib.parse import urlparse, parse_qs
+from urllib.parse import urlparse
 
 import database  # noqa: F401  (app import order)
 from database import plex_clyde_recommends as pcr
@@ -56,17 +57,41 @@ class EngineTests(unittest.TestCase):
 
 class FilterMergeTests(unittest.TestCase):
     def test_merge_keeps_existing_filters(self):
-        new, added = pcr.merge_filter('label!=mine%2Cother|contentRating=G%2CPG', [], ['clyde-rec-1', 'clyde-rec-3'])
+        new, added = pcr.merge_filter('label!=mine%2Cother&contentRating=G%2CPG', [], ['clyde-rec-1', 'clyde-rec-3'])
+        self.assertEqual(new, 'label!=mine%2Cother%2Cclyde-rec-1%2Cclyde-rec-3&contentRating=G%2CPG')
         f = pcr.parse_filter(new)
         self.assertEqual(f['contentRating'], ['G', 'PG'])
         self.assertEqual(f['label!'], ['mine', 'other', 'clyde-rec-1', 'clyde-rec-3'])
         self.assertEqual(added, ['clyde-rec-1', 'clyde-rec-3'])
 
     def test_restore_removes_only_clydes_labels(self):
-        raw = 'label!=mine%2Cclyde-rec-1%2Cclyde-rec-3|contentRating=G'
+        raw = 'label!=mine%2CClyde-rec-1%2Cclyde-rec-3&contentRating=G'
         new, added = pcr.merge_filter(raw, ['clyde-rec-1', 'clyde-rec-3'], [])
-        self.assertEqual(pcr.parse_filter(new), {'label!': ['mine'], 'contentRating': ['G']})
+        self.assertEqual(new, 'label!=mine&contentRating=G')
         self.assertEqual(added, [])
+
+    def test_untouched_filter_round_trips_byte_identical(self):
+        for raw in ('label!=Music%20Archive', 'label!=Music%20Archive%2C4k', 'contentRating=G&label!=a,b', ''):
+            self.assertEqual(pcr.merge_filter(raw, [], [])[0], raw)
+
+    def test_encoded_value_gets_encoded_separator(self):
+        self.assertEqual(pcr.merge_filter('label!=Music%20Archive', [], ['clyde-rec-1'])[0],
+                         'label!=Music%20Archive%2Cclyde-rec-1')
+
+    def test_new_exclusion_is_anded_never_ored(self):
+        new, added = pcr.merge_filter('contentRating=G', [], ['clyde-rec-1'])
+        self.assertEqual(new, 'contentRating=G&label!=clyde-rec-1')
+        self.assertNotIn('|', new)
+
+    def test_or_filter_is_refused(self):
+        with self.assertRaises(pcr.UnsafeFilter):
+            pcr.merge_filter('contentRating=G|label!=mine', [], ['clyde-rec-1'])
+        # nothing to change: left alone, no error
+        self.assertEqual(pcr.merge_filter('contentRating=G|label!=mine', [], [])[0], 'contentRating=G|label!=mine')
+
+    def test_label_match_is_case_and_encoding_insensitive(self):
+        new, added = pcr.merge_filter('label!=Clyde-rec-1', [], ['clyde-rec-1'])
+        self.assertEqual((new, added), ('label!=Clyde-rec-1', []))
 
     def test_restore_to_empty_drops_key(self):
         new, _ = pcr.merge_filter('label!=clyde-rec-1', ['clyde-rec-1'], [])
@@ -80,7 +105,7 @@ class FilterMergeTests(unittest.TestCase):
 
 
 class FakeTv:
-    """plex.tv: /api/users (XML) and PUT /api/v2/sharings/{id}."""
+    """plex.tv: /api/users (XML), /api/v2/home/users (JSON) and PUT /api/users/{id}."""
 
     def __init__(self, users):
         self.users = users   # id -> {'name', 'movies', 'tv', 'restricted'}
@@ -88,30 +113,33 @@ class FakeTv:
         self.fail = set()
         self.labels = {}     # (section, rk) -> [labels]  (Plex server side)
 
+    profiles = {}
+
     def get(self, url, headers=None, timeout=None, params=None):
+        if url.endswith('/api/v2/home/users'):
+            r = mock.Mock(raise_for_status=lambda: None)
+            r.json.return_value = [{'id': int(k), 'restrictionProfile': v} for k, v in self.profiles.items()]
+            return r
         if url.endswith('/api/users'):
             body = '<MediaContainer>' + ''.join(
                 f'<User id="{i}" title="{u["name"]}" restricted="{int(u.get("restricted", False))}" '
-                f'filterMovies="{u["movies"]}" filterTelevision="{u["tv"]}"/>' for i, u in self.users.items()
+                f'filterMovies={quoteattr(u["movies"])} filterTelevision={quoteattr(u["tv"])}/>' for i, u in self.users.items()
             ) + '</MediaContainer>'
             return mock.Mock(content=body.encode(), raise_for_status=lambda: None)
         raise AssertionError(url)
 
     def put(self, url, headers=None, timeout=None, params=None):
         parsed = urlparse(url)
-        if parsed.path.startswith('/api/v2/sharings/'):
+        if parsed.path.startswith('/api/users/'):
             uid = parsed.path.rsplit('/', 1)[1]
             self.puts.append(uid)
             r = mock.Mock()
             if uid in self.fail:
                 r.raise_for_status.side_effect = RuntimeError('500')
                 return r
-            q = parse_qs(parsed.query)
-            self.users[uid]['movies'] = q['filterMovies'][0] if 'filterMovies' in q else ''
-            self.users[uid]['tv'] = q['filterTelevision'][0] if 'filterTelevision' in q else ''
-            # '%2C' stays encoded in the raw url; parse_qs decodes it, so re-encode for storage
-            for k in ('movies', 'tv'):
-                self.users[uid][k] = self.users[uid][k].replace(',', '%2C')
+            # plex.tv stores the (decoded) param values verbatim
+            self.users[uid]['movies'] = params['filterMovies']
+            self.users[uid]['tv'] = params['filterTelevision']
             return r
         # library label edit
         self.labels.setdefault(params['id'], []).append(params['label[0].tag.tag'])
