@@ -30,3 +30,37 @@ def test_provider_exposes_attributes_callers_read(cls):
     assert isinstance(p.PROVIDER_NAME, str) and p.PROVIDER_NAME != 'Debrid'
     for cap in ('supports_direct_cache_check', 'supports_bulk_cache_checking', 'supports_uncached'):
         assert isinstance(getattr(p, cap), bool)
+
+
+@pytest.mark.parametrize('cls', PROVIDER_CLASSES, ids=lambda c: c.__name__)
+def test_provider_has_connectivity_check(cls):
+    # utilities/acquisition_health.py calls provider.check_connectivity() on every
+    # configured debrid provider; a missing method marks it degraded (Debrid-Link
+    # was unusable from 0.7.60 until this was added).
+    assert callable(getattr(cls, 'check_connectivity', None))
+
+
+def test_debridlink_connectivity_reports_auth_and_network_errors(monkeypatch):
+    from debrid.base import ProviderUnavailableError
+    from debrid.debridlink import client as dl
+    from debrid.debridlink.exceptions import DebridLinkAuthError
+
+    p = debrid.DebridLinkProvider()
+    p._api_key = 'k'
+    calls = []
+
+    def ok(method, endpoint, api_key, **kw):
+        calls.append((method, endpoint, api_key))
+        return {'success': True, 'value': {}}
+    monkeypatch.setattr(dl, 'make_request', ok)
+    assert p.check_connectivity() == (True, None)
+    assert calls == [('GET', '/account/infos', 'k')]
+
+    for exc, kind in ((DebridLinkAuthError('badToken'), 'AUTH_ERROR'),
+                      (ProviderUnavailableError('timed out'), 'CONNECTION_ERROR')):
+        def fail(*a, exc=exc, **kw):
+            raise exc
+        monkeypatch.setattr(dl, 'make_request', fail)
+        ok_, detail = p.check_connectivity()
+        assert ok_ is False
+        assert detail['type'] == kind and detail['message'] == str(exc)
