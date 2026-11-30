@@ -27,8 +27,27 @@ _login_failures = {}  # key -> deque of failure timestamps
 _login_failures_lock = threading.Lock()
 
 
+def _throttle_client_ip():
+    """The address to count failed logins against.
+
+    ProxyFix (x_for=1) puts the client's X-Forwarded-For into remote_addr, which a
+    client talking to Clyde directly can set to anything, a new value per attempt.
+    Trust it only when the connection itself comes from a private or loopback
+    address (a reverse proxy on the LAN or the same host); otherwise count against
+    the real socket address."""
+    import ipaddress
+    orig = (request.environ.get('werkzeug.proxy_fix.orig') or {}).get('REMOTE_ADDR')
+    peer = orig or request.remote_addr or ''
+    try:
+        peer_ip = ipaddress.ip_address(peer)
+        trusted_proxy = peer_ip.is_private or peer_ip.is_loopback
+    except ValueError:
+        trusted_proxy = False
+    return (request.remote_addr or '') if trusted_proxy else peer
+
+
 def _login_keys(username):
-    ip = request.remote_addr or ''
+    ip = _throttle_client_ip()
     keys = [('ip', ip)]
     if username:
         keys.append(('ip_user', ip, str(username).strip().lower()))
@@ -69,7 +88,7 @@ def record_login_failure(username):
 
 def clear_login_failures(username):
     with _login_failures_lock:
-        _login_failures.pop(('ip_user', request.remote_addr or '', str(username or '').strip().lower()), None)
+        _login_failures.pop(('ip_user', _throttle_client_ip(), str(username or '').strip().lower()), None)
 
 
 def reset_login_throttle():

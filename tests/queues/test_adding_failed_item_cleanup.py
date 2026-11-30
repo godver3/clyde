@@ -151,3 +151,36 @@ def test_blacklist_uses_indexed_torrent_lookup_for_siblings():
     moved = [c[0][0]['id'] for c in qm.move_to_blacklisted.call_args_list]
     assert moved == [1, 2]  # the item itself, then the one live sibling
     provider.remove_torrent.assert_called_once()
+
+
+def test_reused_torrent_already_on_the_account_is_never_removed():
+    # Review finding: a torrent the processor reused (already on the account, maybe
+    # the user's own, tagged _reused) was deleted when a later step failed.
+    provider = mock.Mock()
+    q = _queue(provider)
+    qm = _qm()
+    item = _item(torrent_id='RD_USERS_OWN', _torrent_reused=True)
+
+    with _db_state('Adding'):
+        q._handle_failed_item(item, 'boom', qm)
+
+    provider.remove_torrent.assert_not_called()
+    qm.move_to_sleeping.assert_called_once()
+
+
+def test_blacklist_removes_the_torrent_after_blacklisting_its_siblings():
+    # The owner check kept the torrent while siblings were still in Adding/Checking;
+    # removal now runs after they are blacklisted.
+    provider = mock.Mock()
+    q = _queue(provider)
+    qm = _qm()
+    order = []
+    qm.move_to_blacklisted.side_effect = lambda it, src: order.append(('blacklist', it['id']))
+    provider.remove_torrent.side_effect = lambda tid, **kw: order.append(('remove', tid))
+    item = _item(release_date='2000-01-01', torrent_id='RD1')
+    siblings = [{'id': 2, 'type': 'episode', 'state': 'Checking', 'title': 'S'}]
+
+    with _db_state('Adding'), mock.patch('database.get_media_items_by_torrent_id', return_value=siblings):
+        q._handle_failed_item(item, 'boom', qm)
+
+    assert order == [('blacklist', 1), ('blacklist', 2), ('remove', 'RD1')]

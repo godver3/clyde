@@ -25,6 +25,7 @@ Key design notes:
 """
 
 import logging
+from ..base import has_status
 import time
 from datetime import datetime
 from typing import Dict, List, Optional, Tuple, Union, Any
@@ -45,7 +46,7 @@ logger = logging.getLogger(__name__)
 def _is_already_gone(err: Any) -> bool:
     """True when a delete error just says the transfer no longer exists."""
     text = str(err or '').lower()
-    return '404' in text or 'not found' in text or 'does not exist' in text or 'no such' in text
+    return has_status(text, 404) or 'not found' in text or 'does not exist' in text or 'no such' in text
 
 # Transfer status → TorrentStatus mapping
 _STATUS_MAP = {

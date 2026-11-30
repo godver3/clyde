@@ -91,6 +91,14 @@ class MaintenanceTasks:
         # Recover processing files orphaned by a crash between the atomic claim
         # and the send, so those notifications are not stranded.
         for orphan in sorted(notifications_file.parent.glob(f"{notifications_file.stem}.*.tmp")):
+            # Only files left by a crash: a run still sending its batch (e.g. an old
+            # executor finishing during a reinitialize) has a fresh claim file, and
+            # restoring that one would send the batch twice.
+            try:
+                if time.time() - orphan.stat().st_mtime < 600:
+                    continue
+            except OSError:
+                continue
             try:
                 orphan_notifications = _read_notifications(orphan)
             except Exception as e_orphan:
@@ -356,6 +364,8 @@ class MaintenanceTasks:
                     c.id as checking_id, c.title as checking_title, c.type as checking_type, c.filled_by_file,
                     c.season_number as checking_season_number, c.episode_number as checking_episode_number,
                     c.location_on_disk as checking_location_on_disk, c.collected_at as checking_collected_at,
+                    c.content_source as checking_content_source, c.manual_replace as checking_manual_replace,
+                    m.manual_replace as matching_manual_replace,
                     m.id as matching_id, m.title as matching_title, m.state as matching_state, m.type as matching_type,
                     m.season_number as matching_season_number, m.episode_number as matching_episode_number,
                     m.location_on_disk as matching_location_on_disk, m.collected_at as matching_collected_at
@@ -385,7 +395,15 @@ class MaintenanceTasks:
                 # before promoting it.
                 # Only a Collected/Upgrading row really holds the file: a row sent back to
                 # Wanted/Sleeping can keep stale location_on_disk/collected_at values.
-                matching_holds_file = (pair['matching_state'] in ('Collected', 'Upgrading')
+                # A user's own re-request / manual replace is the copy they asked for: keep
+                # the old promote-Checking path for it (the replace cleanup then handles the
+                # old row) instead of dropping the replacement as a redundant duplicate.
+                checking_user_initiated = (
+                    pair['checking_content_source'] in ('content_requester', 'Magnet_Assigner')
+                    or bool(pair['checking_manual_replace']) or bool(pair['matching_manual_replace'])
+                )
+                matching_holds_file = (not checking_user_initiated
+                                       and pair['matching_state'] in ('Collected', 'Upgrading')
                                        and bool(pair['matching_location_on_disk'] or pair['matching_collected_at']))
                 checking_holds_file = bool(pair['checking_location_on_disk'] or pair['checking_collected_at'])
                 if matching_holds_file and not checking_holds_file:

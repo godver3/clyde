@@ -43,6 +43,23 @@ _count_cache = {}  # signature -> (monotonic ts, total_count, unique_total_count
 _count_cache_lock = threading.Lock()
 
 
+def clear_filter_count_cache():
+    with _count_cache_lock:
+        _count_cache.clear()
+
+
+@database_bp.after_request
+def _drop_filter_counts_after_writes(response):
+    """Bulk actions, deletes and rescrapes from the Database page change the rows
+    the cached 'N matching' totals count; drop them so the next page load is
+    accurate instead of up to COUNT_CACHE_TTL_SECONDS stale."""
+    # The page itself posts its filter form to index(); that only reads.
+    if (request.method in ('POST', 'PUT', 'DELETE') and response.status_code < 400
+            and request.endpoint != f'{database_bp.name}.index'):
+        clear_filter_count_cache()
+    return response
+
+
 def _cached_filter_counts(cursor, where_clause, params, columns):
     """(COUNT(*), unique-key count) for a filter, cached by filter signature for 30 s."""
     db_file = next((row[2] for row in cursor.execute("PRAGMA database_list").fetchall() if row[1] == 'main'), '')

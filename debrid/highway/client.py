@@ -13,6 +13,7 @@ so the mount for symlinks is an rclone WebDAV mount of that folder.
 import asyncio
 import hashlib
 import logging
+from ..base import has_status
 import os
 import re
 from datetime import datetime, timezone
@@ -407,7 +408,7 @@ class HighwayProvider(DebridProvider):
     @staticmethod
     def _delete_already_gone(err: Any) -> bool:
         text = str(err or '').lower()
-        return any(marker in text for marker in ('404', 'not found', 'not_found', 'does not exist', 'no such'))
+        return has_status(text, 404) or any(marker in text for marker in ('not found', 'not_found', 'does not exist', 'no such'))
 
     def remove_torrent(self, torrent_id: str, removal_reason: Optional[str] = None) -> bool:
         """Delete a torrent. Returns True once it is gone (including "already gone").
