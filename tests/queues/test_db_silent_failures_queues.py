@@ -156,3 +156,53 @@ def test_get_torrent_progress_promotes_the_resolved_id():
     with mock.patch.object(q, '_promote_queued_handle') as promote:
         assert q.get_torrent_progress('queued:9') == 50
     promote.assert_called_once_with('queued:9', 4242)
+
+
+# ── upgrade_states: no lost snapshots ────────────────────────────────────────
+
+@pytest.fixture
+def upgrade_env(tmp_path, monkeypatch):
+    monkeypatch.setenv('USER_DB_CONTENT', str(tmp_path))
+    import queues.upgrading_queue as uq
+    return uq
+
+
+def test_concurrent_instances_keep_each_others_snapshots(upgrade_env):
+    uq = upgrade_env
+    a, b = uq.UpgradingQueue(), uq.UpgradingQueue()  # both loaded an empty file
+    a.save_item_state({'id': 1, 'state': 'Collected'})
+    b.save_item_state({'id': 2, 'state': 'Collected'})
+    a.save_item_state({'id': 1, 'state': 'Upgrading'})
+
+    fresh = uq.UpgradingQueue()
+    assert sorted(fresh.upgrade_states) == [1, 2]
+    assert len(fresh.upgrade_states[1]) == 2
+    assert len(fresh.upgrade_states[2]) == 1
+
+
+def test_a_popped_snapshot_stays_popped_for_other_instances(upgrade_env):
+    uq = upgrade_env
+    a = uq.UpgradingQueue()
+    a.save_item_state({'id': 1, 'state': 'Collected'})
+    b = uq.UpgradingQueue()
+    c = uq.UpgradingQueue()
+    c.save_item_state({'id': 2, 'state': 'Collected'})
+
+    conn = mock.MagicMock()
+    with mock.patch.object(uq, 'get_db_connection', return_value=conn), \
+         mock.patch('database.scraper_grabs.mark_current_grab'):
+        assert b.restore_item_state({'id': 1}) is True  # b's copy is stale: no id 2
+
+    fresh = uq.UpgradingQueue()
+    assert fresh.upgrade_states[1] == []
+    assert len(fresh.upgrade_states[2]) == 1  # c's snapshot survived b's save
+
+
+def test_restore_sees_a_snapshot_another_instance_saved_after_load(upgrade_env):
+    uq = upgrade_env
+    long_lived = uq.UpgradingQueue()
+    uq.UpgradingQueue().save_item_state({'id': 5, 'state': 'Collected', 'title': 'X'})
+    conn = mock.MagicMock()
+    with mock.patch.object(uq, 'get_db_connection', return_value=conn), \
+         mock.patch('database.scraper_grabs.mark_current_grab'):
+        assert long_lived.restore_item_state({'id': 5}) is True

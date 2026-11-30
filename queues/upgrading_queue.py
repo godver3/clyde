@@ -8,6 +8,7 @@ from utilities.log_context import logs_for_item
 from database.not_wanted_magnets import is_magnet_not_wanted, is_url_not_wanted
 import os
 import pickle
+import threading
 import time
 from pathlib import Path
 from utilities.atomic_io import atomic_write_bytes
@@ -55,6 +56,19 @@ def is_same_release(item: Dict[str, Any], result: Dict[str, Any],
     return False
 
 
+# Many short-lived UpgradingQueue() instances (Adding, Checking and Scraping
+# build one to restore a failed upgrade) share upgrade_states.pkl with the
+# queue manager's own instance. Each used to load it once and later rewrite the
+# whole file from that copy, so whichever saved last erased the others' snapshots.
+# Saves are serialized by this lock and merged into what is on disk.
+_UPGRADE_STATES_LOCK = threading.RLock()
+
+
+def _snapshot_keys(states: Dict[Any, list]) -> Dict[Any, list]:
+    """{item_id: [timestamp, ...]} -- what an instance last saw on disk."""
+    return {iid: [e.get('timestamp') for e in entries] for iid, entries in states.items()}
+
+
 # Seconds of searching one Upgrading pass may start before it hands the queue
 # worker back. Items not reached are searched on the next pass (every 5 min).
 PASS_BUDGET_SECONDS = 120
@@ -75,6 +89,7 @@ class UpgradingQueue:
         self.upgrades_data = self.load_upgrades_data()
         self.failed_upgrades = self.load_failed_upgrades()
         self.upgrade_states = self.load_upgrade_states()
+        self._states_baseline = _snapshot_keys(self.upgrade_states)
         self.upgrade_times = self.load_upgrade_times()
         self.currently_processing_item_id: Optional[str] = None
         # Track last run date for the daily delayed-upgrade pass
@@ -166,9 +181,44 @@ class UpgradingQueue:
             logging.error(f"Unexpected error loading upgrade states data: {str(e)}")
             return {}
 
+    def _merge_with_disk_states(self) -> Dict[Any, list]:
+        """This instance's states merged into what is on disk now (lock held by caller).
+
+        Three-way: snapshots this instance added since it last synced are kept,
+        snapshots it popped since then are dropped, and everything another
+        instance saved in the meantime survives.
+        """
+        disk = self.load_upgrade_states()
+        merged = {}
+        for iid in set(disk) | set(self.upgrade_states) | set(self._states_baseline):
+            mine = self.upgrade_states.get(iid, [])
+            my_ts = {e.get('timestamp') for e in mine}
+            base_ts = set(self._states_baseline.get(iid, []))
+            removed = base_ts - my_ts
+            entries = [e for e in disk.get(iid, []) if e.get('timestamp') not in removed]
+            have = {e.get('timestamp') for e in entries}
+            entries += [e for e in mine if e.get('timestamp') not in base_ts and e.get('timestamp') not in have]
+            try:
+                entries.sort(key=lambda e: e.get('timestamp'))
+            except TypeError:
+                pass
+            if entries or iid in self.upgrade_states:
+                merged[iid] = entries
+        return merged
+
+    def _refresh_upgrade_states(self):
+        """Pick up snapshots other instances saved since this one last synced."""
+        with _UPGRADE_STATES_LOCK:
+            self.upgrade_states = self._merge_with_disk_states()
+            self._states_baseline = _snapshot_keys(self.upgrade_states)
+
     def save_upgrade_states(self):
         try:
-            atomic_write_bytes(str(self.upgrade_states_file), pickle.dumps(self.upgrade_states))
+            with _UPGRADE_STATES_LOCK:
+                merged = self._merge_with_disk_states()
+                atomic_write_bytes(str(self.upgrade_states_file), pickle.dumps(merged))
+                self.upgrade_states = merged
+                self._states_baseline = _snapshot_keys(merged)
         except (IOError, pickle.PicklingError, EOFError) as e:
             logging.error(f"Failed to save upgrade states to {self.upgrade_states_file}: {str(e)}", exc_info=True)
 
@@ -212,6 +262,8 @@ class UpgradingQueue:
         """Restore item to its last stable state"""
         item_id = item['id']
         last_state_entry = None # Initialize
+        # Another instance may have saved (or used) this item's snapshot since we loaded.
+        self._refresh_upgrade_states()
 
         # --- Enhanced Check ---
         if item_id not in self.upgrade_states or not self.upgrade_states[item_id]:
