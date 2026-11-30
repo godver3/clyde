@@ -5,7 +5,7 @@ from sqlalchemy import inspect
 from werkzeug.middleware.proxy_fix import ProxyFix
 import logging
 from routes.utils import is_user_system_enabled
-from flask_cors import CORS
+from urllib.parse import urlsplit
 from utilities.settings import load_config
 try:
     from flask_compress import Compress
@@ -354,16 +354,6 @@ sess.init_app(app)
 # Now override with our custom in-memory session interface
 app.session_interface = InMemorySessionInterface()
 
-# Configure CORS
-CORS(app, resources={r"/*": {
-    "origins": ["http://*", "https://*"],
-    "methods": ["GET", "HEAD", "POST", "OPTIONS", "PUT", "DELETE"],
-    "allow_headers": ["Content-Type", "Authorization", "X-Requested-With", "Accept", "Origin", "Cookie"],
-    "supports_credentials": True,
-    "expose_headers": ["Set-Cookie"],
-    "max_age": 3600
-}})
-
 from flask_login import LoginManager
 from flask import redirect
 
@@ -473,22 +463,23 @@ def add_security_headers(response):
         response.headers['Cache-Control'] = 'no-cache, no-store, must-revalidate, max-age=0'
 
     origin = request.headers.get('Origin')
+    same_origin = False
     if origin:
-        if origin.endswith(request.host):
+        parsed_origin = urlsplit(origin)
+        if (parsed_origin.scheme in ('http', 'https')
+                and parsed_origin.username is None
+                and parsed_origin.password is None
+                and not parsed_origin.path
+                and not parsed_origin.query
+                and not parsed_origin.fragment
+                and parsed_origin.netloc.lower() == request.host.lower()):
+            same_origin = True
             response.headers['Access-Control-Allow-Origin'] = origin
             response.headers['Access-Control-Allow-Credentials'] = 'true'
             response.headers['Access-Control-Expose-Headers'] = 'Set-Cookie'
             response.headers['Vary'] = 'Origin'
-        else:
-            origin_domain = get_root_domain(origin.split('://')[-1])
-            root_domain = get_root_domain(request.host)
-            if root_domain and origin_domain and root_domain == origin_domain:
-                response.headers['Access-Control-Allow-Origin'] = origin
-                response.headers['Access-Control-Allow-Credentials'] = 'true'
-                response.headers['Access-Control-Expose-Headers'] = 'Set-Cookie'
-                response.headers['Vary'] = 'Origin'
 
-    if request.method == 'OPTIONS':
+    if request.method == 'OPTIONS' and same_origin:
         response.headers['Access-Control-Allow-Methods'] = 'GET, HEAD, POST, OPTIONS, PUT, DELETE'
         response.headers['Access-Control-Allow-Headers'] = 'Content-Type, Authorization, X-Requested-With, Accept, Origin, Cookie'
         response.headers['Access-Control-Max-Age'] = '3600'

@@ -1058,6 +1058,7 @@ class RealDebridProvider(DebridProvider):
             max_retries = 3
             retry_delay = 5  # Start with 5 seconds delay
             removal_successful = False
+            no_response = False
 
             logging.info(f"Attempting to remove torrent {torrent_id} from Real-Debrid (reason: {removal_reason})")
 
@@ -1065,8 +1066,14 @@ class RealDebridProvider(DebridProvider):
                 try:
                     # Use the api_key property
                     result = make_request('DELETE', f'/torrents/delete/{torrent_id}', self.api_key)
-                    # Check if the request was successful (either None for backward compatibility or success dict)
-                    if result is None or (isinstance(result, dict) and result.get('success')):
+                    # make_request returns None once its own retries are exhausted
+                    # (429/503/network), which means the DELETE did NOT happen. A
+                    # real 204 comes back as a success dict, and a 404 (already
+                    # gone) arrives as a ProviderUnavailableError handled below.
+                    if result is None:
+                        no_response = True
+                        break  # make_request already retried; don't compound the waits
+                    if isinstance(result, dict) and result.get('success'):
                         removal_successful = True
                         logging.info(f"Successfully removed torrent {torrent_id} from Real-Debrid (attempt {retry_attempt + 1})")
                         break  # Success, exit retry loop
@@ -1089,8 +1096,16 @@ class RealDebridProvider(DebridProvider):
                         raise  # Re-raise the error
 
             if not removal_successful:
-                logging.error(f"Failed to remove torrent {torrent_id} after {max_retries} attempts")
-                raise ProviderUnavailableError(f"Failed to remove torrent {torrent_id} after {max_retries} attempts")
+                if no_response:
+                    # The "429" marker is deliberate: callers (stalled handling,
+                    # upgrade cleanup) treat it as "abort and retry later", which is
+                    # right for exhausted retries (rate limit or outage).
+                    msg = (f"Failed to remove torrent {torrent_id}: no response after retries "
+                           f"(HTTP 429/503 or network error)")
+                else:
+                    msg = f"Failed to remove torrent {torrent_id} after {max_retries} attempts"
+                logging.error(msg)
+                raise ProviderUnavailableError(msg)
 
             # PHASE 1: Verification removed - trust DELETE response for speed
             # PHASE 4: Fetch hash AFTER successful deletion (deferred, only if needed for tracking)

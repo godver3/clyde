@@ -422,7 +422,42 @@ class TorboxProvider(DebridProvider):
             logging.error(f"Error getting Torbox traffic information: {str(e)}")
             raise ProviderUnavailableError(f"Failed to get user traffic: {str(e)}")
 
+    def _queued_handle_info(self, handle: str) -> Dict[str, Any]:
+        """Info for a ``queued:<id>`` handle (accepted by TorBox, not in mylist yet).
+
+        Resolves to the real torrent once it shows up in mylist (by hash, from the
+        add-time mapping). Until then it reports a queued/downloading placeholder so
+        Checking keeps waiting instead of reading "not found" and dropping the job.
+        """
+        hash_value = next((h for h, tid in self._all_torrent_ids.items() if tid == handle), '')
+        if hash_value:
+            try:
+                existing = self._find_existing_torrent(hash_value)
+            except Exception as e:
+                logging.debug(f"[Torbox] Could not look up queued handle {handle}: {e}")
+                existing = None
+            if existing and existing.get('id') is not None:
+                real_id = str(existing['id'])
+                self._all_torrent_ids[hash_value] = real_id
+                logging.info(f"[Torbox] Queued handle {handle} is now torrent {real_id}")
+                real = self.get_torrent_info(real_id)
+                if real:
+                    return real
+        return {
+            'id': handle,
+            'hash': hash_value,
+            'filename': '',
+            'files': [],
+            'bytes': 0,
+            'progress': 0,
+            'download_state': 'queued',
+            'status': 'downloading',
+        }
+
     def get_torrent_info(self, torrent_id: str) -> Optional[Dict[str, Any]]:
+        if str(torrent_id).startswith('queued:'):
+            self.update_status(torrent_id, TorrentStatus.DOWNLOADING)
+            return self._queued_handle_info(str(torrent_id))
         try:
             result = make_request('GET', '/torrents/mylist', self.api_key, params={'bypass_cache': 'true', 'id': torrent_id})
             payload = get_data_payload(result)

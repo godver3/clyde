@@ -2,7 +2,7 @@
 
 import logging
 from flask import jsonify, request
-from routes.models import user_required
+from routes.models import admin_required, user_required
 from ._common import discover_bp
 
 # =============================================================================
@@ -46,7 +46,7 @@ def get_adaptive_lists():
         return jsonify({'error': str(e)}), 500
 
 @discover_bp.route('/api/adaptive-lists', methods=['POST'])
-@user_required
+@admin_required
 def save_adaptive_list():
     """
     Save a new adaptive list as its own content source.
@@ -131,7 +131,7 @@ def save_adaptive_list():
         return jsonify({'error': str(e)}), 500
 
 @discover_bp.route('/api/adaptive-lists/<source_id>', methods=['PUT'])
-@user_required
+@admin_required
 def update_adaptive_list(source_id):
     """
     Update an existing adaptive list content source.
@@ -184,7 +184,7 @@ def update_adaptive_list(source_id):
         return jsonify({'error': str(e)}), 500
 
 @discover_bp.route('/api/adaptive-lists/<source_id>', methods=['DELETE'])
-@user_required
+@admin_required
 def delete_adaptive_list(source_id):
     """
     Delete an adaptive list content source
