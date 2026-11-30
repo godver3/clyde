@@ -951,6 +951,10 @@
         </div>
     </div>
     
+    {% if not is_onboarding and not request.args.get('embed') and (not is_user_system_enabled() or (current_user.is_authenticated and current_user.role == 'admin')) %}
+    {% include 'partials/_nfo_snapshot_prompt.html' %}
+    {% endif %}
+
     <!-- Toast Container (will be populated by JavaScript) -->
     <div id="toastContainer" class="toast-container"></div>
 

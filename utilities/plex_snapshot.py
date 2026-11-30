@@ -84,6 +84,18 @@ def snapshots() -> List[Dict]:
 
 # ─── Plex ────────────────────────────────────────────────────────────────────
 
+def _library_ordering(plex, key) -> Optional[str]:
+    """The TV library's default episode ordering ('aired' = TheTVDB's aired
+    order before Plex dropped TheTVDB on 2026-12-03)."""
+    from utilities.plex_nfo_agent import _q
+    try:
+        root = _q(plex, f'/library/sections/{key}/prefs')
+        return next((el.get('value') for el in root.iter('Setting') if el.get('id') == 'showOrdering'), None)
+    except Exception as e:
+        logging.debug(f"{_LOG} library {key} ordering: {e}")
+        return None
+
+
 def _int(value) -> Optional[int]:
     try:
         return int(value)
@@ -256,9 +268,14 @@ def _take() -> int:
     seen = unmatched = ambiguous = 0
     for s in sections:
         _job['step'] = f"reading shows of '{s.title}'"
+        library_ordering = _library_ordering(plex, s.key)
         for el in _section_items(plex, s.key, 2):
+            # Plex's episode ordering when the snapshot was taken: the show's
+            # own (None: it follows the library's) and the library's default
             shows[el.get('ratingKey')] = {'title': el.get('title'), 'year': _int(el.get('year')),
-                                          'summary': el.get('summary'), 'guids': _guids(el)}
+                                          'summary': el.get('summary'), 'guids': _guids(el),
+                                          'show_ordering': el.get('showOrdering') or None,
+                                          'library_ordering': library_ordering}
         _job['step'] = f"reading episodes of '{s.title}'"
         for el in _section_items(plex, s.key, 4):
             seen += 1

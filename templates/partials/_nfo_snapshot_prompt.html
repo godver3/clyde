@@ -1,0 +1,89 @@
+{# One-time offer before Plex drops TheTVDB (2026-12-03): save what Plex shows
+   today as NFO files. Shown to admins only while /nfo/api/snapshot-prompt says
+   so (Symlinked/Local + Plex, no snapshot yet, not answered, until 3 Dec). #}
+<style>
+  #nfoSnapshotPrompt .modal-content { width: calc(100% - 32px); max-width: 560px; max-height: 90vh; margin-top: 8vh; }
+  #nfoSnapshotPrompt h2 { font-size: 1.25rem; margin: 0; }
+  #nfoSnapshotPrompt .modal-body p { margin: 0 0 10px; }
+  #nfoSnapshotPrompt .modal-body a { color: #e17c52; }
+  @media (max-width: 600px) { #nfoSnapshotPrompt .modal-content { margin-top: 16px; } }
+</style>
+<div id="nfoSnapshotPrompt" class="modal" style="display: none;">
+    <div class="modal-content">
+        <div class="modal-header">
+            <h2>Plex stops using TheTVDB on 3 December</h2>
+            <span class="close" id="nfoSnapshotPromptClose" title="Ask me later">&times;</span>
+        </div>
+        <div class="modal-body" style="line-height: 1.5;">
+            <p>From 3 December Plex takes episode details from TMDB. Ongoing shows can get TMDB's numbering and
+               titles, so episodes Clyde named in TheTVDB's order (or a custom order) may show the wrong details.</p>
+            <p>A <b>Plex snapshot</b> saves what Plex shows today (episode numbers, titles, descriptions, episode
+               ordering) as NFO files next to your episodes. Nothing in Plex changes now. You can later turn on
+               NFO files in <a href="/nfo">Tools → NFO Files</a> so Plex keeps showing exactly this.</p>
+            <p class="muted" style="font-size: 0.9em;">It takes a few minutes for a large library and runs in the background.</p>
+            <div id="nfoSnapshotPromptMsg" style="margin: 8px 0; display: none;"></div>
+            <div style="display: flex; gap: 8px; justify-content: flex-end; flex-wrap: wrap; margin-top: 12px;">
+                <button type="button" class="btn btn-secondary" id="nfoSnapshotPromptNever">Don't ask again</button>
+                <button type="button" class="btn btn-secondary" id="nfoSnapshotPromptLater">Later</button>
+                <button type="button" class="btn btn-primary" id="nfoSnapshotPromptTake">Take snapshot</button>
+            </div>
+        </div>
+    </div>
+</div>
+<script>
+(function () {
+    var modal = document.getElementById('nfoSnapshotPrompt');
+    if (!modal) return;
+    var LATER_KEY = 'nfoSnapshotPromptLater';
+    function laterSet() { try { return sessionStorage.getItem(LATER_KEY) === '1'; } catch (e) { return false; } }
+    function close(later) {
+        modal.style.display = 'none';
+        document.body.classList.remove('modal-open');
+        if (later) { try { sessionStorage.setItem(LATER_KEY, '1'); } catch (e) { /* private mode */ } }
+    }
+    function msg(text, bad) {
+        var el = document.getElementById('nfoSnapshotPromptMsg');
+        el.style.display = 'block';
+        el.className = bad ? 'bad' : '';
+        el.textContent = text;
+    }
+    function answer(which) {
+        return fetch('/nfo/api/snapshot-prompt/' + which, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: '{}'})
+            .then(function (r) { return r.json(); });
+    }
+    if (laterSet()) return;
+    fetch('/nfo/api/snapshot-prompt', {headers: {'Accept': 'application/json'}})
+        .then(function (r) {
+            var json = (r.headers.get('content-type') || '').indexOf('application/json') !== -1;
+            return r.ok && json ? r.json() : {show: false};
+        })
+        .then(function (j) {
+            if (!j.show) return;
+            // After the page settles, and not on top of another open modal
+            setTimeout(function () {
+                if (document.body.classList.contains('modal-open')) return;
+                modal.style.display = 'block';
+                document.body.classList.add('modal-open');
+            }, 1500);
+        })
+        .catch(function () { /* no offer */ });
+    document.getElementById('nfoSnapshotPromptClose').addEventListener('click', function () { close(true); });
+    document.getElementById('nfoSnapshotPromptLater').addEventListener('click', function () { close(true); });
+    document.getElementById('nfoSnapshotPromptNever').addEventListener('click', function () {
+        answer('never').finally(function () { close(false); });
+    });
+    document.getElementById('nfoSnapshotPromptTake').addEventListener('click', function () {
+        var btn = this;
+        btn.disabled = true;
+        answer('take').then(function (j) {
+            if (j.success) {
+                msg('Snapshot started. Progress is on Tools → NFO Files.');
+                setTimeout(function () { close(false); }, 2500);
+            } else {
+                msg(j.error || 'The snapshot could not be started.', true);
+                btn.disabled = false;
+            }
+        }).catch(function () { msg('The snapshot could not be started.', true); btn.disabled = false; });
+    });
+})();
+</script>

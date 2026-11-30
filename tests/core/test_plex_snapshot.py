@@ -1,5 +1,6 @@
 """Plex metadata snapshot -> NFO files (utilities/plex_snapshot.py)."""
 
+import json
 import os
 import tempfile
 import unittest
@@ -12,7 +13,7 @@ from utilities import nfo_writer as nw
 from utilities import plex_snapshot as ps
 
 SHOWS_XML = """<MediaContainer size="1" totalSize="1">
-<Directory ratingKey="100" title="Shetland" year="2013" summary="Show plot">
+<Directory ratingKey="100" title="Shetland" year="2013" summary="Show plot" showOrdering="tvdbDvd">
   <Guid id="tvdb://263133"/><Guid id="tmdb://46923"/><Guid id="imdb://tt2396135"/>
 </Directory></MediaContainer>"""
 
@@ -31,7 +32,12 @@ EPISODES_XML = """<MediaContainer size="3" totalSize="3">
 </Video></MediaContainer>"""
 
 
+PREFS_XML = '<MediaContainer><Setting id="showOrdering" value="aired"/><Setting id="other" value="x"/></MediaContainer>'
+
+
 def _q(_plex, path, method='get', params=None):
+    if path.endswith('/prefs'):
+        return ET.fromstring(PREFS_XML)
     kind = dict(params or []).get('type')
     return ET.fromstring(SHOWS_XML if kind == '2' else EPISODES_XML)
 
@@ -103,6 +109,13 @@ class SnapshotTests(_SnapshotBase):
         snap = ps.snapshots()[0]
         self.assertEqual((snap['id'], snap['files'], snap['shows'], snap['unmatched']), (sid, 2, 1, 1))
         self.assertEqual(ps._write_all(sid)['unchanged'], 3)
+        # Plex's episode ordering at the time: the show's own and the library's default
+        c = ps._conn()
+        try:
+            data = json.loads(c.execute("SELECT data FROM shows WHERE snapshot_id = ?", (sid,)).fetchone()[0])
+        finally:
+            c.close()
+        self.assertEqual((data['show_ordering'], data['library_ordering']), ('tvdbDvd', 'aired'))
 
     def test_never_replaces_writer_or_user_nfos(self):
         with open(self.nfo(1), 'w') as f:
