@@ -19,6 +19,13 @@
 .cc .rule{display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding:5px 0}
 .cc .rule .d{flex:1;min-width:220px}
 .cc h3{margin:0 0 8px;font-size:1.05em}
+.cc .cc-tabs{display:flex;gap:6px;margin-bottom:14px;border-bottom:1px solid #333}
+.cc .cc-tabs a{padding:8px 14px;color:#999;text-decoration:none;border-bottom:2px solid transparent}
+.cc .cc-tabs a.on{color:#fff;border-bottom-color:#2d6cdf}
+.cc .stat{background:#111;border:1px solid #333;border-radius:8px;padding:10px 14px;min-width:120px}
+.cc .stat b{display:block;font-size:1.5em}
+.cc .bar{display:flex;height:16px;border-radius:4px;overflow:hidden;background:#333;margin:4px 0 10px}
+.cc .bar i{display:block;background:#2d6cdf}
 </style>
 {% endblock %}
 {% block content %}
@@ -30,6 +37,8 @@
     watchlist, excluded) it leaves the list and its timer starts over. Titles still on an enabled content source are never
     flagged, because Clyde would just add them back. Only titles Clyde itself added are ever touched.</p>
 
+  <div class="cc-tabs"><a href="#leaving" data-tab="leaving">Leaving Soon</a><a href="#box-office" data-tab="box">Box Office</a></div>
+<div id="tab-leaving">
   <div class="card">
     <div class="row"><label><input type="checkbox" id="enabled"> <b>Curtain Call is on</b></label>
       <span class="muted" id="server"></span></div>
@@ -97,6 +106,25 @@
     </div>
   </div>
 </div>
+
+<div id="tab-box" style="display:none">
+  <div class="card">
+    <div class="row">
+      <label>Viewer <select id="boViewer"><option value="all">Everyone</option></select></label>
+      <label>Period <select id="boDays"><option value="30">Last 30 days</option><option value="90" selected>Last 90 days</option>
+        <option value="365">Last year</option><option value="all">All time</option></select></label>
+      <button class="btn sec" id="boRefresh">Refresh</button><span id="boMsg" class="muted"></span>
+    </div>
+    <p class="muted" style="margin:6px 0 0;font-size:.8em">Watch history covers the last 730 days. Titles without TMDB or IMDb ids aren't counted.
+      History keeps each viewer's last play and play count per title, so a title is in the period when its last play is, and its plays are all-time plays.</p>
+  </div>
+  <div class="card"><div class="row" id="boHead"></div></div>
+  <div class="card"><h3>Most watched</h3><div id="boMost"></div></div>
+  <div class="card"><h3>Viewer activity</h3><div id="boViewers"></div></div>
+  <div class="card"><h3>Never watched, oldest first</h3><div id="boNever"></div></div>
+  <div class="card"><h3>Library usage</h3><div id="boUsage"></div></div>
+</div>
+</div>
 {% endblock %}
 {% block scripts %}
 <script>
@@ -132,7 +160,7 @@
     if (i.action === 'delete_next_run') return '<span class="warn">Due, over the per-run cap</span>';
     return 'Leaving soon, ' + esc(i.days_left) + ' days left';
   }
-  let lists = {p: [], f: []};
+  let lists = {p: [], f: [], n: []};
   function render(st) {
     fill(st.settings);
     $('#server').textContent = 'Media server: ' + ({plex: 'Plex', jellyfin: 'Jellyfin/Emby', silo: 'Silo (no collection; list below)'}[st.server] || st.server);
@@ -172,6 +200,46 @@
     if (rm) { const i = exData[+rm.dataset.rm]; api('/curtain-call/api/exclusions/remove', i).then(load); }
   });
   load();
+  // ── Box Office tab ──
+  function showTab() {
+    const t = location.hash === '#box-office' ? 'box' : 'leaving';
+    $('#tab-leaving').style.display = t === 'leaving' ? '' : 'none';
+    $('#tab-box').style.display = t === 'box' ? '' : 'none';
+    document.querySelectorAll('.cc-tabs a').forEach(a => a.classList.toggle('on', a.dataset.tab === t));
+    if (t === 'box') loadBox();
+  }
+  window.addEventListener('hashchange', showTab);
+  let boViewersSet = false;
+  function loadBox(refresh) {
+    $('#boMsg').textContent = 'Loading…';
+    api('/curtain-call/api/box-office?viewer=' + encodeURIComponent($('#boViewer').value) + '&days=' + $('#boDays').value + (refresh ? '&refresh=1' : '')).then(r => {
+      if (!r.success) { $('#boMsg').textContent = r.message || 'Failed'; return; }
+      $('#boMsg').textContent = '';
+      if (!boViewersSet || $('#boViewer').options.length !== r.viewers.length + 1) {
+        const cur = r.viewer;
+        $('#boViewer').innerHTML = '<option value="all">Everyone</option>' + r.viewers.map(v => `<option value="${esc(v.id)}">${esc(v.name)} (${esc(v.source)})</option>`).join('');
+        $('#boViewer').value = cur; boViewersSet = true;
+      }
+      const h = r.headline;
+      $('#boHead').innerHTML = [['Titles in library', h.titles], ['Watched in period', h.percent_watched + '%'],
+        ['Never watched', h.never_watched], ['Active viewers', h.active_viewers]].map(x => `<div class="stat"><b>${esc(x[1])}</b><span class="muted">${x[0]}</span></div>`).join('');
+      $('#boMost').innerHTML = r.most_watched.length ? '<table><tr><th>Title</th><th>Plays</th><th>Episodes</th><th>Last watched</th></tr>' + r.most_watched.map(m =>
+        `<tr><td>${esc(m.title)}${m.year ? ' (' + esc(m.year) + ')' : ''} <span class="muted">${esc(m.type)}</span></td><td>${m.plays}</td><td>${m.type === 'show' ? m.episodes_watched + ' / ' + m.episodes_total : ''}</td><td>${esc(m.last_watched || '')}</td></tr>`).join('') + '</table>' : '<span class="muted">No plays in this period.</span>';
+      $('#boViewers').innerHTML = '<table><tr><th>Viewer</th><th>Titles</th><th>Plays</th><th>Movies / shows</th><th>Last active</th></tr>' + r.viewer_activity.map(v =>
+        `<tr><td>${esc(v.name)} <span class="muted">${esc(v.source)}${v.is_main ? ', owner' : ''}</span></td><td>${v.titles}</td><td>${v.plays}</td><td>${v.movies} / ${v.shows}</td><td>${esc(v.last_active || '')}</td></tr>`).join('') + '</table>';
+      lists.n = r.never_watched;
+      $('#boNever').innerHTML = r.never_watched.length ? '<table><tr><th>Title</th><th>In library</th><th></th></tr>' + r.never_watched.map((n, i) =>
+        `<tr><td>${esc(n.title)}${n.year ? ' (' + esc(n.year) + ')' : ''} <span class="muted">${esc(n.type)}</span></td><td>${n.days_in_library == null ? '?' : n.days_in_library + ' days'}</td>` +
+        `<td><button class="btn sec" data-ex="${i}" data-list="n">Exclude</button> <a class="btn sec" href="#leaving" data-preview="1" style="text-decoration:none">Preview</a></td></tr>`).join('') + '</table>' : '<span class="muted">Everything has been watched.</span>';
+      $('#boUsage').innerHTML = ['movie', 'show'].map(t => { const u = r.usage[t], p = u.total ? 100 * u.watched / u.total : 0;
+        return `<div>${t === 'movie' ? 'Movies' : 'Shows'}: ${u.watched} watched, ${u.unwatched} unwatched <span class="muted">of ${u.total}</span></div><div class="bar"><i style="width:${p}%"></i></div>`; }).join('');
+    });
+  }
+  $('#boViewer').onchange = () => loadBox();
+  $('#boDays').onchange = () => loadBox();
+  $('#boRefresh').onclick = () => loadBox(true);
+  document.addEventListener('click', e => { if (e.target.closest('[data-preview]')) setTimeout(() => $('#preview').click(), 50); });
+  showTab();
 })();
 </script>
 {% endblock %}

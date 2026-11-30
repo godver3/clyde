@@ -128,3 +128,16 @@ def remove_exclusion():
     from database.library_cleanup import remove_exclusion as remove
     d = request.get_json(silent=True) or {}
     return jsonify({'success': remove(d.get('type'), d.get('imdb'), d.get('tmdb'))})
+
+
+@curtain_call_bp.route('/curtain-call/api/box-office')
+@admin_required
+def box_office():
+    from database.box_office import get_box_office
+    try:
+        data = get_box_office(request.args.get('viewer', 'all'), request.args.get('days', '90'),
+                              force=request.args.get('refresh') == '1')
+        return jsonify({'success': True, **data})
+    except Exception as e:
+        logging.error(f"[CurtainCall] Box Office failed: {e}", exc_info=True)
+        return jsonify({'success': False, 'message': str(e)}), 500
