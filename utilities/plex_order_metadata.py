@@ -261,6 +261,12 @@ def unpin_show(show) -> str:
         return ''
 
 
+def is_pinned(imdb_id: Optional[str]) -> bool:
+    """Did Clyde switch this show to TMDB ordering for its NFO files (and
+    still holds the ordering it had before)?"""
+    return bool(imdb_id) and any(r.get('imdb_id') == imdb_id for r in _load_pins().values())
+
+
 def unpin_imdb(imdb_id: str, plex=None) -> str:
     """unpin_show for a show Clyde pinned, by its IMDb id (no Plex call when
     it never was)."""
