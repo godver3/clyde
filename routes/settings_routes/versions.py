@@ -12,7 +12,7 @@ import os
 from database.database_writing import update_version_name
 import sys
 from ._common import _reload_components_after_settings_change, migrate_clean_stale_scraper_keys_from_versions, migrate_clean_version_filter_keys, settings_bp
-from .default_versions import HARDCODED_DEFAULT_VERSIONS
+from .default_versions import HARDCODED_DEFAULT_VERSIONS, THREE_D_FILTER
 
 
 # Settings outside Scraping.versions that hold a single version name, with the
@@ -720,7 +720,7 @@ def add_separate_versions():
             ],
             'filter_out': [
                 'Telesync',
-                '3D',
+                THREE_D_FILTER,
                 '(?i)\\bHDTS\\b',
                 'HD-TS',
                 '\\.TS\\.',
@@ -768,7 +768,7 @@ def add_separate_versions():
             ],
             'filter_out': [
                 'Telesync',
-                '3D',
+                THREE_D_FILTER,
                 '(?i)\\bHDTS\\b',
                 'HD-TS',
                 '\\.TS\\.',
