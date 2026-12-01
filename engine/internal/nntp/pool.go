@@ -43,7 +43,10 @@ type pool struct {
 	// Per-provider counters for status pages.
 	articles, bytes, missing, errors atomic.Int64
 	latencyNs                        atomic.Int64 // moving average per fetch
-	lastErr                          atomic.Value // string
+	// msPerMB is a moving average of the time per MB of articles the
+	// provider delivered (float64 bits; 0 = not measured). Balanced uses it.
+	msPerMB atomic.Uint64
+	lastErr atomic.Value // string
 }
 
 // reserve is the number of connections only live reads may use, as
@@ -79,6 +82,9 @@ func (pl *pool) record(start time.Time, n int, found bool, err error) {
 		pl.lastErr.Store(err.Error())
 	}
 	d := time.Since(start).Nanoseconds()
+	if err == nil && found {
+		pl.recordSpeed(n, time.Duration(d))
+	}
 	if old := pl.latencyNs.Load(); old == 0 {
 		pl.latencyNs.Store(d)
 	} else {
