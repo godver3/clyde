@@ -503,3 +503,60 @@ func TestTrailingSurplusSegmentsAreIgnored(t *testing.T) {
 		t.Fatal("stored source must still match its NZB file")
 	}
 }
+
+func TestSampleLeftWhenPar2ListedMainFileIsNotPostedIsRejected(t *testing.T) {
+	// The NZB posts the sample and the PAR2 index but never the movie the
+	// index lists: importing would hand the library the sample.
+	e := newEnv(t)
+	movie := random(11, 300_000)
+	sample := random(12, 20_000)
+	e.post("Movie.2024.sample.mkv", "Movie.2024.sample.mkv", sample)
+	e.post("Movie.2024.par2", "Movie.2024.par2", par2Index(map[string][]byte{
+		"Movie.2024.mkv": movie, "Movie.2024.sample.mkv": sample}))
+	res, err := e.build()
+	if !errors.Is(err, ErrLeftoverOnly) {
+		t.Fatalf("got %v (entries %v notes %v)", err, entryNames(res), res.Notes)
+	}
+}
+
+func TestPackMissingOneEpisodeStillImports(t *testing.T) {
+	// One episode absent from a pack must not fail the episodes that are
+	// there: they are as large as the absent one.
+	e := newEnv(t)
+	eps := map[string][]byte{}
+	for i := 1; i <= 3; i++ {
+		eps[fmt.Sprintf("Show.S01E%02d.mkv", i)] = random(int64(20+i), 200_000)
+	}
+	e.post("Show.S01E01.mkv", "Show.S01E01.mkv", eps["Show.S01E01.mkv"])
+	e.post("Show.S01E03.mkv", "Show.S01E03.mkv", eps["Show.S01E03.mkv"])
+	e.post("Show.S01.par2", "Show.S01.par2", par2Index(eps))
+	res, err := e.build()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := entryNames(res); len(got) != 2 {
+		t.Fatalf("entries %v", got)
+	}
+	found := false
+	for _, n := range res.Notes {
+		if strings.Contains(n, "Show.S01E02.mkv") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("absent episode not noted: %v", res.Notes)
+	}
+}
+
+func TestAbsentPar2SideFileDoesNotRejectSmallRelease(t *testing.T) {
+	// Only an .nfo the index lists is missing: no leftover rejection even
+	// when the nfo is larger than a short clip.
+	e := newEnv(t)
+	clip := random(31, 10_000)
+	nfo := random(32, 60_000)
+	e.post("Clip.mkv", "Clip.mkv", clip)
+	e.post("Clip.par2", "Clip.par2", par2Index(map[string][]byte{"Clip.mkv": clip, "Clip.nfo": nfo}))
+	if _, err := e.build(); err != nil {
+		t.Fatal(err)
+	}
+}
