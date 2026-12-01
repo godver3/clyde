@@ -565,9 +565,13 @@ async function _xpDoRestore(dryRun) {
                                 text = `Restore failed${cachedNote}: 0 added, ${d.failed} failed, ${d.skipped} already present. Error: ${reasons.join('; ')}`;
                             } else {
                                 const failNote = d.failed ? `, ${d.failed} failed` : '';
+                                const uncachedNote = d.not_cached ? `, ${d.not_cached} not cached (removed again)` : '';
                                 text = dryRun
                                     ? `Dry run${cachedNote}: ${d.added} would be added, ${d.skipped} already present${failNote}.`
-                                    : `Restore complete${cachedNote}: ${d.added} added to ${providerLabel}, ${d.skipped} already present${failNote}.`;
+                                    : `Restore complete${cachedNote}: ${d.added} added to ${providerLabel}, ${d.skipped} already present${uncachedNote}${failNote}.`;
+                                if (dryRun && d.cache_unchecked) {
+                                    text += ` ${providerLabel} can only check the cache by adding, so this counts every torrent; the real restore removes uncached ones again.`;
+                                }
                                 if (d.failures && d.failures.length) {
                                     const reasons = [...new Set(d.failures.slice(0, 3).map(f => f.reason))];
                                     text += ` Errors: ${reasons.join('; ')}`;

@@ -22,7 +22,7 @@ import apscheduler.events # Added for listener events
 from queues.initialization import initialize
 from utilities.settings import get_setting
 import traceback
-from datetime import datetime
+from datetime import datetime, timezone
 import asyncio
 from utilities.plex_functions import run_get_collected_from_plex, run_get_recent_from_plex
 from utilities.zurg_utilities import run_get_collected_from_zurg, run_get_recent_from_zurg
@@ -934,6 +934,14 @@ def process_overseerr_webhook(data):
         #     logging.info(f"Webhook specified specific episode: S{season_number}E{episode_number}")
 
 
+    # A person's request arriving now: newer than any Curtain Call deletion, so it lifts
+    # that title's blacklist entry (wanted_items._lift_for_new_request). Only request
+    # events count, and never Agregarr, which re-requests on its own.
+    requested_now = None
+    if (notification_type in ('MEDIA_PENDING', 'MEDIA_AUTO_APPROVED', 'MEDIA_APPROVED')
+            and requester_display_name != 'Agregarr'):
+        requested_now = datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+
     wanted_content = [wanted_item]
     logging.debug(f"Processing wanted content from webhook: {wanted_item}")
     from metadata.metadata import process_metadata
@@ -986,6 +994,8 @@ def process_overseerr_webhook(data):
                 item['content_source'] = source_key
                 item['content_source_detail'] = requester_display_name
                 item['overseerr_request_id'] = request_id
+                if requested_now:
+                    item['requested_at'] = requested_now
                 item = append_content_source_detail(item, source_type=source_type)
             add_wanted_items(items_for_source, versions, force_granular_versions=True)
             logging.info(f"Processed {len(items_for_source)} wanted item(s) from {source_type} webhook via source '{source_key}' (TMDB ID: {tmdb_id}). Requester: {requester_display_name}, Versions: {versions}")

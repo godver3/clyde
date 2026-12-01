@@ -923,14 +923,9 @@ class DeletionManager:
             }
 
     def _remove_from_jellyfin(self, item: dict) -> dict:
-        """Remove item from Jellyfin/Emby - PLACEHOLDER"""
-        # TODO: Implement Jellyfin API client for item deletion
-        logging.warning("Jellyfin removal not yet implemented")
-        return {
-            'success': False,
-            'server_type': 'jellyfin',
-            'error': 'Jellyfin removal not implemented'
-        }
+        """Symlinked/Local with Jellyfin/Emby: same as Direct Mount, rescan the symlink's
+        folder so the server drops the item (it has no delete-by-path call)."""
+        return self._remove_from_jellyfin_direct(item)
 
     def scan_and_empty_media_server_trash(self, deleted_paths: list = None, item_type: str = None) -> dict:
         """
@@ -954,7 +949,8 @@ class DeletionManager:
             scanned = [p for p in (deleted_paths or []) if scan_path(p, item_type or '')]
             return {'success': len(scanned) == len(deleted_paths or []), 'paths_scanned': scanned,
                     'sections_cleaned': [], 'errors': []}
-        if self.jellyfin_direct_enabled:
+        if self.jellyfin_direct_enabled or self.jellyfin_enabled:
+            # Direct Mount or Symlinked/Local: a "Deleted" update per removed folder
             from utilities.jellyfin_direct import scan_path as jellyfin_scan_path
             jf_type = 'movie' if item_type == 'movie' else 'episode'
             scanned = [p for p in (deleted_paths or []) if jellyfin_scan_path(p, jf_type, removed=True)]
@@ -983,15 +979,6 @@ class DeletionManager:
                     'sections_cleaned': [],
                     'errors': [str(e)]
                 }
-        elif self.jellyfin_enabled:
-            # TODO: Implement Jellyfin scan and trash empty if applicable
-            logging.info("Jellyfin scan and trash empty not implemented")
-            return {
-                'success': True,
-                'paths_scanned': [],
-                'sections_cleaned': [],
-                'errors': []
-            }
         else:
             return {
                 'success': True,

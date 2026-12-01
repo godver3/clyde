@@ -9,7 +9,9 @@ import threading
 from ..models import admin_required
 import time
 from queues.config_manager import get_content_source_display_names
-from ._common import PER_PAGE, STATS_CACHE_DURATION_SECONDS, database_bp, get_basic_collection_counts, item_source_label, source_filter_clause
+from ._common import (PER_PAGE, STATS_CACHE_DURATION_SECONDS, ORDER_COLUMNS, database_bp, ensure_order_tables,
+                      episode_order_sql, get_basic_collection_counts, item_source_label, order_filter_clause,
+                      plex_ordering_by_imdb, source_filter_clause)
 
 def unique_key_count_sql(columns):
     """SQL for the number of distinct items, matching consolidate_items' key.
@@ -168,6 +170,11 @@ def index():
         # 'source' is computed per row: Usenet or Debrid (from filled_by_torrent_id).
         if 'source' not in all_columns_for_ui:
             all_columns_for_ui.append('source')
+        # A show's episode order in Clyde and its ordering in Plex (computed)
+        for _col in ORDER_COLUMNS:
+            if _col not in all_columns_for_ui:
+                all_columns_for_ui.append(_col)
+        ensure_order_tables(conn)
         data['all_columns'] = all_columns_for_ui
 
         default_display_columns = ['id', 'title', 'year', 'type', 'state', 'version', 'source']
@@ -284,6 +291,15 @@ def index():
                     if _src:
                         filter_where_clauses.append(_src[0])
                         filter_params.extend(_src[1])
+                    continue
+
+                if column in ORDER_COLUMNS:
+                    if operator not in [op['value'] for op in data['operators']]:
+                        continue
+                    _ord = order_filter_clause(column, db_actual_columns, operator, raw_value)
+                    if _ord:
+                        filter_where_clauses.append(_ord[0])
+                        filter_params.extend(_ord[1])
                     continue
 
                 if column == 'size' and 'size' not in db_actual_columns:
@@ -456,6 +472,8 @@ def index():
             # Usenet, then debrid, then none (or reversed)
             order_clause = (f"ORDER BY CASE WHEN filled_by_torrent_id LIKE 'nzb:%' THEN 0 "
                             f"WHEN COALESCE(filled_by_torrent_id, '') != '' THEN 1 ELSE 2 END {sort_order_req}, rowid ASC")
+        elif sort_column_req == 'episode_order' and episode_order_sql(db_actual_columns):
+            order_clause = f"ORDER BY {episode_order_sql(db_actual_columns)} {sort_order_req}, rowid ASC"
         elif sort_column_req in db_actual_columns:
             order_clause = f'ORDER BY "{sort_column_req}" {sort_order_req}'
 
@@ -504,6 +522,20 @@ def index():
         items_dict_list = [dict(zip(final_columns_for_sql_query_list, item_row)) for item_row in items_from_db]
         for item_dict in items_dict_list:
             item_dict['source'] = item_source_label(item_dict)
+        if any(c in current_selected_columns_for_display for c in ORDER_COLUMNS):
+            _show_types = ('episode', 'show', 'season')
+            _imdbs = sorted({i.get('imdb_id') for i in items_dict_list
+                             if i.get('imdb_id') and i.get('type') in _show_types})
+            _orders = {}
+            if _imdbs:
+                cursor.execute(f"SELECT imdb_id, episode_order FROM show_overrides WHERE imdb_id IN "
+                               f"({','.join('?' * len(_imdbs))})", _imdbs)
+                _orders = {r[0]: r[1] for r in cursor.fetchall() if r[1]}
+            _plex = plex_ordering_by_imdb() if 'plex_ordering' in current_selected_columns_for_display else {}
+            for item_dict in items_dict_list:
+                is_show = item_dict.get('type') in _show_types
+                item_dict['episode_order'] = (_orders.get(item_dict.get('imdb_id')) or 'default') if is_show else ''
+                item_dict['plex_ordering'] = _plex.get(item_dict.get('imdb_id'), '') if is_show else ''
 
         if needs_size_data:
             # PERFORMANCE FIX: Only use database size values, skip slow disk I/O

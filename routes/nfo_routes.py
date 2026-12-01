@@ -31,11 +31,14 @@ def _plex_step(action: str):
         return
     try:
         if action == 'apply':
+            # The library goes on the NFO agent first: the chosen-order shows
+            # are refreshed right after they're numbered by TMDB, and a refresh
+            # still on plain Plex Series shows TMDB's episodes at those numbers
+            # ("Episode 1" for seasons TMDB doesn't have)
+            result = plex_nfo_agent.apply(refresh=True)
             # Titles locked by the pre-NFO order sync would block the NFOs
             from utilities.plex_order_metadata import release_all_for_nfo
-            released = release_all_for_nfo()
-            result = plex_nfo_agent.apply(refresh=True)
-            result['released_shows'] = released
+            result['released_shows'] = release_all_for_nfo()
         else:
             result = plex_nfo_agent.restore(refresh=True)
             # Shows Clyde numbered by TMDB for their NFO files get their ordering back
@@ -158,6 +161,86 @@ def api_snapshot():
     return jsonify({'success': True})
 
 
+# ─── Plex drops TheTVDB (2026-12-03): one-time snapshot offer ───────────────
+
+# Plex numbers and titles ongoing shows by TMDB from 3 December; a snapshot
+# taken after that would save TMDB's details, so the offer ends with that day
+SNAPSHOT_PROMPT_UNTIL = '2026-12-03'
+
+
+def _prompt_path() -> str:
+    import os
+    return os.path.join(os.environ.get('USER_DB_CONTENT', '/user/db_content'), 'nfo_snapshot_prompt.json')
+
+
+def _prompt_state() -> dict:
+    import json
+    try:
+        with open(_prompt_path(), encoding='utf-8') as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _save_prompt_state(**fields) -> None:
+    import json
+    import os
+    from datetime import datetime
+    data = dict(_prompt_state(), **fields, at=datetime.now().isoformat(timespec='seconds'))
+    tmp = _prompt_path() + '.tmp'
+    try:
+        with open(tmp, 'w', encoding='utf-8') as f:
+            json.dump(data, f)
+        os.replace(tmp, _prompt_path())
+    except OSError as e:
+        logging.warning(f"[NFO] could not save {_prompt_path()}: {e}")
+
+
+def snapshot_prompt_wanted(today=None) -> bool:
+    """Offer a Plex snapshot? Only until 3 December, only where a snapshot can
+    be taken (Symlinked/Local, Plex with a URL and token), only when none was
+    ever taken, and only until the admin answers (taken or 'don't ask')."""
+    from datetime import date
+    from utilities import nfo_writer, plex_snapshot
+    today = today or date.today()
+    if today.isoformat() > SNAPSHOT_PROMPT_UNTIL or _prompt_state().get('answer'):
+        return False
+    if not nfo_writer.symlinked_mode() or not _media_server_is_plex():
+        return False
+    if not (get_setting('File Management', 'plex_url_for_symlink', '')
+            and get_setting('File Management', 'plex_token_for_symlink', '')):
+        return False
+    return not plex_snapshot.in_use() and not plex_snapshot.snapshots()
+
+
+@nfo_bp.route('/api/snapshot-prompt')
+@admin_required
+def api_snapshot_prompt():
+    try:
+        return jsonify({'show': snapshot_prompt_wanted()})
+    except Exception as e:
+        logging.debug(f"[NFO] snapshot prompt check: {e}")
+        return jsonify({'show': False})
+
+
+@nfo_bp.route('/api/snapshot-prompt/<answer>', methods=['POST'])
+@admin_required
+def api_snapshot_prompt_answer(answer):
+    """take: start a snapshot (NFO files written; Plex isn't changed).
+    never: don't ask again."""
+    if answer == 'never':
+        _save_prompt_state(answer='never')
+        return jsonify({'success': True})
+    if answer != 'take':
+        return jsonify({'success': False, 'error': 'unknown answer'}), 404
+    resp = api_snapshot()
+    ok = (resp[1] if isinstance(resp, tuple) else 200) == 200
+    if ok:
+        _save_prompt_state(answer='take')
+    return resp
+
+
 @nfo_bp.route('/api/snapshot/<action>', methods=['POST'])
 @admin_required
 def api_snapshot_action(action):
@@ -208,11 +291,11 @@ def api_plex(action):
     try:
         refresh = bool((request.get_json(silent=True) or {}).get('refresh', True))
         if action == 'apply':
-            # As when NFO files are turned on: old title locks would block the NFOs
-            from utilities.plex_order_metadata import release_all_for_nfo
-            released = release_all_for_nfo()
+            # As when NFO files are turned on: the NFO agent first, then old
+            # title locks released and the chosen-order shows re-read
             result = plex_nfo_agent.apply(refresh=refresh)
-            result['released_shows'] = released
+            from utilities.plex_order_metadata import release_all_for_nfo
+            result['released_shows'] = release_all_for_nfo()
         else:
             result = plex_nfo_agent.restore(refresh=refresh)
             from utilities.plex_order_metadata import unpin_all

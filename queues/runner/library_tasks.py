@@ -226,6 +226,22 @@ class LibraryTasks:
         except Exception as e:
             logging.error(f"Plex movie box sets task failed: {e}", exc_info=True)
 
+    def task_clyde_recommends(self):
+        """Clyde Recommends: refresh each ticked user's row (Plex collection / Jellyfin-Emby playlist)."""
+        try:
+            from utilities.clyde_recommends import run
+            run()
+        except Exception as e:
+            logging.error(f"Clyde Recommends task failed: {e}", exc_info=True)
+
+    def task_library_cleanup(self):
+        """Curtain Call: flag unwatched titles as Leaving Soon and delete expired ones."""
+        try:
+            from database.library_cleanup import run_library_cleanup
+            run_library_cleanup()
+        except Exception as e:
+            logging.error(f"Library cleanup task failed: {e}", exc_info=True)
+
     def task_plex_preset_collections(self):
         """Sync the preset Plex collections (Christmas, Blockbusters, decades...)."""
         try:

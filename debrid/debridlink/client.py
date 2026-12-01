@@ -19,12 +19,13 @@ import logging
 import os
 import time
 from datetime import datetime, timezone
-from typing import Dict, List, Optional, Tuple, Union
+from typing import Any, Dict, List, Optional, Tuple, Union
 
 from ..base import DebridProvider, ProviderUnavailableError, TorrentAdditionError
 from ..common import extract_hash_from_magnet, is_video_file, timed_lru_cache
 from ..status import TorrentFetchStatus, TorrentInfoStatus, TorrentStatus
 from .api import get_api_key, get_all_torrents, make_request
+from .exceptions import DebridLinkAuthError
 from utilities.settings import get_setting
 from ..base import has_status
 
@@ -55,6 +56,20 @@ class DebridLinkProvider(DebridProvider):
     @property
     def api_key(self) -> str:
         return self._load_api_key()
+
+    def check_connectivity(self) -> Tuple[bool, Optional[Dict[str, Any]]]:
+        """(ok, error_detail) for the acquisition health check and the
+        settings/connections pages; /account/infos validates the key."""
+        def failed(kind, e):
+            return False, {"service": "Debrid Provider API", "type": kind,
+                           "status_code": None, "message": str(e)}
+        try:
+            make_request('GET', '/account/infos', self.api_key)
+            return True, None
+        except DebridLinkAuthError as e:
+            return failed("AUTH_ERROR", e)
+        except Exception as e:
+            return failed("CONNECTION_ERROR", e)
 
     # ── Helpers ─────────────────────────────────────────────────────────────
 

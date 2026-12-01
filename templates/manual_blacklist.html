@@ -190,7 +190,7 @@
         {% for imdb_id, item in blacklist.items() %}
         <tr id="blrow-{{ imdb_id }}" data-imdb="{{ imdb_id }}" data-title="{{ item.title|e }}" data-type="{{ item.media_type }}" data-year="{{ item.year }}" data-seasons="{{ (item.seasons if item.seasons is defined else []) | tojson | e }}">
           <td class="bl-mono">{{ imdb_id }}</td>
-          <td style="font-weight:500">{{ item.title }}</td>
+          <td style="font-weight:500">{{ item.title }}{% if item.added_by %} <span class="bl-pill" style="opacity:.8" title="Added automatically by {{ item.added_by|e }}">{{ item.added_by }}</span>{% endif %}</td>
           <td style="color:var(--bl-text2);font-family:monospace;font-size:12px">{{ item.year }}</td>
           <td><span class="bl-pill {{ 'bl-p-movie' if item.media_type == 'movie' else 'bl-p-episode' }}">{{ item.media_type }}</span></td>
           <td class="bl-season-cell">
@@ -230,7 +230,7 @@
         </div>
         <div class="bl-card-row">
           <span class="bl-card-label">Title</span>
-          <span class="bl-card-value" style="font-weight:500">{{ item.title }}</span>
+          <span class="bl-card-value" style="font-weight:500">{{ item.title }}{% if item.added_by %} <span class="bl-pill" style="opacity:.8">{{ item.added_by }}</span>{% endif %}</span>
         </div>
         <div class="bl-card-row">
           <span class="bl-card-label">Year</span>

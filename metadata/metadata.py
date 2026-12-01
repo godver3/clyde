@@ -398,6 +398,8 @@ def create_episode_item(show_item: Dict[str, Any], season_number: int, episode_n
         'content_source': show_item.get('content_source'),  # Preserve content source
         'content_source_detail': show_item.get('content_source_detail'),  # Preserve content source detail
         'monitor_missing_episodes_only': bool(show_item.get('monitor_missing_episodes_only', False)),
+        # Seerr request time: a request newer than a Curtain Call deletion lifts its blacklist entry
+        'requested_at': show_item.get('requested_at'),
     }
     
     # logging.debug(f"Created episode item with content_source_detail={episode_item.get('content_source_detail')}")
@@ -937,6 +939,8 @@ def process_metadata(media_items: List[Dict[str, Any]]) -> Dict[str, List[Dict[s
                     current_item_metadata['tmdb_id'] = item_from_input_list.get('tmdb_id') or current_item_metadata.get('ids', {}).get('tmdb') or metadata.get('tmdb_id')
 
                     current_item_metadata['versions'] = item_from_input_list.get('versions', {})
+                    # Seerr request time (see wanted_items._lift_for_new_request)
+                    current_item_metadata['requested_at'] = item_from_input_list.get('requested_at')
 
                     if item_media_type_lower == 'movie':
                         selected_tmdb_title = item_from_input_list.get('prefer_tmdb_title')
@@ -1226,7 +1230,8 @@ def process_metadata(media_items: List[Dict[str, Any]]) -> Dict[str, List[Dict[s
                      'overview': (minimal_metadata.get('overview') if minimal_metadata else None) or tmdb_item_orig.get('overview'),
                      'versions': tmdb_item_orig.get('versions', {}),
                      'content_source': tmdb_item_orig.get('content_source'),
-                     'content_source_detail': tmdb_item_orig.get('content_source_detail')
+                     'content_source_detail': tmdb_item_orig.get('content_source_detail'),
+                     'requested_at': tmdb_item_orig.get('requested_at'),
                  }
                  if processed_item_shell['media_type'] == 'movie':
                      processed_items['movies'].append(processed_item_shell)
