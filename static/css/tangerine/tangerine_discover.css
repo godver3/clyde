@@ -4181,3 +4181,342 @@ body[data-theme="tangerine"] .content-type-label {
     letter-spacing: 0.06em;
     color: var(--td-muted);
 }
+
+/* ==========================================================================
+   Responsive layouts
+   phone <= 768px | tablet 769-1199px (the classic layout) | desktop >= 1200px
+   The breakpoints are mirrored by discoverMQ in discover.js.
+   ========================================================================== */
+
+/* Shared: new elements are hidden until their layout asks for them */
+.discover-source-btn,
+.discover-sheet,
+.discover-source-chips { display: none; }
+.discover-source-chips[hidden],
+.discover-sheet[hidden],
+.discover-details-panel[hidden] { display: none !important; }
+
+.card-actions-toggle {
+    display: none;
+    position: absolute;
+    right: 6px;
+    bottom: 6px;
+    z-index: 8;
+    width: 32px;
+    height: 32px;
+    padding: 0;
+    align-items: center;
+    justify-content: center;
+    border-radius: 50%;
+    border: 1px solid rgba(255, 255, 255, 0.25);
+    background: rgba(10, 10, 10, 0.7);
+    color: #fff;
+    cursor: pointer;
+}
+.result-item.actions-open .result-hover-overlay { opacity: 1; pointer-events: auto; }
+.result-item.actions-open .result-bottom-bar,
+.result-item.actions-open .card-actions-toggle { opacity: 0; pointer-events: none; }
+.result-item.is-selected { outline: 2px solid var(--td-accent); outline-offset: 2px; }
+
+/* Touch screens have no hover: the overlay is tap-revealed through the ... button */
+@media (max-width: 768px), (hover: none) {
+    .card-actions-toggle { display: flex; }
+}
+@media (hover: none) {
+    .result-hover-overlay { pointer-events: none; }
+    .result-item:hover { transform: none; box-shadow: none; }
+    .result-item:hover .result-hover-overlay { opacity: 0; }
+    .result-item:hover .result-bottom-bar { opacity: 1; }
+    .result-item.actions-open .result-hover-overlay { opacity: 1; pointer-events: auto; }
+    .result-item.actions-open .result-bottom-bar { opacity: 0; }
+}
+
+/* Details panel shell (placement per layout below; tablets navigate instead) */
+.discover-details-panel {
+    position: fixed;
+    z-index: 30;
+    display: flex;
+    flex-direction: column;
+    background: #121212;
+}
+.discover-details-bar {
+    flex: 0 0 auto;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    padding: 0.5rem 0.75rem;
+    background: var(--td-surf);
+    border-bottom: 1px solid var(--td-border);
+}
+.discover-details-close {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4rem;
+    min-height: 36px;
+    padding: 0.35rem 0.8rem;
+    background: var(--td-surf2);
+    border: 1px solid var(--td-border2);
+    border-radius: var(--td-radius);
+    color: var(--td-text);
+    font-size: 0.85rem;
+    cursor: pointer;
+}
+.discover-details-close:hover { border-color: var(--td-accent); color: var(--td-accent); }
+.discover-details-open { font-size: 0.78rem; color: var(--td-muted); text-decoration: none; }
+.discover-details-open:hover { color: var(--td-accent); }
+.discover-details-frame { flex: 1 1 auto; width: 100%; min-height: 0; border: 0; background: #121212; transition: opacity 0.15s ease; }
+.discover-details-frame.loading { opacity: 0.35; }
+.discover-details-close .icon-back, .discover-details-close .label-back { display: none; }
+@media (min-width: 769px) and (max-width: 1199px) {
+    .discover-details-panel { display: none !important; }
+}
+
+/* ---------- Desktop >= 1200px: sidebar | grid | details ---------- */
+@media (min-width: 1200px) {
+    body {
+        --dsc-nav: 48px;
+        --dsc-sidebar: 340px;
+        --dsc-panel: clamp(420px, 28vw, 480px);
+    }
+
+    .discover-container {
+        padding: 1rem 1.25rem 1.5rem calc(var(--dsc-sidebar) + 1.25rem);
+        transition: padding 0.25s ease;
+    }
+    body.discover-filters-collapsed .discover-container { padding-left: 1.25rem; }
+    body.discover-details-open .discover-container { padding-right: calc(var(--dsc-panel) + 1.25rem); }
+
+    .discover-header { margin-bottom: 1rem; }
+    .discover-search { margin-bottom: 1rem; }
+    .discover-tabs { margin-bottom: 0.75rem; }
+
+    /* Filters: docked, always open, collapsible with the Filters button */
+    .filter-drawer,
+    .filter-drawer.open {
+        top: var(--dsc-nav);
+        left: 0;
+        right: auto;
+        width: var(--dsc-sidebar);
+        max-width: none;
+        height: calc(100vh - var(--dsc-nav));
+        z-index: 20;
+        background: var(--td-surf);
+        backdrop-filter: none;
+        border-left: none;
+        border-right: 1px solid var(--td-border);
+        transition: transform 0.25s ease;
+    }
+    body.discover-filters-collapsed .filter-drawer { transform: translateX(-100%); }
+    .filter-overlay { display: none; }
+    .filter-drawer-header { padding-top: 0.9rem; background: var(--td-surf); }
+    .filter-actions { flex-wrap: wrap; background: var(--td-surf); }
+    .filter-actions #apply-filters-btn { order: -1; flex: 1 1 100%; }
+
+    /* Keep the floating help/AI buttons off the docked sidebar's footer */
+    body.tangerine-theme:not(.discover-filters-collapsed) .st-fab-group { left: calc(var(--dsc-sidebar) + 16px); }
+
+    /* Sources: the active group's options as chips */
+    .discover-source-chips:not([hidden]) {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 0.4rem;
+        max-height: 7.5rem;
+        overflow-y: auto;
+        margin: 0 0 1.25rem;
+    }
+    .discover-chip {
+        padding: 0.3rem 0.85rem;
+        border-radius: 999px;
+        border: 1px solid var(--td-border2);
+        background: var(--td-surf2);
+        color: var(--td-text);
+        font-size: 0.8rem;
+        cursor: pointer;
+        transition: border-color 0.15s ease, background 0.15s ease;
+    }
+    .discover-chip:hover { border-color: var(--td-accent); }
+    .discover-chip.active { background: var(--td-accent); border-color: var(--td-accent); color: #fff; }
+    .discover-chip-label {
+        margin: 0 0.25rem 0 0.9rem;
+        font-size: 0.7rem;
+        font-weight: 600;
+        text-transform: uppercase;
+        letter-spacing: 0.08em;
+        color: var(--td-muted);
+    }
+    .discover-chip-label:first-child { margin-left: 0; }
+    .discover-tabs[data-browsing="recommendations"] #recommendations-tab-btn,
+    .discover-tabs[data-browsing="flixpatrol"] #flixpatrol-dropdown-btn,
+    .discover-tabs[data-browsing="mdblist"] #mdblist-dropdown-btn,
+    .discover-tabs[data-browsing="personal"] #personal-dropdown-btn { color: #e0e0e0; }
+
+    /* Grids: fixed-size posters, as many per row as fit; no stretching */
+    .results-grid,
+    .category-grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fill, 170px);
+        gap: 1.5rem 1rem;
+        justify-content: start;
+        align-items: start;
+        overflow: visible;
+    }
+    .category-grid { padding-bottom: 0; }
+    .category-grid .result-item { flex: none; width: 170px; min-width: 0; }
+    .result-item { aspect-ratio: 2 / 3; }
+    .result-item .result-poster { display: block; }
+
+    /* Details: docked panel on the right */
+    .discover-details-panel {
+        top: var(--dsc-nav);
+        right: 0;
+        bottom: 0;
+        width: var(--dsc-panel);
+        border-left: 1px solid var(--td-border);
+        box-shadow: -8px 0 24px rgba(0, 0, 0, 0.35);
+    }
+    .discover-details-close .icon-close, .discover-details-close .label-close { display: inline; }
+}
+
+/* Not enough room for sidebar + grid + panel: the panel wins while it is open */
+@media (min-width: 1200px) and (max-width: 1599px) {
+    body.discover-details-open .discover-container { padding-left: 1.25rem; }
+    body.discover-details-open .filter-drawer { transform: translateX(-100%); }
+    body.tangerine-theme.discover-details-open .st-fab-group { left: 16px; }
+}
+
+/* ---------- Phone <= 768px: compact, touch first ---------- */
+@media (max-width: 768px) {
+    .discover-container { padding: 0.75rem; }
+    .discover-header { flex-wrap: nowrap; align-items: center; gap: 0.5rem; margin-bottom: 0.75rem; }
+    .discover-title-section { min-width: 0; }
+    .discover-subtitle { display: none; }
+    body[data-theme="tangerine"] .discover-title { font-size: 1.25rem; }
+    .discover-search { margin-bottom: 0.75rem; }
+
+    /* Source picker: one full-width button + bottom sheet instead of the tab row */
+    .discover-tabs-scroll-wrap { display: none; }
+    .discover-source-btn {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 0.5rem;
+        width: 100%;
+        min-height: 46px;
+        padding: 0.6rem 0.9rem;
+        margin-bottom: 0.75rem;
+        background: var(--td-surf2);
+        border: 1px solid var(--td-border2);
+        border-radius: 10px;
+        color: var(--td-text);
+        font-size: 0.95rem;
+        font-weight: 600;
+        text-align: left;
+        cursor: pointer;
+    }
+    .discover-source-btn svg { flex: 0 0 auto; color: var(--td-accent); }
+    .discover-source-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+    .discover-sheet:not([hidden]) { display: block; position: fixed; inset: 0; z-index: 700; }
+    .discover-sheet-backdrop { position: absolute; inset: 0; background: rgba(0, 0, 0, 0.6); opacity: 0; transition: opacity 0.2s ease; }
+    .discover-sheet.open .discover-sheet-backdrop { opacity: 1; }
+    .discover-sheet-panel {
+        position: absolute;
+        left: 0;
+        right: 0;
+        bottom: 0;
+        display: flex;
+        flex-direction: column;
+        max-height: 80vh;
+        max-height: 80dvh;
+        padding-bottom: env(safe-area-inset-bottom);
+        background: var(--td-surf);
+        border-top: 1px solid var(--td-border2);
+        border-radius: 16px 16px 0 0;
+        transform: translateY(100%);
+        transition: transform 0.25s ease;
+    }
+    .discover-sheet.open .discover-sheet-panel { transform: none; }
+    .discover-sheet-grab { flex: 0 0 auto; padding: 0.6rem 1rem 0.5rem; text-align: center; touch-action: none; }
+    .discover-sheet-handle { width: 40px; height: 4px; margin: 0 auto 0.6rem; border-radius: 2px; background: var(--td-border2); }
+    .discover-sheet-title { font-size: 0.75rem; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; color: var(--td-muted); }
+    .discover-sheet-list { overflow-y: auto; overscroll-behavior: contain; padding: 0 0.75rem 1rem; }
+    .discover-sheet-group-title { margin: 1rem 0.25rem 0.25rem; font-size: 0.8rem; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; color: var(--td-accent); }
+    .discover-sheet-subtitle { margin: 0.6rem 0.25rem 0.1rem; font-size: 0.7rem; letter-spacing: 0.06em; text-transform: uppercase; color: var(--td-muted); }
+    .discover-sheet-item {
+        display: flex;
+        align-items: center;
+        width: 100%;
+        min-height: 46px;
+        padding: 0.6rem 0.75rem;
+        background: none;
+        border: 0;
+        border-bottom: 1px solid var(--td-border);
+        color: var(--td-text);
+        font-size: 0.95rem;
+        text-align: left;
+    }
+    .discover-sheet-item.active { color: var(--td-accent); font-weight: 600; }
+    body.discover-sheet-open { overflow: hidden; }
+
+    /* Grids: 2 columns (3 from 430px), tight gaps */
+    .results-grid,
+    .category-grid {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 0.9rem 0.5rem;
+        overflow: visible;
+        padding-bottom: 1rem;
+    }
+    .category-grid .result-item { flex: none; width: auto; min-width: 0; }
+    .result-item { aspect-ratio: 2 / 3; }
+    .result-item .result-poster { display: block; }
+    .category-section { margin-bottom: 1.25rem; }
+    .category-title { font-size: 1rem; }
+    .result-bottom-bar { padding: 0.4rem 2.4rem 0.4rem 0.5rem; justify-content: flex-start; }
+    .card-actions-toggle { width: 28px; height: 28px; right: 4px; bottom: 4px; }
+    .result-info { font-size: 0.68rem; }
+    .result-hover-overlay { padding: 0.6rem; }
+    .result-hover-overlay .result-title { font-size: 0.8rem; margin-bottom: 0.25rem; }
+    .result-hover-overlay .result-overview { -webkit-line-clamp: 3; }
+    .result-item.actions-open .result-overview { display: none; }
+    .rank-overlay { top: -10px; font-size: 24px; }
+
+    /* Filters: full-screen panel with sticky header and a sticky Apply bar */
+    .filter-drawer,
+    .filter-drawer.open {
+        top: 48px;
+        width: 100%;
+        max-width: 100%;
+        height: calc(100vh - 48px);
+        height: calc(100dvh - 48px);
+        background: var(--td-surf);
+        backdrop-filter: none;
+        border-left: none;
+    }
+    .filter-overlay { display: none; }
+    body.discover-filters-open #stFabGroup { display: none; }
+    .filter-drawer-header { padding: 0.75rem 1rem; background: var(--td-surf); }
+    .filter-close-btn { width: 44px; height: 44px; display: inline-flex; align-items: center; justify-content: center; }
+    .filter-actions {
+        flex-wrap: wrap;
+        padding: 0.75rem 1rem calc(0.75rem + env(safe-area-inset-bottom));
+        background: var(--td-surf);
+        border-top: 1px solid var(--td-border2);
+    }
+    .filter-actions #apply-filters-btn { order: -1; flex: 1 1 100%; min-height: 48px; font-size: 1rem; }
+    .filter-actions .action-btn:not(#apply-filters-btn) { min-height: 40px; }
+
+    /* Details: full screen below the app bar, with a sticky back button */
+    .discover-details-panel { top: 48px; left: 0; right: 0; bottom: 0; }
+    body.discover-details-open #stFabGroup { display: none; }
+    .discover-details-bar { padding: 0.5rem 0.75rem; }
+    .discover-details-close { min-height: 44px; }
+    .discover-details-close .icon-back, .discover-details-close .label-back { display: inline; }
+    .discover-details-close .icon-close, .discover-details-close .label-close { display: none; }
+}
+@media (min-width: 430px) and (max-width: 768px) {
+    .results-grid,
+    .category-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
