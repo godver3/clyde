@@ -152,9 +152,16 @@ def release_for_nfo(imdb_id: str, plex=None) -> str:
     show, problem = _plex_show(imdb_id, plex)
     if show is None:
         return ''
-    pinned = pin_tmdb_ordering(show, imdb_id)
+    unpinned, pinned = '', False
+    if _keeps_snapshot(imdb_id):
+        # Its NFOs are the Plex snapshot's: they hold Plex's own numbering, so
+        # the show keeps (or gets back) the ordering it had, like every other
+        # show, instead of being numbered by TMDB
+        unpinned = unpin_show(show)
+    else:
+        pinned = pin_tmdb_ordering(show, imdb_id)
     n = release_plex_show(show)  # refreshes the show when it unlocked something
-    if not n or pinned:
+    if not n or pinned or unpinned:
         # Forced: the ordering just changed (and maybe the agent), and a plain
         # refresh can keep the details read under the old ones
         try:
@@ -163,7 +170,16 @@ def release_for_nfo(imdb_id: str, plex=None) -> str:
         except Exception as e:
             logging.debug(f"{_LOG} {show.title}: refresh: {e}")
     return (f"Plex re-reading {show.title}'s NFO files" + (f" ({n} episode locks released)" if n else '')
-            + ('; numbered by TMDB in Plex' if pinned else ''))
+            + ('; numbered by TMDB in Plex' if pinned else '')
+            + (f'; Plex episode ordering put back to {unpinned}' if unpinned else ''))
+
+
+def _keeps_snapshot(imdb_id: str) -> bool:
+    try:
+        from utilities.nfo_writer import keeps_snapshot
+        return keeps_snapshot(imdb_id)
+    except Exception:
+        return False
 
 
 def release_all_for_nfo(plex=None) -> int:
@@ -196,7 +212,9 @@ def pin_new_nfo_shows(imdb_ids) -> Dict[str, str]:
     notes = {}
     for imdb_id in sorted({i for i in imdb_ids or () if i}):
         try:
-            if not _nfo_mode(imdb_id):
+            # Shows keeping their Plex snapshot NFOs ('All shows', default
+            # order: every show with new episodes) keep the library's ordering
+            if not _nfo_mode(imdb_id) or _keeps_snapshot(imdb_id):
                 continue
             show, _problem = _plex_show(imdb_id)
             if show is not None and pin_tmdb_ordering(show, imdb_id):

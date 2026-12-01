@@ -58,7 +58,8 @@
             return r.ok && json ? r.json() : {show: false};
         })
         .then(function (j) {
-            if (!j.show) return;
+            // Nothing to offer: don't ask the server again this browser session
+            if (!j.show) { try { sessionStorage.setItem(LATER_KEY, '1'); } catch (e) { /* private mode */ } return; }
             // After the page settles, and not on top of another open modal
             setTimeout(function () {
                 if (document.body.classList.contains('modal-open')) return;

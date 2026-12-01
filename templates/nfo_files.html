@@ -127,6 +127,7 @@
       ? `Writing… ${j.shows_done || 0}/${j.shows_total || 0} shows <span class="muted">${esc(j.current)}</span>`
       : (j.shows_total ? `Done: ${j.shows_done}/${j.shows_total} shows` : '');
     if (j.shows_total) html += ` — ${c.written || 0} written, ${c.unchanged || 0} unchanged, ${c.removed || 0} old removed`
+      + (c.snapshot_kept ? `, ${c.snapshot_kept} Plex snapshot NFO files kept` : '')
       + (c.foreign ? `, ${c.foreign} left alone (not written by Clyde)` : '')
       + (c.skipped_folders ? `, ${c.skipped_folders} shared folder(s) skipped` : '')
       + (c.error ? `, <span class="bad">${c.error} errors</span>` : '');
