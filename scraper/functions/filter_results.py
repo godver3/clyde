@@ -414,6 +414,9 @@ def filter_results(
 
     filter_in_patterns = _normalize_filter_list(filter_in)
     filter_out_patterns = _normalize_filter_list(filter_out)
+    from scraper.functions import provider_filters as _provider_filters
+    _has_scoped_filters = any(str(p['source']).startswith('debrid:') for p in filter_in_patterns + filter_out_patterns)
+    _adding_providers = _provider_filters.adding_provider_keys() if _has_scoped_filters else []
     # Whole words only (release names separate words with . _ - and spaces): a
     # plain substring match rejected 'Hustlers' (hustler), 'Vivid', 'Fling'
     # and 'Skinkicker' (kink).
@@ -2374,6 +2377,8 @@ def filter_results(
                         continue
                     if src == 'debrid' and is_nzb_result:
                         continue
+                    if src.startswith('debrid:'):
+                        continue  # one provider only: handled below (blocked_providers)
                     pat = pobj['pattern']
                     for field_value in original_fields_to_check:
                         if field_value and smart_search(pat, field_value):
@@ -2403,6 +2408,8 @@ def filter_results(
                         continue
                     if src == 'debrid' and is_nzb_result:
                         continue
+                    if src.startswith('debrid:'):
+                        continue  # one provider only: handled below (blocked_providers)
                     pat = pobj['pattern']
                     for field_value in fields_to_check:
                         if field_value and smart_search(pat, field_value):
@@ -2434,6 +2441,21 @@ def filter_results(
                         result['filter_reason'] = "Not matching any filter_in patterns (post-normalization)"
                         logging.info(f"Rejected (post-norm): No matching filter_in patterns for '{original_title}' (Size: {result['size']:.2f}GB)")
                         continue
+
+            # Filters scoped to one debrid provider ('debrid:<provider>'): the provider is
+            # picked later (cache check), so they block that provider for this release
+            # rather than rejecting it, unless every provider that takes new releases is
+            # blocked.
+            if not is_nzb_result and _has_scoped_filters:
+                def _matches(pat, _fields=(original_title, filename, normalized_filter_title, normalized_filename)):
+                    return any(f and smart_search(pat, f) for f in _fields)
+                _blocked = _provider_filters.blocked_providers(filter_in_patterns, filter_out_patterns, _matches)
+                if _blocked:
+                    if _adding_providers and set(_adding_providers) <= _blocked:
+                        result['filter_reason'] = f"Blocked for every debrid provider by provider filters ({', '.join(sorted(_blocked))})"
+                        logging.info(f"Rejected: provider filters block every debrid provider ({sorted(_blocked)}) for '{original_title}'")
+                        continue
+                    result['blocked_providers'] = sorted(_blocked)
             # logging.debug("✓ Passed pattern checks")
             # --- End Existing Pattern Matching ---
 

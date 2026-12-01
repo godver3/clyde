@@ -540,6 +540,11 @@ def _apply_version_hard_filters(candidates: List[Dict], version_settings: Dict,
     filter_out_all = _pats(version_settings.get('filter_out'))
     filter_in_patterns  = [p for p, _ in filter_in_all]
     filter_out_patterns = [p for p, _ in filter_out_all]
+    # Filters scoped to one debrid provider ('debrid:<key>'), as in filter_results.
+    from scraper.functions import provider_filters as _pf
+    _scoped_in = [{'pattern': p, 'source': s} for p, s in filter_in_all if s.startswith('debrid:')]
+    _scoped_out = [{'pattern': p, 'source': s} for p, s in filter_out_all if s.startswith('debrid:')]
+    _adding_keys = set(_pf.adding_provider_keys()) if (_scoped_in or _scoped_out) else set()
 
     min_size_gb = _setting_float(version_settings, 'min_size_gb', 0.0)
     max_size_gb = _setting_float(version_settings, 'max_size_gb', float('inf'))
@@ -624,6 +629,18 @@ def _apply_version_hard_filters(candidates: List[Dict], version_settings: Dict,
                         f"{min_bitrate}-{max_bitrate}Mbps for '{title_str}'"
                     )
                     continue
+
+        # 5. Provider-scoped filters: block those providers for this release; drop it
+        # only when every provider that takes new releases is blocked.
+        if (_scoped_in or _scoped_out) and not is_nzb:
+            _blocked = _pf.blocked_providers(
+                _scoped_in, _scoped_out,
+                lambda pat: smart_search(pat, title_str) or smart_search(pat, filename_str))
+            if _blocked:
+                if _adding_keys and _adding_keys <= _blocked:
+                    logger.debug(f"[UPGRADE_HUB] Hard filter: provider filters block every provider for '{title_str}'")
+                    continue
+                r['blocked_providers'] = sorted(_blocked)
 
         kept.append(r)
 

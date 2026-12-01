@@ -8,6 +8,7 @@
     {% endblock %}
 
 {% block content %}
+<script>window.CLYDE_DEBRID_FILTER_PROVIDERS = {{ (debrid_filter_providers or [])|tojson }};</script>
 <div class="mobile-warning">
     The Scraper Tester cannot be used on mobile devices. Please access it from a desktop computer.
 </div>

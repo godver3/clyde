@@ -121,7 +121,8 @@ def scraper_tester():
     all_settings = get_all_settings()
     versions = all_settings.get('Scraping', {}).get('versions', {}).keys()
         
-    return render_template('scraper_tester.html', versions=versions)
+    from scraper.functions.provider_filters import configured_providers
+    return render_template('scraper_tester.html', versions=versions, debrid_filter_providers=configured_providers())
 
 @scraper_bp.route('/get_item_details', methods=['POST'])
 @user_required

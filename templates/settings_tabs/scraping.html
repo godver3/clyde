@@ -1,3 +1,16 @@
+{% macro filter_source_options(source) -%}
+<option value="both" {% if source == 'both' %}selected{% endif %}>Both</option>
+<option value="nzb" {% if source == 'nzb' %}selected{% endif %}>NZB</option>
+<option value="debrid" {% if source == 'debrid' %}selected{% endif %}>Debrid (all)</option>
+{%- set ns = namespace(found=(source in ('both', 'nzb', 'debrid'))) %}
+{%- for p in debrid_filter_providers or [] %}
+<option value="debrid:{{ p.key }}" {% if source == 'debrid:' ~ p.key %}selected{% set ns.found = true %}{% endif %}>{{ p.name }} only{% if not p.adds %} (streaming only){% endif %}</option>
+{%- endfor %}
+{%- if not ns.found %}
+<option value="{{ source }}" selected>{{ source }} (not configured)</option>
+{%- endif %}
+{%- endmacro %}
+<script>window.CLYDE_DEBRID_FILTER_PROVIDERS = {{ (debrid_filter_providers or [])|tojson }};</script>
 <div class="scraping-settings-page">
     <h2 class="scraping-settings-title">Version Settings</h2>
     <p class="scraping-settings-subtitle">Configure scraping profiles and preferences</p>
@@ -394,11 +407,7 @@
                     {% set source = filter.source if filter is mapping else 'both' %}
                     <div class="filter-item">
                         <input type="text" class="filter-term" value="{{ pattern }}">
-                        <select class="filter-source">
-                            <option value="both" {% if source == 'both' %}selected{% endif %}>Both</option>
-                            <option value="nzb" {% if source == 'nzb' %}selected{% endif %}>NZB</option>
-                            <option value="debrid" {% if source == 'debrid' %}selected{% endif %}>Debrid</option>
-                        </select>
+                        <select class="filter-source">{{ filter_source_options(source) }}</select>
                         <button type="button" class="remove-filter">Remove</button>
                     </div>
                     {% endfor %}
@@ -413,11 +422,7 @@
                     {% set source = filter.source if filter is mapping else 'both' %}
                     <div class="filter-item">
                         <input type="text" class="filter-term" value="{{ pattern }}">
-                        <select class="filter-source">
-                            <option value="both" {% if source == 'both' %}selected{% endif %}>Both</option>
-                            <option value="nzb" {% if source == 'nzb' %}selected{% endif %}>NZB</option>
-                            <option value="debrid" {% if source == 'debrid' %}selected{% endif %}>Debrid</option>
-                        </select>
+                        <select class="filter-source">{{ filter_source_options(source) }}</select>
                         <button type="button" class="remove-filter">Remove</button>
                     </div>
                     {% endfor %}

@@ -929,10 +929,15 @@ document.addEventListener('DOMContentLoaded', function() {
         const select = document.createElement('select');
         select.className = isOriginal ? 'filter-source original-input' : 'filter-source';
         select.disabled = isOriginal;
-        ['both', 'nzb', 'debrid'].forEach(opt => {
+        const sourceOpts = [['both', 'Both'], ['nzb', 'Nzb'], ['debrid', 'Debrid (all)']];
+        (window.CLYDE_DEBRID_FILTER_PROVIDERS || []).forEach(p => {
+            sourceOpts.push([`debrid:${p.key}`, `${p.name} only${p.adds ? '' : ' (streaming only)'}`]);
+        });
+        if (source && !sourceOpts.some(o => o[0] === source)) sourceOpts.push([source, `${source} (not configured)`]);
+        sourceOpts.forEach(([opt, label]) => {
             const o = document.createElement('option');
             o.value = opt;
-            o.textContent = opt.charAt(0).toUpperCase() + opt.slice(1);
+            o.textContent = label;
             if (opt === source) o.selected = true;
             select.appendChild(o);
         });

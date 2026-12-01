@@ -521,7 +521,9 @@ def scraping_content():
 
     template_name = 'settings_tabs/scraping.html'
 
+    from scraper.functions.provider_filters import configured_providers
     return render_template(template_name,
+                           debrid_filter_providers=configured_providers(),
                            settings=config,
                            settings_schema=schema,
                            version_names=version_names)
