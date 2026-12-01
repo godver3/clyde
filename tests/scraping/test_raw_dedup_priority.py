@@ -152,6 +152,19 @@ class RawDedupTests(unittest.TestCase):
         b = {'title': 'Show.S01E01', 'size': 1.0, 'nzb_url': 'u', 'source': 'Slug'}
         self.assertEqual(deduplicate_results([a, b], prio(Slug=5))[0]['source'], 'Slug')
 
+    def test_title_size_match_does_not_bridge_another_torrents_fields(self):
+        # B matches A only on title+size (different hash). A later copy of B must not
+        # be merged into A's group as the same torrent (its file name / languages).
+        a = res('Zilean_1', info_hash='a' * 40)
+        b = res('Jackett_1', info_hash='b' * 40)
+        c = res('Torrentio_1', info_hash='b' * 40, languages=['fr'],
+                additional_metadata={'filename': 'Other.Release.mkv'})
+        out = deduplicate_results([a, b, c], prio(Zilean_1=10))
+        self.assertEqual(len(out), 1)
+        self.assertEqual(out[0]['info_hash'], 'a' * 40)
+        self.assertNotIn('additional_metadata', out[0])
+        self.assertNotIn('languages', out[0])
+
     def test_old_global_scraper_priority_is_ignored(self):
         # The Scrapers page no longer sets a priority; a leftover value must not count.
         a = res('Comet_1', note='same field count')

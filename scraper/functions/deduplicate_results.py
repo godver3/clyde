@@ -112,7 +112,11 @@ def deduplicate_results(results: List[Dict[str, Any]],
             winner, loser = (result, kept) if _prefer_new(result, kept, version_settings) else (kept, result)
             same_item = not matched.startswith('ts:')
             groups[slot] = _merge(winner, loser) if same_item else winner
-        for k in keys:
+        # A title+size match may be a different torrent: don't register its hash /
+        # magnet, or a later copy of it would be merged (file name, languages) into
+        # this group as if it were the same torrent. Only the title+size key is kept.
+        register = keys if matched is None or not matched.startswith('ts:') else [k for k in keys if k.startswith('ts:')]
+        for k in register:
             index.setdefault(k, slot)
 
     return [g for g in groups if g is not None]
