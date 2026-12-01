@@ -7,7 +7,6 @@ dropped after repeated failures so a permanently broken target can't loop foreve
 import os
 import time
 import pickle
-from pathlib import Path
 from unittest import mock
 
 import pytest
