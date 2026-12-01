@@ -1204,28 +1204,12 @@ class ScrapingQueue:
                                     airtime = datetime.strptime("00:00", '%H:%M').time()
                             else:
                                 airtime = datetime.strptime("00:00", '%H:%M').time()
-                            release_datetime = datetime.combine(release_date, airtime)
-                            
-                            # If a movie has no specific airtime, shift the base release time to the start of the next day.
-                            # The user-defined offset will then be applied to this adjusted time.
-                            if item_to_process.get('type') == 'movie' and not airtime_str:
-                                release_datetime += timedelta(days=1)
-
-                            # Apply offset based on type
-                            offset_hours = 0.0
-                            if item_to_process.get('type') == 'movie':
-                                offset_setting = get_setting("Queue", "movie_airtime_offset", "19")
-                                try:
-                                    offset_hours = float(offset_setting)
-                                except (ValueError, TypeError):
-                                    offset_hours = 19.0
-                            elif item_to_process.get('type') == 'episode':
-                                offset_setting = get_setting("Queue", "episode_airtime_offset", "0")
-                                try:
-                                    offset_hours = float(offset_setting)
-                                except (ValueError, TypeError):
-                                    offset_hours = 0.0
-                            release_datetime += timedelta(hours=offset_hours)
+                            # When searching started (release date at air time, 00:00 for a movie, + offset). Movies used
+                            # to count from the *next* day here, so the low-score fallback
+                            # waited a day longer than intended.
+                            from queues.release_timing import offset_hours_for
+                            release_datetime = datetime.combine(release_date, airtime) + timedelta(
+                                hours=offset_hours_for(item_to_process.get('type')))
                         except Exception:
                             release_datetime = None
                     # --- NEW: Restrict delayed scrape to items released within the past 7 days ---

@@ -211,17 +211,8 @@ class WantedQueue:
                 # searches during its first 24 hours don't count toward the wake
                 # limit; see queues/release_timing.py.
 
-                offset_hours = 0.0
-                offset_setting_key = "movie_airtime_offset" if item['type'] == 'movie' else "episode_airtime_offset"
-                default_offset = 19.0 if item['type'] == 'movie' else 0.0
-                offset_setting_str = get_setting("Queue", offset_setting_key, str(default_offset))
-                try:
-                    offset_hours = float(offset_setting_str)
-                except (ValueError, TypeError):
-                    logging.warning(f"Invalid {offset_setting_key} setting ('{offset_setting_str}'). Using default {default_offset}.")
-                    offset_hours = default_offset
-                
-                effective_scrape_time = release_datetime + timedelta(hours=offset_hours)
+                from queues.release_timing import offset_hours_for
+                effective_scrape_time = release_datetime + timedelta(hours=offset_hours_for(item['type']))
 
             # Check if ready to move
             if is_magnet_assigned: # Always ready if magnet assigned (and not reconciled or early_release)
