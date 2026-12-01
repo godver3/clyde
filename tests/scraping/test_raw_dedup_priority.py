@@ -31,7 +31,7 @@ class RawDedupTests(unittest.TestCase):
         zilean = res('Zilean_1', audio='x', codec='y', hdr='z', year=2020, quality='q')
         [kept] = deduplicate_results([zilean, comet])
         self.assertEqual(kept['source'], 'Comet_1')
-        self.assertEqual(kept['codec'], 'y')  # filled in from the loser
+        self.assertNotIn('codec', kept)  # only languages/additional_metadata/seeders merge
 
     def test_seeders_beat_more_keys_at_equal_priority(self):
         tio = res('Torrentio_1', seeders=50)
@@ -74,6 +74,26 @@ class RawDedupTests(unittest.TestCase):
         self.assertEqual(kept['additional_metadata'], {'filename': 'a.mkv', 'bingeGroup': 'g'})
         self.assertEqual(kept['seeders'], 40)
         self.assertNotIn('seeders', win)  # inputs not mutated
+
+    def test_title_size_match_does_not_borrow_details(self):
+        # Different torrents (different hashes) that share title + size: still one
+        # result, but the other torrent's file name must not feed ranking.
+        a = res('Comet_1', priority=5, info_hash='b' * 40)
+        b = res('Torrentio_1', info_hash='c' * 40, seeders=30, languages=['🇪🇸'],
+                additional_metadata={'filename': 'other.mkv'})
+        [kept] = deduplicate_results([b, a])
+        self.assertEqual(kept['source'], 'Comet_1')
+        self.assertNotIn('additional_metadata', kept)
+        self.assertNotIn('languages', kept)
+        self.assertNotIn('seeders', kept)
+
+    def test_protocol_and_guid_never_copied(self):
+        a = res('Comet_1', priority=5)
+        b = res('Prowlarr_1', protocol='torrent', guid='g', torrent_url='http://p/1')
+        [kept] = deduplicate_results([b, a])
+        self.assertEqual(kept['source'], 'Comet_1')
+        for k in ('protocol', 'guid', 'torrent_url'):
+            self.assertNotIn(k, kept)
 
     def test_hash_case_and_dn_param_still_match(self):
         tio = res('Torrentio_1', size=2.5)

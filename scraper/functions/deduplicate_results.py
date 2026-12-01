@@ -4,13 +4,9 @@ from scraper.functions.common import round_size, trim_magnet, version_scraper_pr
 
 _BTIH_RE = re.compile(r'urn:btih:([0-9a-zA-Z]{32,40})')
 
-# Fields that describe the release itself: the winner's copy is kept as-is,
-# never patched from the losing duplicate.
-_PROTECTED_FIELDS = {
-    'title', 'size', 'magnet', 'source', 'indexer', 'info_hash', 'hash',
-    'parsed_info', 'nzb_url', 'torrent_url', 'magnet_link', 'scraper_priority',
-    'scraper_type', 'scraper_instance',
-}
+# Only these are filled in from the dropped copy. Everything else (title, size,
+# links, source, protocol, guid...) stays the kept copy's own.
+_MERGED_FIELDS = ('languages', 'additional_metadata', 'seeders')
 
 
 def _info_hash(result: Dict[str, Any]) -> str:
@@ -56,19 +52,26 @@ def _prefer_new(new: Dict[str, Any], old: Dict[str, Any], version_settings) -> b
 
 
 def _merge(winner: Dict[str, Any], loser: Dict[str, Any]) -> Dict[str, Any]:
-    """Copy of the winner with gaps filled from the losing duplicate."""
+    """Copy of the winner with languages, file name/bingeGroup and seeders filled from the loser.
+
+    Only called when both copies are provably the same torrent/NZB (same hash,
+    magnet or NZB URL): a title+size match can be a different torrent, and its
+    file name would feed ranking's title similarity and preferred filters.
+    """
     merged = dict(winner)
-    for key, value in loser.items():
-        if key in _PROTECTED_FIELDS or value in (None, '', [], {}):
+    for key in _MERGED_FIELDS:
+        value = loser.get(key)
+        if value in (None, '', [], {}):
             continue
-        if key == 'languages' and isinstance(value, list) and isinstance(merged.get(key), list):
-            merged[key] = merged[key] + [v for v in value if v not in merged[key]]
-        elif key == 'additional_metadata' and isinstance(value, dict) and isinstance(merged.get(key), dict):
-            merged[key] = {**value, **merged[key]}
+        current = merged.get(key)
+        if key == 'languages' and isinstance(value, list) and isinstance(current, list):
+            merged[key] = current + [v for v in value if v not in current]
+        elif key == 'additional_metadata' and isinstance(value, dict) and isinstance(current, dict):
+            merged[key] = {**value, **current}
         elif key == 'seeders':
             if _seeders(loser) > _seeders(merged):
                 merged[key] = value
-        elif merged.get(key) in (None, '', [], {}):
+        elif current in (None, '', [], {}):
             merged[key] = value
     return merged
 
@@ -78,9 +81,9 @@ def deduplicate_results(results: List[Dict[str, Any]],
     """Merge the same release returned by several scrapers.
 
     Two results are the same release when they share an info hash, magnet,
-    NZB URL, or (torrents only) title + size. The copy from the higher-priority scraper is
-    kept (see _prefer_new) and missing details (languages, file name, seeders)
-    are filled in from the other copy. Order follows each release's first
+    NZB URL, or (torrents only) title + size. The copy from the higher-priority
+    scraper is kept (see _prefer_new); for a hash/magnet/NZB URL match, missing
+    languages, file name and seeders are filled in from the other copy. Order follows each release's first
     appearance.
     """
     groups: List[Optional[Dict[str, Any]]] = []   # slot -> kept result
@@ -103,16 +106,16 @@ def deduplicate_results(results: List[Dict[str, Any]],
             # (same rule as dedupe_passed_results).
             keys.append(f"ts:{title}_{round_size(result.get('size', ''))}")
 
-        slot = next((index[k] for k in keys if k in index), None)
-        if slot is None:
+        matched = next((k for k in keys if k in index), None)
+        if matched is None:
             slot = len(groups)
             groups.append(result)
         else:
+            slot = index[matched]
             kept = groups[slot]
-            if _prefer_new(result, kept, version_settings):
-                groups[slot] = _merge(result, kept)
-            else:
-                groups[slot] = _merge(kept, result)
+            winner, loser = (result, kept) if _prefer_new(result, kept, version_settings) else (kept, result)
+            same_item = not matched.startswith('ts:')
+            groups[slot] = _merge(winner, loser) if same_item else winner
         for k in keys:
             index.setdefault(k, slot)
 
