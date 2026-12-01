@@ -414,7 +414,12 @@ def filter_results(
 
     filter_in_patterns = _normalize_filter_list(filter_in)
     filter_out_patterns = _normalize_filter_list(filter_out)
-    adult_pattern = re.compile('|'.join(adult_terms), re.IGNORECASE) if disable_adult else None
+    # Whole words only (release names separate words with . _ - and spaces): a
+    # plain substring match rejected 'Hustlers' (hustler), 'Vivid', 'Fling'
+    # and 'Skinkicker' (kink).
+    adult_pattern = (re.compile(r'(?<![a-z0-9])(?:' + '|'.join(re.escape(t) for t in adult_terms) + r')(?![a-z0-9])',
+                                re.IGNORECASE) if disable_adult else None)
+    adult_query_words = set(re.findall(r'[a-z0-9]+', (title or '').lower()))
     
     # Determine content type specific settings
     is_movie = content_type.lower() == 'movie'
@@ -2437,7 +2442,11 @@ def filter_results(
             if filename: fields_to_check_adult.append(filename)
             # Don't check bingeGroup for adult terms, too prone to false positives
 
-            if adult_pattern and any(adult_pattern.search(field) for field in fields_to_check_adult if field):
+            # A term that's a word of the searched title itself doesn't count
+            # ('Hustler' searching "Hustler", "Vivid Dreams", "Fling").
+            if adult_pattern and any(m.group(0).lower() not in adult_query_words
+                                     for field in fields_to_check_adult if field
+                                     for m in adult_pattern.finditer(field)):
                 result['filter_reason'] = "Adult content filtered"
                 logging.info(f"Rejected: Adult content detected for '{original_title}' (Size: {result['size']:.2f}GB)")
                 continue

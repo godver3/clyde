@@ -703,7 +703,7 @@ class AddingQueue:
                 )
                 if (not torrent_info and not magnet and not _nzb_attempt_made
                         and _has_torrent_candidates
-                        and get_setting('Scraping', 'hybrid_mode', True)): # Check hybrid setting explicitly
+                        and get_setting('Scraping', 'hybrid_mode', False)): # default off, as the settings page and the other readers
                     logging.info(f"No cached results found, trying uncached results (Hybrid Mode)")
                     accept_uncached = True # Now accept uncached
                     # Call again, getting all three return values
