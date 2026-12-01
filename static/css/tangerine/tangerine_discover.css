@@ -4352,9 +4352,9 @@ body[data-theme="tangerine"] .content-type-label {
     .discover-tabs[data-browsing="mdblist"] #mdblist-dropdown-btn,
     .discover-tabs[data-browsing="personal"] #personal-dropdown-btn { color: #e0e0e0; }
 
-    /* Grids: fixed-size posters, as many per row as fit; no stretching */
-    .results-grid,
-    .category-grid {
+    /* Grids: fixed-size posters, as many per row as fit; no stretching.
+       Trending's Movies/Shows/Anime stay one sideways-scrolling row each. */
+    .results-grid {
         display: grid;
         grid-template-columns: repeat(auto-fill, 170px);
         gap: 1.5rem 1rem;
@@ -4362,8 +4362,8 @@ body[data-theme="tangerine"] .content-type-label {
         align-items: start;
         overflow: visible;
     }
-    .category-grid { padding-bottom: 0; }
-    .category-grid .result-item { flex: none; width: 170px; min-width: 0; }
+    .category-grid { gap: 1rem; }
+    .category-grid .result-item { flex: 0 0 170px; width: 170px; min-width: 0; }
     .result-item { aspect-ratio: 2 / 3; }
     .result-item .result-poster { display: block; }
 
@@ -4460,16 +4460,17 @@ body[data-theme="tangerine"] .content-type-label {
     .discover-sheet-item.active { color: var(--td-accent); font-weight: 600; }
     body.discover-sheet-open { overflow: hidden; }
 
-    /* Grids: 2 columns (3 from 430px), tight gaps */
-    .results-grid,
-    .category-grid {
+    /* Grids: 2 columns (3 from 430px), tight gaps. Trending rows stay sideways
+       scrollers with ~2.4 cards showing, so the next card peeks in */
+    .results-grid {
         display: grid;
         grid-template-columns: repeat(2, minmax(0, 1fr));
         gap: 0.9rem 0.5rem;
         overflow: visible;
         padding-bottom: 1rem;
     }
-    .category-grid .result-item { flex: none; width: auto; min-width: 0; }
+    .category-grid { gap: 0.5rem; scroll-snap-type: x proximity; }
+    .category-grid .result-item { flex: 0 0 40%; width: auto; min-width: 0; scroll-snap-align: start; }
     .result-item { aspect-ratio: 2 / 3; }
     .result-item .result-poster { display: block; }
     .category-section { margin-bottom: 1.25rem; }
@@ -4517,6 +4518,6 @@ body[data-theme="tangerine"] .content-type-label {
     .discover-details-close .icon-close, .discover-details-close .label-close { display: none; }
 }
 @media (min-width: 430px) and (max-width: 768px) {
-    .results-grid,
-    .category-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+    .results-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+    .category-grid .result-item { flex-basis: 30%; }
 }

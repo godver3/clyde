@@ -3713,6 +3713,7 @@ function openFilters() {
     filterOverlay.classList.add('active');
     document.body.style.overflow = 'hidden';
     document.body.classList.add('discover-filters-open');
+    pushPhoneBackLayer('filters', closeFilters);
 }
 
 /**
@@ -3721,6 +3722,7 @@ function openFilters() {
 function closeFilters() {
     // The desktop sidebar is docked: Apply and Escape leave it where it is
     if (isDesktopLayout()) return;
+    popPhoneBackLayer('filters');
     filterDrawer.classList.remove('open');
     filterOverlay.classList.remove('active');
     document.body.style.overflow = '';
@@ -10535,6 +10537,35 @@ function bindSheetDrag(panel, grab) {
     });
 }
 
+// ---- Phone back button ------------------------------------------------------
+// Full-screen views on phones (details, filters) add a history entry, so the
+// system back button/gesture closes the view instead of leaving Discover.
+
+const phoneBackLayers = {};   // name -> close function
+
+function pushPhoneBackLayer(name, close) {
+    phoneBackLayers[name] = close;
+    if (!isPhoneLayout() || (history.state && history.state.discoverLayer === name)) return;
+    history.pushState({ discoverLayer: name }, '');
+}
+
+/** Close from the UI: pop our history entry if it's on top, else just forget it. */
+function popPhoneBackLayer(name) {
+    delete phoneBackLayers[name];
+    if (history.state && history.state.discoverLayer === name) history.back();
+}
+
+window.addEventListener('popstate', () => {
+    const top = history.state && history.state.discoverLayer;
+    Object.keys(phoneBackLayers).forEach(name => {
+        if (name !== top) {
+            const close = phoneBackLayers[name];
+            delete phoneBackLayers[name];
+            close();
+        }
+    });
+});
+
 // ---- Details: docked panel (desktop) / full screen (phone) -------------------
 // Reuses the existing details pages (/discover/details/... and /library/...)
 // in a same-origin iframe; tablets keep navigating to the page as before.
@@ -10545,6 +10576,11 @@ const DETAILS_EMBED_CSS = `
     body.tangerine-theme, body { padding-top: 0 !important; }
     body.tangerine-theme main, main { padding-top: 0 !important; }
 `;
+
+/** Load a URL in the details frame without adding a browser-history entry. */
+function setDetailsFrameUrl(frame, url) {
+    try { frame.contentWindow.location.replace(url); } catch (e) { frame.src = url; }
+}
 
 function openDiscoverDetails(url, card) {
     if (!isPhoneLayout() && !isDesktopLayout()) {
@@ -10560,11 +10596,12 @@ function openDiscoverDetails(url, card) {
     if (frame.dataset.url !== url) {
         frame.dataset.url = url;
         frame.classList.add('loading');
-        frame.src = url;
+        setDetailsFrameUrl(frame, url);
         document.getElementById('discover-details-open').href = url;
     }
     panel.hidden = false;
     document.body.classList.add('discover-details-open');
+    pushPhoneBackLayer('details', closeDiscoverDetails);
     document.querySelectorAll('.result-item.is-selected').forEach(el => el.classList.remove('is-selected'));
     if (card) card.classList.add('is-selected');
 }
@@ -10573,11 +10610,12 @@ function closeDiscoverDetails() {
     const panel = document.getElementById('discover-details-panel');
     const frame = document.getElementById('discover-details-frame');
     if (!panel || panel.hidden) return;
+    popPhoneBackLayer('details');
     panel.hidden = true;
     document.body.classList.remove('discover-details-open');
     document.querySelectorAll('.result-item.is-selected').forEach(el => el.classList.remove('is-selected'));
     delete frame.dataset.url;
-    frame.src = 'about:blank';
+    setDetailsFrameUrl(frame, 'about:blank');
 }
 
 function initDetailsPanel() {
