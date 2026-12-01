@@ -17,6 +17,16 @@ RD_ONLY_ADDS = {'Debrid Provider': {'provider': 'RealDebrid',
                                     'fallback_providers': [{'provider': 'Torbox', 'api_key': 'k', 'stream_only': True}]}}
 
 
+import pytest
+
+
+@pytest.fixture(autouse=True)
+def _builtin_mount_holds_debrid():
+    """Streaming only needs the built-in mount; these tests assume it."""
+    with mock.patch('debrid._stream_only_allowed', return_value=True):
+        yield
+
+
 def _settings(cfg):
     def get(section, key=None, default=None):
         sec = cfg.get(section, {})
@@ -31,6 +41,13 @@ def test_keys_and_configured_providers():
             {'key': 'realdebrid', 'name': 'Real-Debrid', 'adds': True},
             {'key': 'torbox', 'name': 'Torbox', 'adds': False}]
         assert pf.adding_provider_keys() == ['realdebrid']
+
+
+def test_streaming_only_flag_ignored_without_builtin_mount():
+    # With cli_mount/Zurg the fallback still receives new releases (debrid.get_debrid_providers).
+    with mock.patch.object(pf, 'get_setting', side_effect=_settings(RD_ONLY_ADDS)), \
+            mock.patch('debrid._stream_only_allowed', return_value=False):
+        assert pf.adding_provider_keys() == ['realdebrid', 'torbox']
 
 
 def test_blocked_providers_rules():

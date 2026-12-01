@@ -36,14 +36,20 @@ def configured_providers() -> List[Dict[str, Any]]:
     """Configured debrid providers in order: [{'key', 'name', 'adds'}].
 
     'adds' is False for a streaming-only fallback, which never receives new
-    releases.
+    releases. The flag only counts with the built-in mount (as in
+    debrid.get_debrid_providers); with cli_mount/Zurg such a fallback still adds.
     """
+    try:
+        from debrid import _stream_only_allowed
+        stream_only_on = bool(_stream_only_allowed())
+    except Exception:
+        stream_only_on = False
     out, seen = [], set()
     primary = get_setting('Debrid Provider', 'provider', '') or ''
     entries = [(primary, False)] if primary and str(primary).lower() not in ('none', '') else []
     for fb in get_setting('Debrid Provider', 'fallback_providers', []) or []:
         if isinstance(fb, dict) and fb.get('provider') and fb.get('api_key'):
-            entries.append((fb['provider'], bool(fb.get('stream_only'))))
+            entries.append((fb['provider'], bool(fb.get('stream_only')) and stream_only_on))
     for name, stream_only in entries:
         key = provider_key(name)
         if key and key not in seen:

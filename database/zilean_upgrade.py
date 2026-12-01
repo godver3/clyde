@@ -1208,6 +1208,7 @@ def _scan_movie(item: Dict, zilean_instance: str, zilean_settings: Dict,
         'current_size_gb': current_size_gb,
         'new_title': best_result.get('title', ''), 'new_size_gb': best_result.get('size', 0),
         'new_magnet': best_result.get('magnet', ''),
+        'new_blocked_providers': best_result.get('blocked_providers') or [],
         '_alts': qualifying,
         '_phalanx_only': phalanx_only,
     }
@@ -1296,6 +1297,7 @@ def _scan_episode(item: Dict, zilean_instance: str, zilean_settings: Dict,
         'current_size_gb': current_size_gb,
         'new_title': best_result.get('title', ''), 'new_size_gb': best_result.get('size', 0),
         'new_magnet': best_result.get('magnet', ''),
+        'new_blocked_providers': best_result.get('blocked_providers') or [],
         '_alts': qualifying,
         '_phalanx_only': phalanx_only,
     }
@@ -1385,6 +1387,7 @@ def _scan_season_pack(imdb_id: str, season_num: int, season_eps: List[Dict],
         'current_protocol': 'nzb' if str(sample.get('filled_by_torrent_id') or '').startswith('nzb:') else 'torrent',
         'new_title': best_result.get('title', ''), 'new_size_gb': best_result.get('size', 0),
         'new_magnet': best_result.get('magnet', ''),
+        'new_blocked_providers': best_result.get('blocked_providers') or [],
         '_alts': scored_candidates[:3],
         '_phalanx_only': phalanx_only,
         'current_files': sorted([
@@ -1990,6 +1993,7 @@ def scan_for_upgrades(max_workers: int = 20, scan_limit: Optional[int] = None,
                 c['new_title']       = chosen_result.get('title', '')
                 c['new_size_gb']     = chosen_result.get('size', 0)
                 c['new_magnet']      = chosen_result.get('magnet', '')
+                c['new_blocked_providers'] = chosen_result.get('blocked_providers') or []
                 c['new_ingested_at'] = chosen_result.get('ingested_at', '')
                 c['new_info_hash']   = chosen_result.get('info_hash', '')
                 if c.get('found_by') == 'scrapers':

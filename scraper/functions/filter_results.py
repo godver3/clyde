@@ -339,6 +339,10 @@ def _inserts_a_title_word(parsed_title, target_title):
     return positions[-1] - positions[0] + 1 > len(target)
 
 
+# Scrapers whose result size is the matched file's (one episode of a pack), not the torrent's.
+PER_ITEM_SIZE_SCRAPERS = ('Torrentio', 'MediaFusion', 'Comet', 'AIOStreams', 'AIOStreams-API')
+
+
 def title_similarity_threshold(base: float, query_title_len: int, is_anime: bool) -> float:
     """Similarity threshold for a search title.
 
@@ -2083,7 +2087,9 @@ def filter_results(
             is_identified_as_pack = False 
             
             # --- Check if scraper already provides per-item size ---
-            provides_per_item_size = result_scraper_type in ['Torrentio', 'MediaFusion']
+            # Stremio-addon scrapers report the matched file's size (behaviorHints.videoSize
+            # or the description's), not the whole torrent's: a pack's copy is already per item.
+            provides_per_item_size = result_scraper_type in PER_ITEM_SIZE_SCRAPERS
             
             if is_episode:
                 season_episode_info = result.get('parsed_info', {}).get('season_episode_info', {})

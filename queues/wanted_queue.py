@@ -423,7 +423,8 @@ class WantedQueue:
                 # release date newest first, then each show's episodes in order).
                 # This used to sort release dates oldest first.
                 from queues.scraping_queue import scraping_sort_key
-                candidate_items.sort(key=scraping_sort_key(sort_order_type, content_source_priority, sort_by_release_date))
+                candidate_items.sort(key=scraping_sort_key(sort_order_type, content_source_priority, sort_by_release_date,
+                                                               candidate_items))
 
             # 4. Process Candidate Items
             current_datetime = datetime.now()

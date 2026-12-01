@@ -848,6 +848,10 @@ class UpgradingQueue:
                     'magnet': _cand_magnet,
                     'score_breakdown': {'total_score': _hub_new_score},
                 }
+                if pre_candidate.get('new_blocked_providers'):
+                    # Version filters scoped to one debrid provider, found at scan time:
+                    # the add skips those providers, as for a scraped result.
+                    _cand_result['blocked_providers'] = list(pre_candidate['new_blocked_providers'])
                 if _cand_protocol == 'nzb':
                     _cand_result['protocol'] = 'nzb'
                     _cand_result['nzb_url']  = _cand_magnet

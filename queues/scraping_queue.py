@@ -116,7 +116,17 @@ def _aired_target(item, season, episode, item_identifier=''):
     return aired
 
 
-def scraping_sort_key(sort_order, content_source_priority, sort_by_release_date):
+def _date_ordinal(raw):
+    """Ordinal of a 'YYYY-MM-DD' release date, or None when unknown."""
+    if raw and raw != 'Unknown':
+        try:
+            return datetime.strptime(str(raw)[:10], '%Y-%m-%d').date().toordinal()
+        except ValueError:
+            pass
+    return None
+
+
+def scraping_sort_key(sort_order, content_source_priority, sort_by_release_date, items=None):
     """Sort key for the scraping queue, as one key so no setting undoes another.
 
     Order: forced items, then Content Source Priority, then Queue Sort Order
@@ -125,9 +135,20 @@ def scraping_sort_key(sort_order, content_source_priority, sort_by_release_date)
     It used to be a chain of sorts ending in one keyed on (imdb_id, season,
     episode), which re-sorted everything by IMDb ID and threw the earlier
     orders away (Movies First did nothing here).
+
+    With the date sort on, a show's episodes are placed by the newest release
+    date among them (``items`` = the list being sorted), so a backlog season
+    still runs E01 -> E10 instead of newest episode first.
     """
     sources = [s.strip() for s in str(content_source_priority or '').split(',') if s.strip()]
     source_rank = {s: i for i, s in enumerate(sources)}
+    show_newest = {}
+    if sort_by_release_date:
+        for it in items or ():
+            if it.get('type') == 'episode' and it.get('imdb_id'):
+                ordinal = _date_ordinal(it.get('release_date'))
+                if ordinal is not None and ordinal > show_newest.get(it['imdb_id'], 0):
+                    show_newest[it['imdb_id']] = ordinal
 
     def key(item):
         is_episode = item.get('type') == 'episode'
@@ -139,13 +160,10 @@ def scraping_sort_key(sort_order, content_source_priority, sort_by_release_date)
             type_rank = 0
         date_rank = 0
         if sort_by_release_date:
-            date_rank = -date.min.toordinal()  # unknown dates last
-            raw = item.get('release_date')
-            if raw and raw != 'Unknown':
-                try:
-                    date_rank = -datetime.strptime(str(raw)[:10], '%Y-%m-%d').date().toordinal()
-                except ValueError:
-                    pass
+            ordinal = show_newest.get(item.get('imdb_id')) if is_episode else None
+            if ordinal is None:
+                ordinal = _date_ordinal(item.get('release_date'))
+            date_rank = -(ordinal if ordinal is not None else date.min.toordinal())  # unknown dates last
         return (
             not item.get('force_priority', False),
             source_rank.get(item.get('content_source', ''), len(sources)),
@@ -258,6 +276,7 @@ class ScrapingQueue:
             get_setting("Queue", "queue_sort_order", "None"),
             get_setting("Queue", "content_source_priority", ""),
             get_setting("Queue", "sort_by_release_date_desc", False),
+            self.items,
         ))
 
         # logging.info(f"[DEBUG_ITEM_{DEBUG_ITEM_ID_UPDATE}] After all sorting in ScrapingQueue.update():")

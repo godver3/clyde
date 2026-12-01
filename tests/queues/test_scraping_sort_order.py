@@ -46,3 +46,11 @@ def test_release_date_newest_first_unknown_last():
     items = [_mv('tt0001', release_date='2020-01-01'), _mv('tt0002', release_date='Unknown'),
              _mv('tt0003', release_date='2026-11-30')]
     assert [x[0] for x in _order(items, 'None', '', True)] == ['tt0003', 'tt0001', 'tt0002']
+
+
+def test_release_date_sort_keeps_a_shows_episodes_in_order():
+    # A show is placed by its newest episode; its episodes still run E01 -> E03.
+    items = [_ep('tt0001', 1, e, release_date=f'2026-01-0{e}') for e in (1, 2, 3)]
+    items += [_mv('tt0009', release_date='2026-01-02'), _mv('tt0008', release_date='2026-02-01')]
+    out = [(i['imdb_id'], i.get('episode_number')) for i in sorted(items, key=scraping_sort_key('None', '', True, items))]
+    assert out == [('tt0008', None), ('tt0001', 1), ('tt0001', 2), ('tt0001', 3), ('tt0009', None)]
