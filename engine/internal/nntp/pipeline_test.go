@@ -280,12 +280,38 @@ func TestBodyLeavesTheNextAnswerOnTheWire(t *testing.T) {
 	go io.Copy(io.Discard, remote) // the commands sent
 	c := &conn{nc: local, r: bufio.NewReaderSize(&wire, 64*1024), provider: Provider{Timeout: time.Second}}
 	for i, a := range arts {
-		got, _, err := c.body(a.ID)
+		got, _, err := c.body(a.ID, nil)
 		if err != nil {
 			t.Fatalf("article %d: %v", i, err)
 		}
 		if !bytes.Equal(got, data[i*3000:(i+1)*3000]) {
 			t.Fatalf("article %d has the wrong bytes", i)
 		}
+	}
+}
+
+// A read-ahead request queued behind another on a shared connection only
+// counts as on the wire (the acquire hook a live read uses to decide
+// whether to wait for it) once its own turn starts.
+func TestQueuedSharedRequestIsNotOnTheWireUntilItsTurn(t *testing.T) {
+	arts := nntptest.Post("turnhook", "turnhook.bin", awkward(2*3000), 3000)
+	srv := nntptest.Start(t, arts...)
+	srv.SetDelay(200 * time.Millisecond)
+	c, _ := NewClient([]Provider{pipelined(srv, "a", 1, 2)})
+	defer c.Close()
+	start := time.Now()
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() { defer wg.Done(); c.Body(context.Background(), Prefetch, arts[0].ID) }()
+	time.Sleep(20 * time.Millisecond)
+	var hookAt time.Duration
+	ctx := WithAcquireHook(context.Background(), func() { hookAt = time.Since(start) })
+	go func() { defer wg.Done(); c.Body(ctx, Prefetch, arts[1].ID) }()
+	wg.Wait()
+	if n := srv.Accepts.Load(); n != 1 {
+		t.Fatalf("%d connections, want the second request to share", n)
+	}
+	if hookAt < 150*time.Millisecond {
+		t.Fatalf("queued request reported on the wire after %v, before the one ahead finished", hookAt)
 	}
 }

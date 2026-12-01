@@ -210,8 +210,10 @@ func formatID(id string) string {
 // caller reads its own answer next. finish(clean) must be called exactly
 // once after reading; when the answer was not read cleanly the connection
 // is aborted first, so a request queued behind fails instead of reading
-// the rest of this answer as its own.
-func (c *conn) turn(cmd string) (finish func(clean bool), err error) {
+// the rest of this answer as its own. onTurn (if set) is called once the
+// answers before this one have been read: the request is really on the
+// wire from then on.
+func (c *conn) turn(cmd string, onTurn func()) (finish func(clean bool), err error) {
 	c.pmu.Lock()
 	prevSent, prevDone := c.tailSent, c.tailDone
 	sent, done := make(chan struct{}), make(chan struct{})
@@ -235,14 +237,17 @@ func (c *conn) turn(cmd string) (finish func(clean bool), err error) {
 		finish(false)
 		return nil, err
 	}
+	if onTurn != nil {
+		onTurn()
+	}
 	return finish, nil
 }
 
 // body fetches and yEnc-decodes one article. On success the connection is
 // positioned after the NNTP terminator and can be reused. Any error other
 // than a clean status-code answer leaves the connection unusable.
-func (c *conn) body(id string) (_ []byte, _ Meta, err error) {
-	finish, err := c.turn("BODY " + formatID(id))
+func (c *conn) body(id string, onTurn func()) (_ []byte, _ Meta, err error) {
+	finish, err := c.turn("BODY "+formatID(id), onTurn)
 	if err != nil {
 		return nil, Meta{}, err
 	}
@@ -280,8 +285,8 @@ func (c *conn) body(id string) (_ []byte, _ Meta, err error) {
 }
 
 // stat asks whether an article exists without downloading it.
-func (c *conn) stat(id string) (bool, error) {
-	finish, err := c.turn("STAT " + formatID(id))
+func (c *conn) stat(id string, onTurn func()) (bool, error) {
+	finish, err := c.turn("STAT "+formatID(id), onTurn)
 	if err != nil {
 		return false, err
 	}

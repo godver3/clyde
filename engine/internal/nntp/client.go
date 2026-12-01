@@ -220,7 +220,14 @@ func (c *Client) attempt(ctx context.Context, prio Priority, id string,
 				pl.put(cn, false)
 				return err
 			}
-			acquired(ctx)
+			// A request sharing a connection may still be queued behind
+			// others; it counts as on the wire only once its turn starts
+			// (body/stat call the hook then), so a live read wanting the
+			// same article fetches it itself instead of waiting in the
+			// queue. A connection of its own is on the wire now.
+			if !shared {
+				acquired(ctx)
+			}
 			var idleFor time.Duration // a shared connection was in use, not idle
 			if !shared {
 				idleFor = time.Since(cn.lastUsed)
@@ -448,7 +455,7 @@ func (c *Client) BodyAccept(ctx context.Context, prio Priority, id string, accep
 	var data []byte
 	var meta Meta
 	err := c.attempt(ctx, prio, id, func(cn *conn) (bool, int, error) {
-		d, m, err := cn.body(id)
+		d, m, err := cn.body(id, func() { acquired(ctx) })
 		if errors.Is(err, ErrTruncated) {
 			return false, 0, nil // as below
 		}
@@ -480,7 +487,7 @@ func (c *Client) BodyAccept(ctx context.Context, prio Priority, id string, accep
 // missing on every provider; an error means the answer is unknown.
 func (c *Client) Stat(ctx context.Context, prio Priority, id string) (bool, error) {
 	err := c.attempt(ctx, prio, id, func(cn *conn) (bool, int, error) {
-		found, err := cn.stat(id)
+		found, err := cn.stat(id, func() { acquired(ctx) })
 		return found, 0, err
 	})
 	if IsNotFound(err) {
