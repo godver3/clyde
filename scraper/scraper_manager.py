@@ -244,7 +244,8 @@ class ScraperManager:
                         if results:
                             all_results.extend(results)
                             instance_summary[instance] = {'type': scraper_type, 'count': len(results)}
-                            return all_results
+                            # Enriched like the main path, so scraper priorities apply.
+                            return self._enrich_results(all_results, instance_summary)
 
                 # Try title-based scrapers: Jackett and Zilean
                 for instance, settings in self.config.get('Scrapers', {}).items():
@@ -264,7 +265,7 @@ class ScraperManager:
                         instance_summary[instance] = {'type': scraper_type, 'count': len(results)}
 
                 self._log_scraper_report(title, year, instance_summary)
-                return all_results
+                return self._enrich_results(all_results, instance_summary)
             else:
                 # We have TMDB ID - allow TMDB-capable scrapers (Jackett, Prowlarr, AIOStreams) + title-based (Zilean)
                 logging.info(f"No IMDB ID but TMDB ID available ({tmdb_id}) - allowing TMDB-capable and title-based scrapers")
