@@ -4,7 +4,7 @@ from flask import jsonify, request, render_template, session
 import logging
 from debrid import get_debrid_provider
 from ..models import user_required, onboarding_required, admin_required, scraper_permission_required
-from utilities.settings import get_all_settings, load_config, save_config
+from utilities.settings import get_all_settings, load_config
 from database.database_reading import get_all_season_episode_counts
 from utilities.web_scraper import process_torrent_selection
 from scraper.scraper import scrape
@@ -121,7 +121,8 @@ def scraper_tester():
     all_settings = get_all_settings()
     versions = all_settings.get('Scraping', {}).get('versions', {}).keys()
         
-    return render_template('scraper_tester.html', versions=versions)
+    from scraper.functions.provider_filters import configured_providers
+    return render_template('scraper_tester.html', versions=versions, debrid_filter_providers=configured_providers())
 
 @scraper_bp.route('/get_item_details', methods=['POST'])
 @user_required
@@ -251,22 +252,16 @@ def run_scrape():
                     except (ValueError, TypeError):
                         updated_version_settings[key] = float('inf') if key.startswith('max_') else 0.0
 
-        # Save modified settings temporarily
-        config['Scraping']['versions'][version] = updated_version_settings
-        save_config(config)
-
-        # Run second scrape with modified settings
-        try:
-            logging.debug(f"[run_scrape_route] Calling scrape for adjusted settings, title '{title}'.")
-            adjusted_results, adjusted_filtered_out_results = scrape(
-                imdb_id, tmdb_id, title, year, media_type, version, season, episode, multi, genres, skip_cache_check
-            )
-            logging.debug(f"[run_scrape_route] Adjusted scrape returned: passed={len(adjusted_results)}, filtered_out={len(adjusted_filtered_out_results if adjusted_filtered_out_results else [])}")
-        finally:
-            # Revert settings back to original
-            config = load_config()
-            config['Scraping']['versions'][version] = original_version_settings
-            save_config(config)
+        # Run the second scrape with the modified settings passed straight in. They
+        # used to be saved to config.json for the length of the scrape: live queue
+        # scrapes used the test settings meanwhile, edits made in that window were
+        # overwritten by the restore, and a restart mid-test kept them for good.
+        logging.debug(f"[run_scrape_route] Calling scrape for adjusted settings, title '{title}'.")
+        adjusted_results, adjusted_filtered_out_results = scrape(
+            imdb_id, tmdb_id, title, year, media_type, version, season, episode, multi, genres, skip_cache_check,
+            version_settings_override=updated_version_settings,
+        )
+        logging.debug(f"[run_scrape_route] Adjusted scrape returned: passed={len(adjusted_results)}, filtered_out={len(adjusted_filtered_out_results if adjusted_filtered_out_results else [])}")
 
         # Ensure score_breakdown is included in the results
         # Also process filtered out results for score_breakdown and cache status

@@ -48,7 +48,9 @@ def process_log_entries(time_frame='day'):
 def _process_log_entries_uncached(time_frame='day'):
     current_time = datetime.now()
     summary = defaultdict(lambda: defaultdict(int))
-    
+    if not os.path.exists(API_LOG_FILE):  # no outbound calls logged yet (fresh install, logs cleared)
+        return summary
+
     with open(API_LOG_FILE, 'r') as f:
         for line in f:
             match = re.match(r'(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}) - INFO - (\w+) ([^\s]+).*', line)
@@ -176,6 +178,8 @@ def _read_tail_lines(path, max_lines, chunk_size=65536):
 
 def get_latest_api_calls(limit=100):
     calls = []
+    if not os.path.exists(API_LOG_FILE):  # no outbound calls logged yet
+        return calls
     lines = _read_tail_lines(API_LOG_FILE, limit * 10)
     for line in reversed(lines):
             # Update parsing logic to match the actual log format

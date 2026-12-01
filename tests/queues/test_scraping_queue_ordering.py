@@ -1,9 +1,8 @@
 """ScrapingQueue.update() ordering.
 
 A final global sort by (imdb_id, season, episode) used to override source priority,
-Movies/Episodes First and the release-date sort across shows. Now each show is one
-contiguous group, placed where its highest-ranked episode landed and ordered S/E
-inside; movies and items without an imdb_id are groups of their own.
+Movies/Episodes First and the release-date sort across shows. update() now sorts with
+scraping_sort_key (one key, see tests/queues/test_scraping_sort_order.py).
 """
 from unittest import mock
 
@@ -51,28 +50,6 @@ def test_episodes_ordered_within_show():
     rows = [_row(1, 'tt1', season=2, episode=1), _row(2, 'tt1', season=1, episode=3),
             _row(3, 'tt1', season=1, episode=2)]
     assert _update(rows) == [3, 2, 1]
-
-
-def test_interleaved_priorities_keep_each_show_contiguous():
-    rows = [_row(1, 'tt1', season=1, episode=2, source='High'),
-            _row(2, 'tt2', season=1, episode=1, source='Mid'),
-            _row(3, 'tt1', season=1, episode=1, source='Low'),
-            _row(4, 'tt2', season=1, episode=2, source='Low')]
-    # source order is 1,2,3,4: tt1 first appears at 1, tt2 at 2
-    assert _update(rows, content_source_priority='High,Mid,Low') == [3, 1, 2, 4]
-
-
-def test_default_config_is_contiguous_per_show():
-    rows = [_row(1, 'tt2', season=1, episode=2), _row(2, 'tt1', season=1, episode=2),
-            _row(3, 'tt2', season=1, episode=1), _row(4, 'tt1', season=1, episode=1)]
-    assert _update(rows) == [3, 1, 4, 2]
-
-
-def test_movies_and_items_without_imdb_are_their_own_groups():
-    rows = [_row(1, 'tt1', season=1, episode=2), _row(2, None, season=1, episode=1),
-            _row(3, 'tt1', season=1, episode=1), _row(4, None, season=1, episode=2),
-            _row(5, 'tt9', type_='movie')]
-    assert _update(rows) == [3, 1, 2, 4, 5]
 
 
 def test_force_priority_still_wins():

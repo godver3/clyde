@@ -159,7 +159,8 @@ class SleepingQueue:
                 continue
 
             # Get version-specific wake limit if it exists
-            version = item.get('version', 'Default')
+            # '1080p*' (a rescraped row) uses the 1080p version's wake limit, as Scraping does.
+            version = (item.get('version') or 'Default').rstrip('*')
             version_settings = config.get('Scraping', {}).get('versions', {}).get(version, {})
             wake_limit = resolve_wake_limit(version_settings, default_wake_limit)
             if wake_limit == NEVER_SLEEP:

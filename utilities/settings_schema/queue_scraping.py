@@ -26,9 +26,9 @@ SECTIONS = {
         },
         "sleep_duration_minutes": {
              "type": "integer",
-             "description": "Duration in minutes an item sleeps before the next wake attempt",
+             "description": "Duration in minutes an item sleeps before the next wake attempt (minimum 10; it grows after repeated wakes)",
              "default": 30,
-             "min": 1
+             "min": 10
          },
         "blacklist_final_scrape_delay_hours": {
             "type": "integer",
@@ -43,7 +43,7 @@ SECTIONS = {
         },
         "episode_airtime_offset": {
             "type": "string",
-            "description": "Offset from the show's airtime to start scraping for new episodes. Positive values are to delay scraping, negative values are to scrape early. Requires Trakt login for accurate airtime, otherwise default of 19:00 will be used.",
+            "description": "Hours from an episode's airtime to start scraping for it. Positive values delay scraping, negative values scrape early. The airtime comes from the metadata provider (the episode's air date and time, or the show's usual air time in its network's timezone, converted to your local time); 19:00 is only used when neither is known.",
             "default": "0"
         },
         "blacklist_duration": {

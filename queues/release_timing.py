@@ -29,6 +29,22 @@ def movie_offset_hours() -> float:
         return 0.0
 
 
+def episode_offset_hours() -> float:
+    try:
+        return float(get_setting("Queue", "episode_airtime_offset", "0"))
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def offset_hours_for(item_type: Optional[str]) -> float:
+    """Queue airtime offset for an item type (defaults 0, as on the settings page)."""
+    if item_type == 'movie':
+        return movie_offset_hours()
+    if item_type == 'episode':
+        return episode_offset_hours()
+    return 0.0
+
+
 def _base_release_date(item: Dict) -> Optional[datetime]:
     """The date a movie is searched from: the physical date when its version
     requires one, otherwise the release date."""

@@ -272,9 +272,10 @@ def fix_episode_numbers():
         cursor = conn.execute("""
             SELECT id, title, season_number, episode_number, filled_by_file,
                    location_on_disk, location_basename, filled_by_torrent_id,
-                   tmdb_id, imdb_id, collected_at
+                   tmdb_id, imdb_id, collected_at, genres
             FROM media_items
             WHERE type = 'episode'
+            AND state = 'Collected'
             AND (
                 (filled_by_file IS NOT NULL AND filled_by_file != '')
                 OR (location_on_disk IS NOT NULL AND location_on_disk != '')
@@ -288,14 +289,45 @@ def fix_episode_numbers():
 
         logging.info(f"Scanning {len(episodes)} episodes for incorrect episode numbers")
 
+        # Episodes whose numbers legitimately differ from their file names are left
+        # alone: a show on a chosen episode order (story arcs, DVD order...) and
+        # anime, whose absolute-numbered files Clyde maps onto the show's seasons
+        # ("Dragon Ball S01E014" is S02E01). "Fixing" them broke the order.
+        try:
+            custom_order_ids = {row[0] for row in conn.execute(
+                "SELECT imdb_id FROM show_overrides WHERE episode_order IS NOT NULL AND episode_order != ''")}
+        except Exception:
+            custom_order_ids = set()
+        skipped_custom_order = 0
+        skipped_anime = 0
+        import re as _re
+        _se_tag = _re.compile(r'(?i)(?<![a-z0-9])s(\d{1,2})[ ._-]?e(\d{1,4})(?![0-9])|(?<![0-9])(\d{1,2})x(\d{2,3})(?![0-9])')
+
         # Check each episode
         for ep in episodes:
             ep_id = ep['id']
+            if ep['imdb_id'] and ep['imdb_id'] in custom_order_ids:
+                skipped_custom_order += 1
+                continue
+            if 'anime' in str(ep['genres'] or '').lower():
+                skipped_anime += 1
+                continue
             db_season = ep['season_number']
             db_episode = ep['episode_number']
 
-            # Get filename with fallback logic
-            filename = ep['filled_by_file']
+            # The file the symlink actually points to first: filled_by_file can be a
+            # stale name from an earlier attempt that a season pack later replaced
+            # (High Potential S01E08 kept an S01E01 name while linked to S01E08).
+            filename = None
+            if ep['location_on_disk']:
+                try:
+                    import os
+                    if os.path.islink(ep['location_on_disk']):
+                        filename = os.path.basename(os.readlink(ep['location_on_disk']))
+                except OSError:
+                    filename = None
+            if not filename:
+                filename = ep['filled_by_file']
             if not filename:
                 # Fallback to location_basename
                 filename = ep['location_basename']
@@ -325,6 +357,17 @@ def fix_episode_numbers():
 
                 # For multi-episode files (S01E01E02), check if db_episode is in the episode range
                 episodes_int = [int(e) for e in episodes] if episodes else [parsed_episode]
+
+                # The file's own SxxEyy / 3x08 tag (the last one, after any season-pack
+                # folder prefix) wins over a parse that disagrees with it:
+                # "Show.S06.1080p..._Show.S06E01.Title" parsed as episode 1080.
+                tags = list(_se_tag.finditer(filename))
+                if tags:
+                    t = tags[-1]
+                    tag_season = int(t.group(1) or t.group(3))
+                    tag_episode = int(t.group(2) or t.group(4))
+                    if tag_season != parsed_season or tag_episode not in episodes_int:
+                        parsed_season, parsed_episode, episodes_int = tag_season, tag_episode, [tag_episode]
 
                 # Check if there's a mismatch
                 # Season must match AND episode must be in the parsed episodes list
@@ -512,6 +555,8 @@ def fix_episode_numbers():
             'dry_run': dry_run,
             'mismatches_found': len(mismatches),
             'mismatches': mismatches,  # Return all for pagination
+            'skipped_custom_order': skipped_custom_order,
+            'skipped_anime': skipped_anime,
             'fixed_count': fixed_count if not dry_run else 0,
             'duplicates_found': len(duplicates) if show_duplicates else None,
             'duplicates': duplicates if show_duplicates else None,  # Return all for pagination

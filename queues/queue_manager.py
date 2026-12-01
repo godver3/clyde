@@ -1103,6 +1103,16 @@ class QueueManager:
         if delay_hours > 0:
             logging.info(f"Item {item_identifier} reached blacklist condition in {from_queue}. Moving to Final_Check queue for {delay_hours} hours.")
             # Use internal move method - no need to record exit/entry again here as _move does it
+            # The delay counts from now. Without this the timestamp was only backfilled
+            # once (from last_updated), so an item reaching Final_Check a second time
+            # kept its old timestamp and skipped the delay.
+            try:
+                from database.database_writing import update_media_item
+                now = datetime.now()
+                update_media_item(item['id'], final_check_add_timestamp=now)
+                item['final_check_add_timestamp'] = now
+            except Exception as e:
+                logging.error(f"Could not stamp Final_Check entry time for {item_identifier}: {e}")
             self._move_item_to_queue(item, from_queue, "Final_Check", "Final_Check")
         else:
             logging.info(f"Item {item_identifier} reached blacklist condition in {from_queue}. Final check delay is 0, proceeding to blacklist/fallback.")

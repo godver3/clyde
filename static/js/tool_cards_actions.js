@@ -1871,6 +1871,9 @@
                                 let resultsHtml = '<div class="episode-results-summary">';
                                 resultsHtml += '<h4>Summary</h4>';
                                 resultsHtml += `<p><strong>Episodes with Incorrect Numbers:</strong> ${data.mismatches_found}</p>`;
+                                if (data.skipped_custom_order || data.skipped_anime) {
+                                    resultsHtml += `<p class="note">Not checked: ${data.skipped_custom_order || 0} episodes of shows on a chosen episode order and ${data.skipped_anime || 0} anime episodes (their numbers differ from the file names on purpose).</p>`;
+                                }
                                 if (!data.dry_run) {
                                     resultsHtml += `<p><strong>Episodes Fixed:</strong> ${data.fixed_count}</p>`;
                                 }

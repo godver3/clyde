@@ -1553,9 +1553,11 @@ def main():
             logging.info("Saved config after setting default monitor_mode for Collected content sources.")
 
     # --- MIGRATION: Remove spurious hyphenated filter keys and stale scraper keys from version configs ---
-    from routes.settings_routes import migrate_clean_version_filter_keys, migrate_clean_stale_scraper_keys_from_versions
+    from routes.settings_routes import (migrate_clean_version_filter_keys, migrate_clean_stale_scraper_keys_from_versions,
+                                        migrate_scraper_priorities)
     migrate_clean_version_filter_keys()
     migrate_clean_stale_scraper_keys_from_versions()
+    migrate_scraper_priorities()  # drop the old global (Scrapers page) priority
     # --- End migration ---
 
     # Retired settings, dropped from config.json. Nothing has read the first block

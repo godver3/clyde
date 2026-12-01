@@ -118,6 +118,21 @@ def test_scan_item_returns_the_better_release_and_skips_the_current_one(hub_db, 
     assert c['improvement_pct'] == 100.0
 
 
+def test_scan_item_keeps_provider_blocks_for_the_upgrade(hub_db, app_settings):
+    # Provider-scoped filters found at scan time travel with the queued candidate.
+    import database.upgrade_hub_scrapers as uhs
+    conn = hub_db()
+    iid = _insert(conn, type='movie', title='Y', imdb_id='tt3', tmdb_id='3', year=2025,
+                  filled_by_file='Y.2025.1080p.WEB.mkv', size=4.0)
+    conn.close()
+    results = [{'title': 'Y.2025.2160p.WEB-DL', 'magnet': 'magnet:?xt=urn:btih:' + 'd' * 40, 'size': 12.0,
+                'blocked_providers': ['realdebrid']}]
+    with mock.patch('queues.scraping_queue.ScrapingQueue.scrape_with_fallback', return_value=(results, [])), \
+         mock.patch('database.zilean_upgrade._score_results_with_current', side_effect=_fake_score):
+        c = uhs._scan_item({'id': iid, 'type': 'movie', 'title': 'Y'}, 0.1, '1080p', frozenset())
+    assert c['new_blocked_providers'] == ['realdebrid']
+
+
 def test_scan_item_nzb_result_carries_the_nzb_url(hub_db, app_settings):
     import database.upgrade_hub_scrapers as uhs
     conn = hub_db()
