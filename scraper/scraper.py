@@ -972,7 +972,7 @@ def scrape(imdb_id: str, tmdb_id: str, title: str, year: int, content_type: str,
 
             # Deduplicate results before filtering
             task_start = time.time()
-            all_results = deduplicate_results(all_results)
+            all_results = deduplicate_results(all_results, version_settings)
             task_timings['deduplication'] = time.time() - task_start
             logging.debug(f"[_do_scrape] After deduplication for '{search_title}': {len(all_results)} items.")
             logging.debug(f"Total results after deduplication and before filtering: {len(all_results)}")

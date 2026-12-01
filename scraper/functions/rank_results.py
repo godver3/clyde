@@ -3,6 +3,7 @@ import re
 from typing import List, Dict, Any, Tuple, Optional
 from scraper.functions.similarity_checks import normalize_title
 from scraper.functions.other_functions import smart_search
+from scraper.functions.common import version_scraper_priority as _version_scraper_priority
 from fuzzywuzzy import fuzz
 
 # Function to normalize filter patterns for tracking duplicates
@@ -597,32 +598,11 @@ def rank_result_key(
     # Get scraper priority (global)
     scraper_priority = result.get('scraper_priority', 0)
 
-    # Get per-version scraper priority
-    version_scraper_priority = 0
-    enable_priorities = version_settings.get('enable_scraper_priorities', False)
-    if enable_priorities:
-        # Get the scraper instance name from the source field (format: "instance_name - scraper_type")
-        source_parts = result.get('source', '').split(' - ')
-        instance_name = source_parts[0] if source_parts else None
-
-        if instance_name:
-            # Try nested dict first (proper structure), then flat structure (current implementation)
-            scraper_priorities = version_settings.get('scraper_priorities', {})
-            if scraper_priorities and isinstance(scraper_priorities, dict):
-                # Nested structure: {'scraper_priorities': {'Zilean_1': 1000}}
-                version_scraper_priority = scraper_priorities.get(instance_name, 0)
-            else:
-                # Flat structure: {'Zilean_1': '1000'} - stored directly in version_settings
-                priority_value = version_settings.get(instance_name, 0)
-                # Convert string to int if needed, ignore if it's not a valid number
-                try:
-                    version_scraper_priority = int(priority_value) if priority_value else 0
-                except (ValueError, TypeError):
-                    # Not a valid number, ignore
-                    version_scraper_priority = 0
-
-            if version_scraper_priority != 0:
-                logging.info(f"Applied version scraper priority: {version_scraper_priority} for scraper '{instance_name}' to '{torrent_title}'")
+    # Get per-version scraper priority (shared with deduplicate_results)
+    version_scraper_priority = _version_scraper_priority(result, version_settings)
+    if version_scraper_priority != 0:
+        instance_name = result.get('source', '').split(' - ')[0]
+        logging.info(f"Applied version scraper priority: {version_scraper_priority} for scraper '{instance_name}' to '{torrent_title}'")
 
     # Combine scores
     total_score = (
