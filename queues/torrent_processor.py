@@ -5,7 +5,7 @@ and addition to debrid service accounts.
 
 import logging
 import time
-from typing import Dict, Optional, Tuple
+from typing import Dict, List, Optional, Tuple
 from urllib.parse import urlparse
 import tempfile
 import requests
@@ -494,7 +494,8 @@ class TorrentProcessor:
                 logging.error(f"[{item_identifier}] {prefix} Error removing hidden-extension torrent {tid}: {e}")
         return True
 
-    def add_to_account(self, magnet_or_url: str, preferred_provider: Optional[DebridProvider] = None) -> Optional[Dict]:
+    def add_to_account(self, magnet_or_url: str, preferred_provider: Optional[DebridProvider] = None,
+                       blocked_providers: Optional[List[str]] = None) -> Optional[Dict]:
         """Add a magnet/torrent to the debrid account, trying each provider in order.
 
         Tries the primary provider first with 429 retry logic, or preferred_provider when
@@ -525,6 +526,13 @@ class TorrentProcessor:
                 return None
 
             providers = self._providers
+            if blocked_providers:
+                # A version filter scoped to these providers blocks this release on them.
+                from scraper.functions.provider_filters import allowed as _provider_allowed
+                providers = [p for p in providers if _provider_allowed(p.PROVIDER_NAME, blocked_providers)]
+                if not providers:
+                    logging.info(f"add_to_account: provider filters block every provider ({blocked_providers}); not adding.")
+                    return None
             if preferred_provider is not None and preferred_provider in providers:
                 providers = [preferred_provider] + [p for p in providers if p is not preferred_provider]
             last_error = None
@@ -1693,9 +1701,19 @@ class TorrentProcessor:
                 from concurrent.futures import as_completed as _as_completed
                 from utilities.log_context import ContextThreadPoolExecutor
                 providers = self._providers
+                # Version filters scoped to one provider (scraper/functions/provider_filters.py)
+                # put it on blocked_providers: skip it for this release.
+                _blocked = result.get('blocked_providers') or []
+                if _blocked:
+                    from scraper.functions.provider_filters import allowed as _provider_allowed
+                    providers = [p for p in providers if _provider_allowed(p.PROVIDER_NAME, _blocked)]
+                    if not providers:
+                        logging.info(f"[{item_identifier}] [Result {idx}/{len(results)}] Skipping: provider filters block "
+                                     f"every provider for this release ({', '.join(_blocked)})")
+                        continue
                 is_cached = False
                 cache_source = 'direct_check'
-                winning_provider = self.debrid_provider  # default to primary
+                winning_provider = providers[0] if providers else self.debrid_provider  # default to first allowed
 
                 def _check_one(prov):
                     if getattr(prov, 'CACHE_CHECK_ADDS_TO_ACCOUNT', False):
@@ -1856,7 +1874,8 @@ class TorrentProcessor:
                                 except Exception as remove_err:
                                     logging.warning(f"[{item_identifier}] Could not remove errored torrent {existing_torrent_id}: {remove_err}")
                                 logging.info(f"[{item_identifier}] [Result {idx}/{len(results)}] PHASE: Addition - Adding to debrid service (after removing errored torrent)")
-                                info = self.add_to_account(original_link, preferred_provider=winning_provider if is_cached else None)
+                                info = self.add_to_account(original_link, preferred_provider=winning_provider if is_cached else None,
+                                                     blocked_providers=result.get('blocked_providers'))
                             else:
                                 logging.info(f"[{item_identifier}] [Result {idx}/{len(results)}] Reusing existing torrent ID: {existing_torrent_id}")
                                 info = existing_info
@@ -1869,7 +1888,8 @@ class TorrentProcessor:
                                     info['_reused'] = True
                         else:
                             logging.info(f"[{item_identifier}] [Result {idx}/{len(results)}] PHASE: Addition - Adding to debrid service")
-                            info = self.add_to_account(original_link, preferred_provider=winning_provider if is_cached else None)
+                            info = self.add_to_account(original_link, preferred_provider=winning_provider if is_cached else None,
+                                                     blocked_providers=result.get('blocked_providers'))
                         
                         if info:
                             # Extract hash after successful addition

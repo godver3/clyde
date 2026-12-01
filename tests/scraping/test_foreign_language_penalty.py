@@ -187,7 +187,10 @@ class ForeignLanguagePenaltyTests(unittest.TestCase):
         self.assertEqual(_score(dual)['extra_audio_bonus'], 0)
         self.assertEqual(_score(dual, original_language='en')['extra_audio_bonus'], 0)
         self.assertEqual(_score(dual, preferred_language=None, original_language='ko')['extra_audio_bonus'], 0)
-        self.assertEqual(_score(dual, upgrade_mode=True, original_language='ko')['extra_audio_bonus'], 0)
+        # Upgrade mode keeps the version's language settings (a dub-only release must
+        # not look like an upgrade), so the bonus applies there too.
+        self.assertEqual(_score(dual, upgrade_mode=True, original_language='ko')['extra_audio_bonus'],
+                         _score(dual, original_language='ko')['extra_audio_bonus'])
         self.assertEqual(_score(dual, original_language='ko', foreign_language_penalty=0)['extra_audio_bonus'], 0)
 
     def test_subtitle_and_title_words_earn_no_bonus(self):
@@ -209,8 +212,12 @@ class ForeignLanguagePenaltyTests(unittest.TestCase):
     def test_no_preferred_language_no_penalty(self):
         self.assertEqual(_score(GERMAN, preferred_language=None)['foreign_language_penalty'], 0)
 
-    def test_upgrade_mode_ignores_it(self):
-        self.assertEqual(_score(GERMAN, upgrade_mode=True)['foreign_language_penalty'], 0)
+    def test_upgrade_mode_keeps_it(self):
+        # The Upgrade Hub zeroes size/bitrate/country weights, but a German-only
+        # release must still lose to the current English file.
+        penalty = _score(GERMAN, upgrade_mode=True)['foreign_language_penalty']
+        self.assertLess(penalty, 0)
+        self.assertEqual(penalty, _score(GERMAN)['foreign_language_penalty'])
 
 
 if __name__ == '__main__':

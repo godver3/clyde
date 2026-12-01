@@ -211,17 +211,8 @@ class WantedQueue:
                 # searches during its first 24 hours don't count toward the wake
                 # limit; see queues/release_timing.py.
 
-                offset_hours = 0.0
-                offset_setting_key = "movie_airtime_offset" if item['type'] == 'movie' else "episode_airtime_offset"
-                default_offset = 19.0 if item['type'] == 'movie' else 0.0
-                offset_setting_str = get_setting("Queue", offset_setting_key, str(default_offset))
-                try:
-                    offset_hours = float(offset_setting_str)
-                except (ValueError, TypeError):
-                    logging.warning(f"Invalid {offset_setting_key} setting ('{offset_setting_str}'). Using default {default_offset}.")
-                    offset_hours = default_offset
-                
-                effective_scrape_time = release_datetime + timedelta(hours=offset_hours)
+                from queues.release_timing import offset_hours_for
+                effective_scrape_time = release_datetime + timedelta(hours=offset_hours_for(item['type']))
 
             # Check if ready to move
             if is_magnet_assigned: # Always ready if magnet assigned (and not reconciled or early_release)
@@ -427,22 +418,13 @@ class WantedQueue:
             
             candidate_items = [dict(row) for row in candidate_items_raw]
 
-            if source_priority_list: 
-                def get_source_priority_key(item):
-                    source = item.get('content_source', '')
-                    priority_index = source_priority_list.index(source) if source in source_priority_list else len(source_priority_list)
-                    type_priority = 0 
-                    if sort_order_type == "Movies First":
-                        type_priority = 0 if item.get('type') == 'movie' else 1
-                    elif sort_order_type == "Episodes First":
-                        type_priority = 0 if item.get('type') == 'episode' else 1
-                    
-                    if sort_by_release_date:
-                        release_date_val = item.get('release_date') or ''
-                        return (priority_index, type_priority, release_date_val, item.get('title', ''))
-                    else:
-                        return (priority_index, type_priority, item.get('title', ''))
-                candidate_items.sort(key=get_source_priority_key)
+            if source_priority_list:
+                # Same order as the scraping queue (one key: source priority, type,
+                # release date newest first, then each show's episodes in order).
+                # This used to sort release dates oldest first.
+                from queues.scraping_queue import scraping_sort_key
+                candidate_items.sort(key=scraping_sort_key(sort_order_type, content_source_priority, sort_by_release_date,
+                                                               candidate_items))
 
             # 4. Process Candidate Items
             current_datetime = datetime.now()

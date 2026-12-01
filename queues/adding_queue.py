@@ -50,22 +50,9 @@ def accepts_uncached_now(item: Dict[str, Any], item_identifier: str) -> bool:
                         airtime = datetime.strptime("00:00", '%H:%M').time()
                 else:
                     airtime = datetime.strptime("00:00", '%H:%M').time()
-                release_datetime = datetime.combine(release_date, airtime)
-                # Apply offset based on type
-                offset_hours = 0.0
-                if item.get('type') == 'movie':
-                    offset_setting = get_setting("Queue", "movie_airtime_offset", "19")
-                    try:
-                        offset_hours = float(offset_setting)
-                    except (ValueError, TypeError):
-                        offset_hours = 19.0
-                elif item.get('type') == 'episode':
-                    offset_setting = get_setting("Queue", "episode_airtime_offset", "0")
-                    try:
-                        offset_hours = float(offset_setting)
-                    except (ValueError, TypeError):
-                        offset_hours = 0.0
-                release_datetime += timedelta(hours=offset_hours)
+                from queues.release_timing import offset_hours_for
+                release_datetime = datetime.combine(release_date, airtime) + timedelta(
+                    hours=offset_hours_for(item.get('type')))
                 now = datetime.now()
                 hours_since_release = (now - release_datetime).total_seconds() / 3600.0
                 logging.info(f"Hours since release: {hours_since_release}")
@@ -716,7 +703,7 @@ class AddingQueue:
                 )
                 if (not torrent_info and not magnet and not _nzb_attempt_made
                         and _has_torrent_candidates
-                        and get_setting('Scraping', 'hybrid_mode', True)): # Check hybrid setting explicitly
+                        and get_setting('Scraping', 'hybrid_mode', False)): # default off, as the settings page and the other readers
                     logging.info(f"No cached results found, trying uncached results (Hybrid Mode)")
                     accept_uncached = True # Now accept uncached
                     # Call again, getting all three return values

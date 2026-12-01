@@ -339,6 +339,25 @@ def _inserts_a_title_word(parsed_title, target_title):
     return positions[-1] - positions[0] + 1 > len(target)
 
 
+# Scrapers whose result size is the matched file's (one episode of a pack), not the torrent's.
+PER_ITEM_SIZE_SCRAPERS = ('Torrentio', 'MediaFusion', 'Comet', 'AIOStreams', 'AIOStreams-API')
+
+
+def title_similarity_threshold(base: float, query_title_len: int, is_anime: bool) -> float:
+    """Similarity threshold for a search title.
+
+    Short non-anime titles match loosely by chance, so they get a stricter floor
+    (1.0 / 0.95 / 0.90 / 0.85 below 5 / 6 / 8 / 10 characters). It's a floor: a
+    stricter threshold set on the version still wins.
+    """
+    if is_anime:
+        return base
+    for limit, floor in ((5, 1.0), (6, 0.95), (8, 0.90), (10, 0.85)):
+        if query_title_len < limit:
+            return max(base, floor)
+    return base
+
+
 def filter_results(
     results: List[Dict[str, Any]], tmdb_id: str, title: str, year: int, content_type: str,
     season: int, episode: int, multi: bool, version_settings: Dict[str, Any],
@@ -399,7 +418,15 @@ def filter_results(
 
     filter_in_patterns = _normalize_filter_list(filter_in)
     filter_out_patterns = _normalize_filter_list(filter_out)
-    adult_pattern = re.compile('|'.join(adult_terms), re.IGNORECASE) if disable_adult else None
+    from scraper.functions import provider_filters as _provider_filters
+    _has_scoped_filters = any(str(p['source']).startswith('debrid:') for p in filter_in_patterns + filter_out_patterns)
+    _adding_providers = _provider_filters.adding_provider_keys() if _has_scoped_filters else []
+    # Whole words only (release names separate words with . _ - and spaces): a
+    # plain substring match rejected 'Hustlers' (hustler), 'Vivid', 'Fling'
+    # and 'Skinkicker' (kink).
+    adult_pattern = (re.compile(r'(?<![a-z0-9])(?:' + '|'.join(re.escape(t) for t in adult_terms) + r')(?![a-z0-9])',
+                                re.IGNORECASE) if disable_adult else None)
+    adult_query_words = set(re.findall(r'[a-z0-9]+', (title or '').lower()))
     
     # Determine content type specific settings
     is_movie = content_type.lower() == 'movie'
@@ -434,31 +461,18 @@ def filter_results(
     detected_codes_in_original = []
     # --- End Language Code Filtering Setup ---
     
-    # Determine base similarity threshold
-    # Override anime similarity threshold to be more restrictive to prevent false matches
-    original_anime_setting = version_settings.get('similarity_threshold_anime', 0.60)
-    anime_threshold = max(0.80, float(original_anime_setting))
-    base_similarity_threshold = anime_threshold if is_anime else float(version_settings.get('similarity_threshold', 0.8))
-    
-    # Debug logging for threshold issues
-    if is_anime:
-        logging.info(f"DEBUG THRESHOLD: Original anime setting: {original_anime_setting}, enforced minimum: {anime_threshold}, is_anime: {is_anime}")
+    # Determine base similarity threshold: the version's own settings (defaults match
+    # the settings page). The anime threshold used to be forced to at least 0.80, so
+    # any lower value set on the page was silently ignored.
+    anime_threshold = float(version_settings.get('similarity_threshold_anime', 0.8))
+    base_similarity_threshold = anime_threshold if is_anime else float(version_settings.get('similarity_threshold', 0.85))
     
     # Adjust threshold for shorter titles if not anime/UFC (which have their own specific low threshold)
     # We'll check is_ufc later in the loop for each result, but for threshold setting,
     # we only care if the *overall query* might be for anime (which has a low threshold).
     # If it's not anime, apply dynamic threshold for short titles.
-    similarity_threshold = base_similarity_threshold
-    query_title_len = len(normalized_query_title)
-    if not is_anime: # Only apply dynamic scaling if not anime (UFC check is per-result)
-        if query_title_len < 5:
-            similarity_threshold = 1.0
-        elif query_title_len < 6:
-            similarity_threshold = 0.95
-        elif query_title_len < 8:
-            similarity_threshold = 0.90
-        elif query_title_len < 10:
-            similarity_threshold = 0.85
+    similarity_threshold = title_similarity_threshold(base_similarity_threshold,
+                                                      len(normalized_query_title), is_anime)
         # If query_title_len >= 10, it uses the base_similarity_threshold (e.g., 0.8)
         # or the anime threshold if is_anime was true.
 
@@ -2073,7 +2087,9 @@ def filter_results(
             is_identified_as_pack = False 
             
             # --- Check if scraper already provides per-item size ---
-            provides_per_item_size = result_scraper_type in ['Torrentio', 'MediaFusion']
+            # Stremio-addon scrapers report the matched file's size (behaviorHints.videoSize
+            # or the description's), not the whole torrent's: a pack's copy is already per item.
+            provides_per_item_size = result_scraper_type in PER_ITEM_SIZE_SCRAPERS
             
             if is_episode:
                 season_episode_info = result.get('parsed_info', {}).get('season_episode_info', {})
@@ -2367,6 +2383,8 @@ def filter_results(
                         continue
                     if src == 'debrid' and is_nzb_result:
                         continue
+                    if src.startswith('debrid:'):
+                        continue  # one provider only: handled below (blocked_providers)
                     pat = pobj['pattern']
                     for field_value in original_fields_to_check:
                         if field_value and smart_search(pat, field_value):
@@ -2396,6 +2414,8 @@ def filter_results(
                         continue
                     if src == 'debrid' and is_nzb_result:
                         continue
+                    if src.startswith('debrid:'):
+                        continue  # one provider only: handled below (blocked_providers)
                     pat = pobj['pattern']
                     for field_value in fields_to_check:
                         if field_value and smart_search(pat, field_value):
@@ -2427,6 +2447,21 @@ def filter_results(
                         result['filter_reason'] = "Not matching any filter_in patterns (post-normalization)"
                         logging.info(f"Rejected (post-norm): No matching filter_in patterns for '{original_title}' (Size: {result['size']:.2f}GB)")
                         continue
+
+            # Filters scoped to one debrid provider ('debrid:<provider>'): the provider is
+            # picked later (cache check), so they block that provider for this release
+            # rather than rejecting it, unless every provider that takes new releases is
+            # blocked.
+            if not is_nzb_result and _has_scoped_filters:
+                def _matches(pat, _fields=(original_title, filename, normalized_filter_title, normalized_filename)):
+                    return any(f and smart_search(pat, f) for f in _fields)
+                _blocked = _provider_filters.blocked_providers(filter_in_patterns, filter_out_patterns, _matches)
+                if _blocked:
+                    if _adding_providers and set(_adding_providers) <= _blocked:
+                        result['filter_reason'] = f"Blocked for every debrid provider by provider filters ({', '.join(sorted(_blocked))})"
+                        logging.info(f"Rejected: provider filters block every debrid provider ({sorted(_blocked)}) for '{original_title}'")
+                        continue
+                    result['blocked_providers'] = sorted(_blocked)
             # logging.debug("✓ Passed pattern checks")
             # --- End Existing Pattern Matching ---
 
@@ -2435,7 +2470,11 @@ def filter_results(
             if filename: fields_to_check_adult.append(filename)
             # Don't check bingeGroup for adult terms, too prone to false positives
 
-            if adult_pattern and any(adult_pattern.search(field) for field in fields_to_check_adult if field):
+            # A term that's a word of the searched title itself doesn't count
+            # ('Hustler' searching "Hustler", "Vivid Dreams", "Fling").
+            if adult_pattern and any(m.group(0).lower() not in adult_query_words
+                                     for field in fields_to_check_adult if field
+                                     for m in adult_pattern.finditer(field)):
                 result['filter_reason'] = "Adult content filtered"
                 logging.info(f"Rejected: Adult content detected for '{original_title}' (Size: {result['size']:.2f}GB)")
                 continue

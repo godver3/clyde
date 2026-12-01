@@ -31,6 +31,15 @@ def _recommend_viewers():
         return []
 
 
+def _debrid_filter_providers():
+    """Configured debrid providers for the version filter source dropdowns."""
+    try:
+        from scraper.functions.provider_filters import configured_providers
+        return configured_providers()
+    except Exception:
+        return []
+
+
 def _preset_collection_groups():
     try:
         from database.plex_preset_collections import catalog_for_template
@@ -174,6 +183,7 @@ def index():
                                content_source_settings=content_source_settings,
                                version_names=scraping_versions,
                                settings_schema=SETTINGS_SCHEMA,
+                               debrid_filter_providers=_debrid_filter_providers(),
                                preset_collection_groups=_preset_collection_groups(),
                                recommend_viewers=_recommend_viewers(),
                                builtin_mount_debrid=_builtin_mount_debrid(config),

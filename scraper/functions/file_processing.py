@@ -261,6 +261,22 @@ def _plausible_runtime(value: Any) -> Optional[int]:
         return None
     return minutes if minutes >= MIN_PLAUSIBLE_RUNTIME_MINUTES else None
 
+def tmdb_runtime(tmdb_id: Any, media_type: str) -> Optional[int]:
+    """Runtime from TMDB (cached), or None.
+
+    Battery can hold a stale 0 from TVDB for a new movie (Whalefall: TVDB 0 cached
+    before release, TMDB 106), which turned the bitrate check off for that scrape.
+    """
+    if not tmdb_id:
+        return None
+    try:
+        from metadata.metadata import get_tmdb_metadata
+        data = get_tmdb_metadata(str(tmdb_id), 'tv' if media_type in ('tv', 'episode', 'show') else 'movie') or {}
+        return _plausible_runtime(data.get('runtime'))
+    except Exception as e:
+        logging.debug(f"TMDB runtime lookup failed for {media_type} {tmdb_id}: {e}")
+        return None
+
 def get_media_info_for_bitrate(media_items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     from metadata.metadata import get_tmdb_id_and_media_type, get_metadata
     processed_items = []
@@ -292,7 +308,8 @@ def get_media_info_for_bitrate(media_items: List[Dict[str, Any]]) -> List[Dict[s
                         metadata = get_metadata(tmdb_id=tmdb_id_for_meta, imdb_id=imdb_id_for_meta, item_media_type='movie')
                         metadata_duration = time.time() - metadata_start_time
                         total_metadata_time += metadata_duration
-                        item['runtime'] = _plausible_runtime(metadata.get('runtime'))
+                        item['runtime'] = (_plausible_runtime(metadata.get('runtime'))
+                                           or tmdb_runtime(tmdb_id_for_meta, 'movie'))
                         if item['runtime'] is None:
                             # Any guess rejects good releases at one end (min or max bitrate);
                             # None makes filter_results skip the bitrate check instead.
@@ -332,7 +349,8 @@ def get_media_info_for_bitrate(media_items: List[Dict[str, Any]]) -> List[Dict[s
                         metadata_duration = time.time() - metadata_start_time
                         total_metadata_time += metadata_duration
                         #logging.debug(f"Item {item_idx} ('{item.get('title', 'N/A')}') get_metadata (tv) took {metadata_duration:.4f}s")
-                        item['runtime'] = _plausible_runtime(metadata.get('runtime'))
+                        item['runtime'] = (_plausible_runtime(metadata.get('runtime'))
+                                           or tmdb_runtime(tmdb_id_for_meta, 'tv'))
                         if item['runtime'] is None:
                             # Pre-premiere/release-day shows have no runtime on TVDB yet. Any guess
                             # rejects good releases at one end (a 30 min guess fails hour-long

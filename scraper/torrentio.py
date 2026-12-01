@@ -153,7 +153,9 @@ def parse_results(streams: List[Dict[str, Any]], instance: str) -> List[Dict[str
                     parsed_info['source_site'] = source_site
 
                 # Extract language flags
-                lang_match = re.findall(r'[🇬🇧🇷🇺🇺🇦🇫🇷🇩🇪🇪🇸🇲🇽]', metadata_line)
+                # A flag is a pair of regional-indicator letters (🇪🇸 = 🇪 + 🇸); a character
+                # class matched the letters one by one, so 🇪🇸🇬🇧 became ['🇸','🇪','🇧','🇬'].
+                lang_match = re.findall(r'[\U0001F1E6-\U0001F1FF]{2}', metadata_line)
                 if lang_match:
                     languages.extend(lang_match)
                     parsed_info['languages'] = list(set(languages)) # Store unique languages

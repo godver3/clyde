@@ -68,14 +68,9 @@ class UnreleasedQueue:
         scraping_versions = get_setting('Scraping', 'versions', {})
 
         # Offsets (parsed once)
-        def _parse_float(raw, default):
-            try:
-                return float(raw)
-            except (ValueError, TypeError):
-                return default
-
-        movie_offset_default = _parse_float(get_setting("Queue", "movie_airtime_offset", "19"), 19.0)
-        episode_offset_default = _parse_float(get_setting("Queue", "episode_airtime_offset", "0"), 0.0)
+        from queues.release_timing import movie_offset_hours, episode_offset_hours
+        movie_offset_default = movie_offset_hours()
+        episode_offset_default = episode_offset_hours()
 
         # Stream items to avoid loading entire list in memory
         processed_count = 0
@@ -163,12 +158,10 @@ class UnreleasedQueue:
                         except ValueError: airtime = datetime.strptime("00:00", '%H:%M').time()
                 else: airtime = datetime.strptime("00:00", '%H:%M').time()
 
+                # Same start as Wanted (queues/release_timing.offset_hours_for): a movie
+                # with no air time starts at 00:00 on its release date + offset. Items
+                # move to Wanted up to 24 h before that and wait there.
                 target_datetime = datetime.combine(base_date, airtime)
-
-                # If a movie has no specific airtime, shift the base release time to the start of the next day.
-                # The user-defined offset will then be applied to this adjusted time.
-                if item.get('type') == 'movie' and not airtime_str:
-                    target_datetime += timedelta(days=1)
 
                 # Apply the appropriate offset based on type
                 offset = 0.0

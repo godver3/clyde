@@ -15,7 +15,9 @@ API_LOG_FILE = os.path.join(LOGS_DIR, 'api_calls.log')
 def process_log_entries(time_frame='day'):
     current_time = datetime.now()
     summary = defaultdict(lambda: defaultdict(int))
-    
+    if not os.path.exists(API_LOG_FILE):  # no outbound calls logged yet (fresh install, logs cleared)
+        return summary
+
     with open(API_LOG_FILE, 'r') as f:
         for line in f:
             match = re.match(r'(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}) - INFO - (\w+) ([^\s]+).*', line)
@@ -127,6 +129,8 @@ def api_summary():
 def get_latest_api_calls(limit=100):
     calls = []
     from collections import deque
+    if not os.path.exists(API_LOG_FILE):  # no outbound calls logged yet
+        return calls
     with open(API_LOG_FILE, 'r') as log_file:
         lines = deque(log_file, maxlen=limit * 10)
     for line in reversed(list(lines)):

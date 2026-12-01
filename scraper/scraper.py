@@ -90,7 +90,7 @@ def convert_anime_episode_format(season: int, episode: int, season_episode_count
 from utilities.anime_detection import original_language as _original_language
 
 
-def scrape(imdb_id: str, tmdb_id: str, title: str, year: int, content_type: str, version: str, season: int = None, episode: int = None, multi: bool = False, genres: List[str] = None, skip_cache_check: bool = False, check_pack_wantedness: bool = False) -> Tuple[List[Dict[str, Any]], Optional[List[Dict[str, Any]]]]:
+def scrape(imdb_id: str, tmdb_id: str, title: str, year: int, content_type: str, version: str, season: int = None, episode: int = None, multi: bool = False, genres: List[str] = None, skip_cache_check: bool = False, check_pack_wantedness: bool = False, version_settings_override: Optional[Dict[str, Any]] = None) -> Tuple[List[Dict[str, Any]], Optional[List[Dict[str, Any]]]]:
     from metadata.metadata import conflicting_tmdb_movie_id, get_media_country_code, get_tmdb_metadata
     from scraper.functions.file_processing import batch_parse_torrent_info, get_media_info_for_bitrate
     from scraper.functions.filter_results import filter_results
@@ -805,7 +805,10 @@ def scrape(imdb_id: str, tmdb_id: str, title: str, year: int, content_type: str,
         if version:
             version = version.strip('*')
 
-        version_settings = scraping_versions.get(version, {})
+        # The Scraper Tester passes the settings to try here instead of saving them
+        # to config.json for the length of a scrape.
+        version_settings = (version_settings_override if version_settings_override is not None
+                            else scraping_versions.get(version, {}))
         if not version_settings and scraping_versions:
             # '' (a rescraped '**' row) or a deleted version: use a configured version's
             # filters instead of scraping unfiltered (#576).
@@ -823,6 +826,11 @@ def scrape(imdb_id: str, tmdb_id: str, title: str, year: int, content_type: str,
                 'language_code': None # Default language
                 # Add other default settings as necessary
             }
+
+        # Keys this version lacks (created before a setting existed) get the default
+        # the settings page shows, not each reader's own fallback.
+        from queues.config_manager import apply_version_defaults
+        version_settings = apply_version_defaults(version_settings)
 
         # Fetch translated title based on language settings
         language_setting = version_settings.get('language_code') or '' # Ensure language_setting is a string
@@ -972,7 +980,7 @@ def scrape(imdb_id: str, tmdb_id: str, title: str, year: int, content_type: str,
 
             # Deduplicate results before filtering
             task_start = time.time()
-            all_results = deduplicate_results(all_results)
+            all_results = deduplicate_results(all_results, version_settings)
             task_timings['deduplication'] = time.time() - task_start
             logging.debug(f"[_do_scrape] After deduplication for '{search_title}': {len(all_results)} items.")
             logging.debug(f"Total results after deduplication and before filtering: {len(all_results)}")
