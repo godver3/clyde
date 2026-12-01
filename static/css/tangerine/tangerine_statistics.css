@@ -289,30 +289,47 @@ input:checked + .toggle-slider:before { transform: translateX(15px); background:
 
 
 /* ─────────────────────────────────────────────────────────
-   Grid layouts — top-stats (3-col) and recently-added (3-col)
+   Home grid: 12 columns on desktop. Each section is a .home-section cell
+   whose width class comes from the user's saved layout (utilities/home_layout.py).
+   Default layout = the Home page as it always looked.
    ───────────────────────────────────────────────────────── */
-.top-stats {
+.home-grid {
     display: grid;
-    grid-template-columns: repeat(3, 1fr);
-    gap: 12px;
-    margin-bottom: 12px;
-}
-/* Grid items default to min-width:auto, so a long nowrap title widens the
-   column past the viewport on mobile instead of ellipsizing */
-.top-stats > .stats-box { min-width: 0; }
-.recently-added {
-    display: grid;
-    grid-template-columns: repeat(3, 1fr);
-    gap: 12px;
+    grid-template-columns: repeat(12, minmax(0, 1fr));
+    column-gap: 12px;
+    row-gap: 0;
     width: 100%;
+}
+.home-section {
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
     margin-bottom: 12px;
+    grid-column: span 12;
 }
-/* Non-compact: stack panels vertically (poster grid view) */
-.statistics-wrapper:not(.compact-view) .recently-added {
-    grid-template-columns: 1fr;
-}
+/* Sections that carry their own bottom margin (kept from before the grid) */
+.home-section[data-section-id="collection_stats_tangerine"],
+.home-section[data-section-id="cmdbar"],
+.home-section[data-section-id="mount_now_playing"],
+.home-section[data-section-id="tmdb_notice"] { margin-bottom: 0; }
+.home-section > .tmdb-info { margin-top: 0; }
+.home-section > .stats-box:not(.collection-stats):not(.mount-now-playing) { flex: 1 1 auto; }
+.home-section > .stats-box { width: 100%; min-width: 0; margin-left: 0; margin-right: 0; }
+/* The mount box is hidden by its own script until something streams: leave no empty cell */
+.home-grid:not(.hm-active) .home-section[data-section-id="mount_now_playing"]:has(> #mount_now_playing[style*="display: none"]),
+.home-grid:not(.hm-active) .home-section[data-section-id="mount_now_playing"]:has(> #mount_now_playing[style*="display:none"]) { display: none; }
+.home-section.hm-hidden { display: none; }
+
+.hm-w-4  { grid-column: span 4; }
+.hm-w-6  { grid-column: span 6; }
+.hm-w-8  { grid-column: span 8; }
+.hm-w-12 { grid-column: span 12; }
+/* "auto": the three poster/list panels: full width in poster view, a third in Compact */
+.hm-w-auto { grid-column: span 12; }
+.compact-view .hm-w-auto { grid-column: span 4; }
+
 /* Non-compact: no height cap, posters show fully */
-.statistics-wrapper:not(.compact-view) .recently-added .stats-cards-container {
+.statistics-wrapper:not(.compact-view) .home-grid .stats-cards-container {
     max-height: none !important;
     overflow-y: visible !important;
 }
@@ -897,8 +914,10 @@ body[data-theme="tangerine"] .recently-upgraded-section .stats-poster-hover .fil
     .stats-container { padding: 0 1.25rem; }
 }
 @media (max-width: 1050px) {
-    .top-stats      { grid-template-columns: 1fr 1fr; }
-    .recently-added { grid-template-columns: 1fr 1fr; }
+    /* tablet: two-column mapping (narrow/half -> half, wide/full -> full) */
+    .hm-w-4, .hm-w-6 { grid-column: span 6; }
+    .hm-w-8, .hm-w-12 { grid-column: span 12; }
+    .compact-view .hm-w-auto { grid-column: span 6; }
 }
 @media (max-width: 900px) {
     .stats-box.collection-stats .stat-items { grid-template-columns: repeat(3,1fr) !important; }
@@ -912,15 +931,13 @@ body[data-theme="tangerine"] .recently-upgraded-section .stats-poster-hover .fil
     .stats-box.collection-stats .stat-item .stat-number { font-size: .95rem; }
     /* Two cards per row: label above the number so long numbers fit */
     .stats-box.collection-stats .stat-item .stat-text-content { flex-direction: column; align-items: flex-start; gap: 2px; }
-    .top-stats      { grid-template-columns: 1fr; }
-    .recently-added { grid-template-columns: 1fr; }
+    /* phone: one column, widths ignored */
+    .home-grid > .home-section,
+    .compact-view .hm-w-auto { grid-column: 1 / -1; }
     .stats-container { padding: 0 0.75rem; }
     .toggle-container { margin-left: 0.75rem; margin-right: 0.75rem; width: auto; }
 
     /* Force compact list view on mobile regardless of toggle */
-    .statistics-wrapper:not(.compact-view) .recently-added {
-        grid-template-columns: 1fr !important;
-    }
     .statistics-wrapper:not(.compact-view) .stats-cards-container {
         display: flex !important; flex-direction: column !important;
         gap: 0 !important; padding: 0 !important;
@@ -984,4 +1001,98 @@ body[data-theme="tangerine"] .recently-upgraded-section .stats-poster-hover .fil
 }
 @media (max-width: 500px) {
     .stats-box.collection-stats .stat-items { grid-template-columns: repeat(2,1fr) !important; }
+}
+
+/* ─────────────────────────────────────────────────────────
+   Home: Customize button + edit mode  (static/js/pages/home-layout.js)
+   ───────────────────────────────────────────────────────── */
+.home-toolbar { position: relative; height: 0; }
+.hm-btn {
+    display: inline-flex; align-items: center; gap: 6px;
+    padding: 4px 10px; border-radius: 6px; cursor: pointer;
+    background: var(--st-surf2); border: 1px solid var(--st-border); color: var(--st-text2);
+    font-family: var(--st-mono); font-size: 12px; line-height: 1.4;
+}
+.hm-btn:hover { border-color: var(--st-border2); color: var(--st-text); }
+.hm-btn-primary { background: var(--st-accent); border-color: var(--st-accent); color: #fff; }
+.hm-btn-primary:hover { background: var(--st-accent-h); border-color: var(--st-accent-h); color: #fff; }
+.hm-btn-danger:hover { border-color: #ef4444; color: #ef4444; }
+.hm-btn:disabled { opacity: .5; cursor: default; }
+/* Desktop: sits at the right end of the top bar (which stays untouched) */
+.hm-customize { position: absolute; right: 8px; top: -50px; z-index: 3; }
+.hm-customize span { display: inline; }
+.statistics-wrapper.home-editing .hm-customize { display: none; }
+/* Phones/tablets: no room beside the wrapped top bar, so the button sits at the
+   end of the page instead (nothing floats over the content, the top stays as is) */
+.hm-customize-end { display: none; }
+@media (max-width: 1199px) {
+    .home-toolbar .hm-customize { display: none; }
+    .hm-customize-end { display: flex; justify-content: center; margin: 16px 0 8px; }
+    .statistics-wrapper.home-editing .hm-customize-end { display: none; }
+}
+
+/* Pinned to the bottom of the screen while editing: never under the app nav,
+   independent of the page's containers, and within thumb reach on phones */
+.hm-editbar {
+    display: none; position: fixed; left: 50%; bottom: 16px; transform: translateX(-50%);
+    width: min(1100px, calc(100vw - 32px)); box-sizing: border-box; z-index: 900;
+    flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px;
+    padding: 10px 14px; border-radius: 10px;
+    background: #1d1a17; border: 1px solid var(--st-accent); box-shadow: 0 6px 24px rgba(0,0,0,.6);
+    font-family: var(--st-mono); font-size: 12px; color: var(--st-text2);
+}
+.statistics-wrapper.home-editing .hm-editbar { display: flex; }
+.statistics-wrapper.home-editing { padding-bottom: 96px; }
+/* The floating help button would sit on top of the edit bar */
+body.home-editing-page #stFabGroup, body.home-editing-page .st-fab { display: none !important; }
+.hm-edit-actions { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.hm-status { color: #ef4444; }
+.hm-status.ok { color: var(--st-green); }
+
+.hm-controls { display: none; }
+.statistics-wrapper.home-editing .hm-controls {
+    display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+    padding: 6px 10px; margin-bottom: 6px; border-radius: 7px;
+    background: var(--st-surf3); border: 1px dashed var(--st-accent);
+    font-family: var(--st-mono); font-size: 12px; color: var(--st-text);
+}
+.hm-label { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+.hm-handle { cursor: grab; color: var(--st-accent); padding: 2px 6px; touch-action: none; }
+.hm-handle:active { cursor: grabbing; }
+.hm-icon {
+    width: 26px; height: 26px; display: inline-flex; align-items: center; justify-content: center;
+    background: var(--st-surf2); border: 1px solid var(--st-border2); border-radius: 5px;
+    color: var(--st-text2); cursor: pointer; padding: 0;
+}
+.hm-icon:hover { color: var(--st-text); border-color: var(--st-accent); }
+.hm-move { display: none; gap: 4px; }
+.hm-widths { display: inline-flex; border: 1px solid var(--st-border2); border-radius: 5px; overflow: hidden; }
+.hm-w {
+    background: var(--st-surf2); color: var(--st-text2); border: 0; border-right: 1px solid var(--st-border2);
+    padding: 3px 8px; font: inherit; cursor: pointer;
+}
+.hm-w:last-child { border-right: 0; }
+.hm-w:hover { color: var(--st-text); }
+.hm-w.active { background: var(--st-accent); color: #fff; }
+.home-grid.hm-no-sortable .hm-move { display: inline-flex; }
+
+.statistics-wrapper.home-editing .home-section { position: relative; }
+/* Section content is inert while editing (clicks would open modals) */
+.statistics-wrapper.home-editing .home-section > :not(.hm-controls) { pointer-events: none; }
+.statistics-wrapper.home-editing .home-section.hm-hidden { display: flex; }
+.statistics-wrapper.home-editing .home-section.hm-hidden > :not(.hm-controls) { opacity: .35; filter: grayscale(.6); }
+.statistics-wrapper.home-editing .home-section > #mount_now_playing { display: block !important; }
+.statistics-wrapper.home-editing .home-section.sortable-ghost { opacity: .35; }
+.statistics-wrapper.home-editing .home-section.sortable-chosen > .hm-controls { border-style: solid; }
+
+@media (max-width: 768px) {
+    .hm-move { display: inline-flex; }
+    .hm-widths { display: none !important; }   /* widths are ignored on phones */
+    .hm-handle { display: none; }
+    .hm-edit-hint { display: none; }
+    .hm-editbar { justify-content: center; bottom: max(10px, env(safe-area-inset-bottom)); padding: 10px; }
+    .hm-edit-actions { width: 100%; justify-content: space-between; }
+    .hm-edit-actions .hm-btn { flex: 1 1 auto; justify-content: center; padding: 8px 10px; font-size: 13px; }
+    .hm-status:empty { display: none; }
+    .hm-controls { padding: 6px 8px; }
 }

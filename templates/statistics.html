@@ -163,6 +163,11 @@
     <script src="{{ url_for('static', filename='js/pages/statistics-1.js') }}"></script>
 
     <div class="stats-container">
+        {# Home sections: rendered in this user's saved order (utilities/home_layout.py holds the registry).
+           Each block is captured first, so the conditions below stay exactly as they were. A section whose
+           condition fails is never rendered, so customizing can't reveal it. #}
+        {% set _is_admin_view = not is_user_system_enabled() or (current_user.is_authenticated and current_user.role == 'admin') %}
+        {% set sec_collection_stats_tangerine %}
         <div class="stats-box collection-stats" id="collection_stats_tangerine">
             <div class="stat-items">
                 <div class="stat-item stat-item-clickable" onclick="window.location.href='/library?status=all&type=movie&sort=added_desc'">
@@ -268,10 +273,13 @@
                 </div>
             </div>
         </div>
-
+        {% endset %}
+        {% set sec_cmdbar %}
         {% if not is_user_system_enabled() or (current_user.is_authenticated and current_user.role == 'admin') %}
         {% include 'partials/_command_bar.html' %}
         {% endif %}
+        {% endset %}
+        {% set sec_mount_now_playing %}
         {% if builtin_mount_selected() and (not is_user_system_enabled() or (current_user.is_authenticated and current_user.role == 'admin')) %}
         {# Built-in mount: Plex sessions streaming from it (others left out). #}
         <div class="stats-box mount-now-playing" id="mount_now_playing" style="display:none;margin-bottom:16px">
@@ -346,7 +354,8 @@
         })();
         </script>
         {% endif %}
-        <div class="top-stats">
+        {% endset %}
+        {% set sec_recently_aired %}
             <div class="stats-box recently-aired" id="recently_aired">
                 <h3>
                     Recently Aired
@@ -423,7 +432,8 @@
                     {% endfor %}
                 </ul>
             </div>
-
+        {% endset %}
+        {% set sec_airing_soon %}
             <div class="stats-box airing-soon" id="airing_soon">
                 <h3>
                     Airing Soon
@@ -445,7 +455,8 @@
                     {% endfor %}
                 </ul>
             </div>
-
+        {% endset %}
+        {% set sec_upcoming_releases %}
             <div class="stats-box upcoming-releases" id="upcoming_releases">
                 <h3>
                     Upcoming Releases
@@ -466,15 +477,15 @@
                     {% endfor %}
                 </ul>
             </div>
-        </div>
-
+        {% endset %}
+        {% set sec_tmdb_notice %}
         {% if not compact_view and not stats.tmdb_api_key_set %}
         <div class="tmdb-info">
             <p>To load movie and TV show posters, please set your TMDB API key in the settings.</p>
         </div>
         {% endif %}
-
-        <div class="recently-added">
+        {% endset %}
+        {% set sec_recently_added_movies %}
             <div class="stats-box recently-added-section-top" id="recently_added_movies">
                 <h3>
                     Recently Added Movies
@@ -507,7 +518,8 @@
                     {% endfor %}
                 </div>
             </div>
-            
+        {% endset %}
+        {% set sec_recently_added_shows %}
             <div class="stats-box recently-added-section-bottom" id="recently_added_shows">
                 <h3>
                     Recently Added Shows
@@ -542,7 +554,8 @@
                     {% endfor %}
                 </div>
             </div>
-            
+        {% endset %}
+        {% set sec_recently_upgraded %}
             <div class="stats-box recently-upgraded-section" id="recently_upgraded">
                 <h3>
                     Recently Upgraded
@@ -579,10 +592,65 @@
                     {% endfor %}
                 </div>
             </div>
+        {% endset %}
+        {% set home_blocks = {
+            'collection_stats_tangerine': sec_collection_stats_tangerine,
+            'cmdbar': sec_cmdbar if _is_admin_view else '',
+            'mount_now_playing': sec_mount_now_playing,
+            'recently_aired': sec_recently_aired,
+            'airing_soon': sec_airing_soon,
+            'upcoming_releases': sec_upcoming_releases,
+            'tmdb_notice': sec_tmdb_notice,
+            'recently_added_movies': sec_recently_added_movies,
+            'recently_added_shows': sec_recently_added_shows,
+            'recently_upgraded': sec_recently_upgraded,
+        } %}
+        {% set home_labels = {} %}
+        {% for r in home_registry %}{% set _ = home_labels.update({r.id: r}) %}{% endfor %}
+
+        <div class="home-toolbar">
+            <button type="button" class="hm-btn hm-customize hm-customize-open" id="hm-customize" title="Show, hide, reorder and resize the sections on this page"><i class="fas fa-sliders"></i><span>Customize</span></button>
+        </div>
+        <div class="hm-editbar" id="hm-editbar" role="region" aria-label="Customize Home">
+            <span class="hm-edit-hint">Drag the handle (or use the arrows) to reorder. Eye hides a section. Pick a width for each section.</span>
+            <span class="hm-edit-actions">
+                <span class="hm-status" id="hm-status" role="status"></span>
+                <button type="button" class="hm-btn hm-btn-primary" id="hm-save">Save</button>
+                <button type="button" class="hm-btn" id="hm-cancel">Cancel</button>
+                <button type="button" class="hm-btn hm-btn-danger" id="hm-reset">Reset to default</button>
+            </span>
+        </div>
+        <div class="home-grid{% if home_customized %} home-customized{% endif %}" id="home-grid">
+        {% for sec in home_sections %}
+            {% set body = home_blocks.get(sec.id, '') %}
+            {% if body|trim %}
+            {% set reg = home_labels[sec.id] %}
+            <div class="home-section hm-w-{{ sec.width }}{% if sec.hidden %} hm-hidden{% endif %}" data-section-id="{{ sec.id }}" data-width="{{ sec.width }}" data-hidden="{{ 'true' if sec.hidden else 'false' }}">
+                <div class="hm-controls">
+                    <span class="hm-handle" title="Drag to reorder"><i class="fas fa-grip-vertical"></i></span>
+                    <span class="hm-label">{{ reg.label }}</span>
+                    <span class="hm-move"><button type="button" class="hm-icon hm-up" title="Move up" aria-label="Move {{ reg.label }} up"><i class="fas fa-chevron-up"></i></button><button type="button" class="hm-icon hm-down" title="Move down" aria-label="Move {{ reg.label }} down"><i class="fas fa-chevron-down"></i></button></span>
+                    {% if reg.widths|length > 1 %}
+                    <span class="hm-widths" role="group" aria-label="Width of {{ reg.label }}">
+                        {% for w in reg.widths %}<button type="button" class="hm-w{% if w == sec.width %} active{% endif %}" data-w="{{ w }}">{{ home_width_labels[w] }}</button>{% endfor %}
+                    </span>
+                    {% endif %}
+                    <button type="button" class="hm-icon hm-eye" aria-pressed="{{ 'true' if sec.hidden else 'false' }}" title="Show or hide" aria-label="Show or hide {{ reg.label }}"><i class="fas {{ 'fa-eye-slash' if sec.hidden else 'fa-eye' }}"></i></button>
+                </div>
+{{ body }}
+            </div>
+            {% endif %}
+        {% endfor %}
+        </div>
+        <div class="hm-customize-end">
+            <button type="button" class="hm-btn hm-customize-open" title="Show, hide and reorder the sections on this page"><i class="fas fa-sliders"></i><span>Customize Home</span></button>
         </div>
     </div>
 </div>
 
+
+<script src="https://cdn.jsdelivr.net/npm/sortablejs@1.15.0/Sortable.min.js"></script>
+<script src="{{ url_for('static', filename='js/pages/home-layout.js') }}"></script>
 <script src="{{ url_for('static', filename='js/pages/statistics-2.js') }}"></script>
 
 <!-- Add JavaScript for external links modal -->

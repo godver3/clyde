@@ -821,6 +821,7 @@ def root():
                          home_sections=home_sections,
                          home_customized=home_customized,
                          home_registry=home_layout.registry_for_client(),
+                         home_width_labels=home_layout.WIDTH_LABELS,
                          stats=stats,
                          recently_aired=recently_aired,
                          airing_soon=airing_soon,
