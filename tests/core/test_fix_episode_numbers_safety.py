@@ -11,7 +11,7 @@ from unittest import mock
 import database  # noqa: F401  (app import order)
 
 
-def _db():
+def _db(tmp_path):
     conn = sqlite3.connect(':memory:', check_same_thread=False)
     conn.row_factory = sqlite3.Row
     conn.execute("""CREATE TABLE media_items (id INTEGER PRIMARY KEY, title TEXT, type TEXT, season_number INT,
@@ -28,15 +28,26 @@ def _db():
     ]
     for id_, title, s, e, f, imdb, genres in rows:
         conn.execute("INSERT INTO media_items (id, title, type, season_number, episode_number, filled_by_file, "
-                     "imdb_id, tmdb_id, genres) VALUES (?, ?, 'episode', ?, ?, ?, ?, ?, ?)",
+                     "imdb_id, tmdb_id, genres, state) VALUES (?, ?, 'episode', ?, ?, ?, ?, ?, ?, 'Collected')",
                      (id_, title, s, e, f, imdb, imdb, genres))
+    # Blacklisted: its file name is from a failed attempt, nothing to check
+    conn.execute("INSERT INTO media_items (id, title, type, season_number, episode_number, filled_by_file, imdb_id, "
+                 "state) VALUES (5, 'Dr Pol', 'episode', 23, 2, 'Dr_Pol_S23E03.mp4', 'tt_pol', 'Blacklisted')")
+    # Stale filled_by_file, but the symlink points at the right episode
+    target = tmp_path / 'High.Potential.S01E09.1080p.x265-ELiTE.mkv'
+    target.write_text('x')
+    link = tmp_path / 'High Potential - S01E09.mkv'
+    link.symlink_to(target)
+    conn.execute("INSERT INTO media_items (id, title, type, season_number, episode_number, filled_by_file, imdb_id, "
+                 "location_on_disk, state) VALUES (6, 'High Potential', 'episode', 1, 9, "
+                 "'High.Potential.2024-S01E08-Obsessed.mkv', 'tt_hp', ?, 'Collected')", (str(link),))
     return conn
 
 
-def test_only_real_mismatches_reported():
+def test_only_real_mismatches_reported(tmp_path):
     from flask import Flask
     from routes.debug_routes import duplicates as d
-    real = _db()
+    real = _db(tmp_path)
 
     class _Conn:  # the tool closes its connection; keep the in-memory DB alive
         def __getattr__(self, name):
@@ -52,6 +63,8 @@ def test_only_real_mismatches_reported():
     with mock.patch('database.core.get_db_connection', return_value=conn), \
             app.test_request_context(method='POST', data={'dry_run': 'on'}):
         data = view().get_json()
-    assert [m['title'] for m in data['mismatches']] == ['High Potential']
+    # only the real one: id 4 (E08 row with an E01 file); not the blacklisted
+    # Dr Pol row, not id 6 whose symlink is right despite a stale name
+    assert [m['id'] for m in data['mismatches']] == [4]
     assert data['skipped_custom_order'] == 1
     assert data['skipped_anime'] == 1

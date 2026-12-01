@@ -275,6 +275,7 @@ def fix_episode_numbers():
                    tmdb_id, imdb_id, collected_at, genres
             FROM media_items
             WHERE type = 'episode'
+            AND state = 'Collected'
             AND (
                 (filled_by_file IS NOT NULL AND filled_by_file != '')
                 OR (location_on_disk IS NOT NULL AND location_on_disk != '')
@@ -314,8 +315,19 @@ def fix_episode_numbers():
             db_season = ep['season_number']
             db_episode = ep['episode_number']
 
-            # Get filename with fallback logic
-            filename = ep['filled_by_file']
+            # The file the symlink actually points to first: filled_by_file can be a
+            # stale name from an earlier attempt that a season pack later replaced
+            # (High Potential S01E08 kept an S01E01 name while linked to S01E08).
+            filename = None
+            if ep['location_on_disk']:
+                try:
+                    import os
+                    if os.path.islink(ep['location_on_disk']):
+                        filename = os.path.basename(os.readlink(ep['location_on_disk']))
+                except OSError:
+                    filename = None
+            if not filename:
+                filename = ep['filled_by_file']
             if not filename:
                 # Fallback to location_basename
                 filename = ep['location_basename']
