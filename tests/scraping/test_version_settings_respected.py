@@ -177,6 +177,31 @@ class UpgradeHubLimits(unittest.TestCase):
         self.assertEqual(self._gate([dict(remux)], vs, runtime_minutes=120), [])
         self.assertEqual(self._gate([dict(remux)], vs), ['remux'])  # unknown runtime: not checked
 
+    def test_runtime_found_like_a_normal_scrape(self):
+        from database import zilean_upgrade as zu
+        import database.database_reading as dr
+        import metadata.metadata as md
+        zu._runtime_cache.clear()
+        with mock.patch.object(dr, 'get_episode_runtime', return_value=44.6) as ep, \
+                mock.patch.object(dr, 'get_movie_runtime', return_value=None), \
+                mock.patch.object(md, 'get_metadata', return_value={'runtime': 118}) as meta:
+            # own runtime wins
+            self.assertEqual(zu._item_runtime({'type': 'movie', 'tmdb_id': 1, 'runtime': 90}), 90)
+            # episode without one: the show's average episode runtime
+            self.assertEqual(zu._item_runtime({'type': 'episode', 'tmdb_id': 2, 'runtime': None}), 44)
+            # cached per show
+            zu._item_runtime({'type': 'episode', 'tmdb_id': 2})
+            self.assertEqual(ep.call_count, 1)
+            # movie the library doesn't know: metadata
+            self.assertEqual(zu._item_runtime({'type': 'movie', 'tmdb_id': 3, 'runtime': 0}), 118)
+            meta.assert_called_once()
+        zu._runtime_cache.clear()
+        with mock.patch.object(dr, 'get_movie_runtime', return_value=None), \
+                mock.patch.object(md, 'get_metadata', return_value={'runtime': 1}):
+            # nothing plausible anywhere (TVDB placeholder 1): skip the bitrate limit
+            self.assertIsNone(zu._item_runtime({'type': 'movie', 'tmdb_id': 4}))
+        zu._runtime_cache.clear()
+
     def test_foreign_only_release_penalised_in_upgrade_mode(self):
         from scraper.functions.rank_results import rank_result_key
         title = 'Movie.2020.GERMAN.1080p.BluRay.x264-GRP'

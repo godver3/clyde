@@ -440,6 +440,45 @@ def _ensure_parsed_info(results: List[Dict]) -> None:
             r['parsed_info'] = parse_torrent_info(r.get('title', ''), size=r.get('size'))
 
 
+_runtime_cache: Dict[Tuple[str, str], Optional[int]] = {}
+
+
+def _item_runtime(item: Dict) -> Optional[int]:
+    """Runtime in minutes for an item's bitrate check, found the way a normal scrape
+    finds it (scraper/functions/file_processing.get_media_info_for_bitrate): the
+    item's own runtime, else the library's (a movie's row / the show's average
+    episode runtime), else metadata. None when nothing knows it: a guessed runtime
+    would reject good releases at one end, so the bitrate limit is skipped instead.
+    Cached per (type, tmdb_id); the scan clears the cache when it starts.
+    """
+    from scraper.functions.file_processing import _plausible_runtime
+    own = _plausible_runtime(item.get('runtime'))
+    if own:
+        return own
+    is_episode = item.get('type') == 'episode'
+    tmdb_id = str(item.get('tmdb_id') or '')
+    imdb_id = item.get('imdb_id') or ''
+    key = ('episode' if is_episode else 'movie', tmdb_id or imdb_id)
+    if not key[1]:
+        return None
+    if key in _runtime_cache:
+        return _runtime_cache[key]
+    runtime = None
+    try:
+        from database.database_reading import get_movie_runtime, get_episode_runtime
+        if tmdb_id:
+            runtime = _plausible_runtime(get_episode_runtime(tmdb_id) if is_episode else get_movie_runtime(tmdb_id))
+        if runtime is None:
+            from metadata.metadata import get_metadata
+            meta = get_metadata(tmdb_id=tmdb_id or None, imdb_id=imdb_id or None,
+                                item_media_type='tv' if is_episode else 'movie') or {}
+            runtime = _plausible_runtime(meta.get('runtime'))
+    except Exception as e:
+        logger.debug(f"[UPGRADE_HUB] Runtime lookup failed for '{item.get('title')}': {e}")
+    _runtime_cache[key] = runtime
+    return runtime
+
+
 def _setting_float(version_settings: Dict, key: str, unlimited: float) -> float:
     """A numeric version setting; blank / None / 'inf' means `unlimited`."""
     value = version_settings.get(key)
@@ -1117,7 +1156,7 @@ def _scan_movie(item: Dict, zilean_instance: str, zilean_settings: Dict,
         item['title'], item.get('year'), None, None, 'movie', False, vs,
         size_bytes=_item_size_gb(item),
         genres_raw=item.get('genres') or '',
-        runtime_minutes=item.get('runtime'),
+        runtime_minutes=_item_runtime(item),
     )
     if not candidate_scored:
         return None
@@ -1194,7 +1233,7 @@ def _scan_episode(item: Dict, zilean_instance: str, zilean_settings: Dict,
         item['title'], item.get('year'), season, episode, 'episode', False, vs,
         size_bytes=_item_size_gb(item),
         genres_raw=item.get('genres') or '',
-        runtime_minutes=item.get('runtime'),
+        runtime_minutes=_item_runtime(item),
     )
     if not candidate_scored:
         return None
@@ -1296,7 +1335,7 @@ def _scan_season_pack(imdb_id: str, season_num: int, season_eps: List[Dict],
         season_num, None, 'episode', True, vs,
         size_bytes=_item_size_gb(sample),
         genres_raw=sample.get('genres') or '',
-        runtime_minutes=sample.get('runtime'),
+        runtime_minutes=_item_runtime(sample),
         pack_episodes=total_in_db,
     )
     if not scored_candidates:
@@ -1447,7 +1486,8 @@ def scan_for_upgrades(max_workers: int = 20, scan_limit: Optional[int] = None,
                    'season_number', 'episode_number', 'version',
                    'current_score', 'filled_by_file', 'location_on_disk', 'location_basename',
                    'state', 'genres', 'size', 'filled_by_torrent_id', 'release_date',
-                   'original_scraped_torrent_title', 'filled_by_title', 'runtime']
+                   'original_scraped_torrent_title', 'filled_by_title', 'runtime', 'tmdb_id']
+        _runtime_cache.clear()  # runtimes can appear after a premiere; look again each scan
         all_collected = [
             dict(row) for row in get_all_media_items(state='Collected', columns=columns)
             if row['imdb_id']
