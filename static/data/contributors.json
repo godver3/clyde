@@ -1,17 +1,17 @@
 {
-  "generated_at": "2026-11-29T00:56:27Z",
-  "source_ref": "origin/dev@c96b973a",
-  "total_commits": 2842,
+  "generated_at": "2026-12-01T05:16:52Z",
+  "source_ref": "HEAD@c37dfa86",
+  "total_commits": 3016,
   "first_commit_date": "2024-07-19",
-  "last_commit_date": "2026-11-28",
+  "last_commit_date": "2026-12-01",
   "totals": {
-    "commits": 2842,
+    "commits": 3016,
     "contributors": 11,
-    "ai_assisted": 881,
-    "lines_added": 1009928,
-    "lines_removed": 494597,
-    "prs_merged": 258,
-    "prs_opened": 258
+    "ai_assisted": 1050,
+    "lines_added": 1032523,
+    "lines_removed": 498185,
+    "prs_merged": 262,
+    "prs_opened": 262
   },
   "prs_source": "github",
   "eras": [
@@ -141,24 +141,24 @@
       "start": "2026-08-13",
       "end": null,
       "blurb": "Becoming Clyde",
-      "total_commits": 1032,
-      "ai_assisted": 864,
-      "lines_added": 302635,
-      "lines_removed": 227399,
-      "prs_merged": 108,
-      "prs_opened": 108,
+      "total_commits": 1206,
+      "ai_assisted": 1033,
+      "lines_added": 325230,
+      "lines_removed": 230987,
+      "prs_merged": 112,
+      "prs_opened": 112,
       "contributors": [
         {
           "name": "zab1996",
           "github": "zab1996",
-          "commits": 998,
+          "commits": 1172,
           "first": "2026-08-13",
-          "last": "2026-11-28",
-          "ai_assisted": 848,
-          "lines_added": 294764,
-          "lines_removed": 226826,
-          "prs_merged": 69,
-          "prs_opened": 105
+          "last": "2026-12-01",
+          "ai_assisted": 1017,
+          "lines_added": 317359,
+          "lines_removed": 230414,
+          "prs_merged": 73,
+          "prs_opened": 109
         },
         {
           "name": "Wesley",
@@ -264,14 +264,14 @@
       {
         "name": "zab1996",
         "github": "zab1996",
-        "commits": 998,
+        "commits": 1172,
         "first": "2026-08-13",
-        "last": "2026-11-28",
-        "ai_assisted": 848,
-        "lines_added": 294764,
-        "lines_removed": 226826,
-        "prs_merged": 69,
-        "prs_opened": 105
+        "last": "2026-12-01",
+        "ai_assisted": 1017,
+        "lines_added": 317359,
+        "lines_removed": 230414,
+        "prs_merged": 73,
+        "prs_opened": 109
       },
       {
         "name": "mash2k3",
@@ -625,19 +625,27 @@
     },
     {
       "month": "2026-11",
-      "total": 545,
-      "ai_assisted": 511,
+      "total": 718,
+      "ai_assisted": 679,
       "by": {
         "Yaknar": 1,
         "chefboyrdave21": 1,
-        "zab1996": 543
+        "zab1996": 716
+      }
+    },
+    {
+      "month": "2026-12",
+      "total": 1,
+      "ai_assisted": 1,
+      "by": {
+        "zab1996": 1
       }
     }
   ],
   "ai_models": [
     {
       "name": "Claude Opus 5.5",
-      "commits": 743
+      "commits": 908
     },
     {
       "name": "Claude Sonnet 5",
@@ -648,12 +656,12 @@
       "commits": 41
     },
     {
-      "name": "Claude Opus 5",
-      "commits": 14
+      "name": "Claude Sonnet 5.5",
+      "commits": 17
     },
     {
-      "name": "Claude Sonnet 5.5",
-      "commits": 13
+      "name": "Claude Opus 5",
+      "commits": 14
     },
     {
       "name": "Claude Opus 4.6",
