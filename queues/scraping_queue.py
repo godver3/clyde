@@ -116,6 +116,48 @@ def _aired_target(item, season, episode, item_identifier=''):
     return aired
 
 
+def scraping_sort_key(sort_order, content_source_priority, sort_by_release_date):
+    """Sort key for the scraping queue, as one key so no setting undoes another.
+
+    Order: forced items, then Content Source Priority, then Queue Sort Order
+    (Movies First / Episodes First), then release date newest first (when
+    enabled; unknown dates last), then each show's episodes by season/episode.
+    It used to be a chain of sorts ending in one keyed on (imdb_id, season,
+    episode), which re-sorted everything by IMDb ID and threw the earlier
+    orders away (Movies First did nothing here).
+    """
+    sources = [s.strip() for s in str(content_source_priority or '').split(',') if s.strip()]
+    source_rank = {s: i for i, s in enumerate(sources)}
+
+    def key(item):
+        is_episode = item.get('type') == 'episode'
+        if sort_order == "Movies First":
+            type_rank = 0 if item.get('type') == 'movie' else 1
+        elif sort_order == "Episodes First":
+            type_rank = 0 if is_episode else 1
+        else:
+            type_rank = 0
+        date_rank = 0
+        if sort_by_release_date:
+            date_rank = -date.min.toordinal()  # unknown dates last
+            raw = item.get('release_date')
+            if raw and raw != 'Unknown':
+                try:
+                    date_rank = -datetime.strptime(str(raw)[:10], '%Y-%m-%d').date().toordinal()
+                except ValueError:
+                    pass
+        return (
+            not item.get('force_priority', False),
+            source_rank.get(item.get('content_source', ''), len(sources)),
+            type_rank,
+            date_rank,
+            item.get('imdb_id') or '',
+            item.get('season_number') if is_episode and item.get('season_number') is not None else float('inf'),
+            item.get('episode_number') if is_episode and item.get('episode_number') is not None else float('inf'),
+        )
+    return key
+
+
 class ScrapingQueue:
     # How long an item waits after being deferred for a sibling in Adding
     DEFER_SECONDS = 60
@@ -212,65 +254,11 @@ class ScrapingQueue:
             pass
 
         # --- Sorting Logic (applied after synchronization) ---
-        # Get the queue sort order setting
-        sort_order = get_setting("Queue", "queue_sort_order", "None")
-        
-        # Get content source priority setting
-        content_source_priority = get_setting("Queue", "content_source_priority", "")
-        source_priority_list = [s.strip() for s in content_source_priority.split(',') if s.strip()]
-        
-        # First sort by content source priority
-        if source_priority_list:
-            def get_source_priority(item):
-                source = item.get('content_source', '')
-                try:
-                    # Sources in the priority list are ordered by their position
-                    # Sources not in the list go last (hence the len(source_priority_list))
-                    return source_priority_list.index(source) if source in source_priority_list else len(source_priority_list)
-                except ValueError:
-                    return len(source_priority_list)
-            
-            self.items.sort(key=get_source_priority)
-        
-        # Then apply type-based sorting if specified
-        if sort_order == "Movies First":
-            self.items.sort(key=lambda x: 0 if x['type'] == 'movie' else 1)
-        elif sort_order == "Episodes First":
-            self.items.sort(key=lambda x: 0 if x['type'] == 'episode' else 1)
-        # For "None", we keep the default order
-
-        # --- Secondary Sorting by Release Date ---
-        sort_by_release_date = get_setting("Queue", "sort_by_release_date_desc", False)
-        if sort_by_release_date:
-            def get_release_date_key(item):
-                release_date_str = item.get('release_date')
-                if release_date_str and release_date_str != 'Unknown':
-                    try:
-                        # Parse date and return it for sorting (newest first means reverse=True later)
-                        return datetime.strptime(release_date_str, '%Y-%m-%d').date()
-                    except ValueError:
-                        pass # Invalid date format, treat as unknown
-                # Assign a very old date to unknown/invalid dates to sort them last
-                return date.min
-
-            # Sort by release date, newest first. Unknown dates are handled by date.min
-            self.items.sort(key=get_release_date_key, reverse=True)
-
-        # Sort: Ensure episodes are processed in order (S/E ascending) within their priority groups
-        self.items.sort(key=lambda item: (
-            # Preserve primary sort orders (source priority, type, release date implicitly handled by sorting earlier)
-            # Then sort episodes explicitly by show/season/episode
-            item.get('imdb_id') or '', # Group by show, ensuring None becomes ''
-            item.get('season_number') if item.get('type') == 'episode' and item.get('season_number') is not None else float('inf'), # Sort episodes by season (handle None)
-            item.get('episode_number') if item.get('type') == 'episode' and item.get('episode_number') is not None else float('inf') # Then by episode number (handle None)
+        self.items.sort(key=scraping_sort_key(
+            get_setting("Queue", "queue_sort_order", "None"),
+            get_setting("Queue", "content_source_priority", ""),
+            get_setting("Queue", "sort_by_release_date_desc", False),
         ))
-
-        # --- Force Priority Sorting (NEW) ---
-        # This sort should be last to ensure forced items are at the very top,
-        # overriding other sorting criteria for their position at the front.
-        # Assumes force_priority is a boolean or integer (0/1).
-        # `not item.get('force_priority', False)` makes True values (forced) sort before False values.
-        self.items.sort(key=lambda item: not item.get('force_priority', False))
 
         # logging.info(f"[DEBUG_ITEM_{DEBUG_ITEM_ID_UPDATE}] After all sorting in ScrapingQueue.update():")
         if self.items:
