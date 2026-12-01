@@ -90,16 +90,17 @@ def migrate_clean_version_filter_keys():
 def migrate_clean_stale_scraper_keys_from_versions():
     """
     Remove stale per-scraper score keys from version configs that belong to
-    scrapers that have been disabled or fully removed. These keys look like
-    'TorrentioScraper_1', 'Prowlarr_2', etc. and are written by the scraper
-    priority UI. Valid version config keys are those defined in the version
-    schema plus 'display_name' and currently active scraper IDs.
+    scrapers that no longer exist. These keys look like 'TorrentioScraper_1',
+    'Prowlarr_2', etc. and are written by the scraper priority UI. Valid version
+    config keys are those defined in the version schema plus 'display_name' and
+    every configured scraper ID: a scraper that is only disabled keeps its
+    per-version priorities for when it's turned back on.
     """
     try:
         config = load_config()
         active_scraper_ids = {
             k for k, v in config.get('Scrapers', {}).items()
-            if isinstance(v, dict) and v.get('enabled', False)
+            if isinstance(v, dict)
         }
         valid_keys = (
             set(SETTINGS_SCHEMA.get('Scraping', {}).get('versions', {}).get('schema', {}).keys())

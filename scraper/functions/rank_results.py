@@ -121,15 +121,20 @@ def rank_result_key(
     except (TypeError, ValueError):
         audio_description_penalty_setting = 10000.0
 
-    # Upgrade Hub mode: size, bitrate, country and language are irrelevant when
-    # comparing quality upgrades — they cause REMUX files to be mis-scored and
-    # produce wildly inconsistent improvement percentages across items.
+    # The foreign-language penalty and extra-audio bonus are the version's language
+    # settings, so they keep their normal strength in upgrade mode: a release without
+    # the preferred audio must not count as an upgrade over one that has it.
+    audio_language_weight = language_weight
+
+    # Upgrade Hub mode: size, bitrate, country and title-language scores are
+    # irrelevant when comparing quality upgrades — they cause REMUX files to be
+    # mis-scored and produce wildly inconsistent improvement percentages across items.
+    # (Size and bitrate limits are still enforced as hard gates by the hub.)
     if upgrade_mode:
         size_weight = 0.0
         bitrate_weight = 0.0
         country_weight = 0.0
         language_weight = 0.0
-        foreign_language_penalty_setting = 0.0
 
     # Calculate base scores
     normalized_query = normalize_title(query).lower()
@@ -471,7 +476,7 @@ def rank_result_key(
             # track as an untagged Parasite release), not a dub.
             is_original_audio = bool(original_language) and original_language.lower() in audio_languages
             if not is_multi_audio and not is_original_audio:
-                foreign_language_penalty = -foreign_language_penalty_setting * language_weight
+                foreign_language_penalty = -foreign_language_penalty_setting * audio_language_weight
                 language_reason += f" - Penalty {foreign_language_penalty:.0f} for missing preferred language '{preferred_language_lower}' (audio {audio_languages})"
         # For a title whose original language isn't the preferred one (Squid Game is 'ko'),
         # an untagged release usually has only the original audio. Untagged releases stay
@@ -487,7 +492,7 @@ def rank_result_key(
         if original_language and original_language.lower() != preferred_language_lower:
             original_lower = original_language.lower()
             other_dubs = [l for l in audio_languages if l not in (preferred_language_lower, original_lower, 'multi')]
-            full_bonus = min(_EXTRA_AUDIO_BONUS_CAP, foreign_language_penalty_setting * language_weight)
+            full_bonus = min(_EXTRA_AUDIO_BONUS_CAP, foreign_language_penalty_setting * audio_language_weight)
             if preferred_language_lower in audio_languages or (_DUAL_AUDIO_RE.search(release_tags) and not other_dubs):
                 extra_audio_bonus = full_bonus
                 language_reason += f" + Bonus {extra_audio_bonus:.0f} for extra audio on a '{original_lower}' title (audio {audio_languages})"

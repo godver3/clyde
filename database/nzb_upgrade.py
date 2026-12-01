@@ -338,6 +338,7 @@ def scan_nzb_movie(item: Dict, pool_movie: List[Dict],
         item['title'], item.get('year'), None, None, 'movie', False, vs,
         size_bytes=_item_size_gb(item),
         genres_raw=item.get('genres') or '',
+        runtime_minutes=item.get('runtime'),
     )
     if not candidate_scored:
         return None
@@ -408,6 +409,7 @@ def scan_nzb_episode(item: Dict, pool_tv: List[Dict],
         item['title'], item.get('year'), season, episode, 'episode', False, vs,
         size_bytes=_item_size_gb(item),
         genres_raw=item.get('genres') or '',
+        runtime_minutes=item.get('runtime'),
     )
     if not candidate_scored:
         return None
@@ -507,6 +509,8 @@ def scan_nzb_season_pack(imdb_id: str, season_num: int, season_eps: List[Dict],
         season_num, None, 'episode', True, vs,
         size_bytes=_item_size_gb(sample),
         genres_raw=sample.get('genres') or '',
+        runtime_minutes=sample.get('runtime'),
+        pack_episodes=total_in_db,
     )
     if not scored_candidates:
         return None

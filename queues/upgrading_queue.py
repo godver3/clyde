@@ -724,7 +724,9 @@ class UpgradingQueue:
             except Exception as e:
                 logging.warning(f"Could not load version settings for '{version_name}': {e}")
                 version_settings = {}
-        
+        from queues.config_manager import apply_version_defaults
+        version_settings = apply_version_defaults(version_settings)
+
         # Get additional parameters for scoring
         query_title = item.get('title', '')
         query_year = item.get('year')

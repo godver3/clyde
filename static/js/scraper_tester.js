@@ -502,6 +502,7 @@ document.addEventListener('DOMContentLoaded', function() {
     
             // Set up modified input
             modifiedInput.id = `scraping-${version}-${key}`;
+            modifiedInput.dataset.key = key;
             modifiedInput.name = `Scraping.versions.${version}.${key}`;
             modifiedInput.className = 'settings-input';
     
@@ -1011,7 +1012,8 @@ document.addEventListener('DOMContentLoaded', function() {
     function getModifiedVersionSettings() {
         const settings = {};
         document.querySelectorAll('#modifiedSettings .settings-input').forEach(input => {
-            const settingKey = input.id.split('-')[2];
+            // The key is everything after 'scraping-<version>-'; version names may contain '-'.
+            const settingKey = input.dataset.key || input.id.split('-').slice(2).join('-');
             if (input.type === 'checkbox') {
                 settings[settingKey] = input.checked;
             } else if (input.type === 'select-one') {

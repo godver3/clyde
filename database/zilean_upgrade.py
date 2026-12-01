@@ -440,7 +440,20 @@ def _ensure_parsed_info(results: List[Dict]) -> None:
             r['parsed_info'] = parse_torrent_info(r.get('title', ''), size=r.get('size'))
 
 
-def _apply_version_hard_filters(candidates: List[Dict], version_settings: Dict) -> List[Dict]:
+def _setting_float(version_settings: Dict, key: str, unlimited: float) -> float:
+    """A numeric version setting; blank / None / 'inf' means `unlimited`."""
+    value = version_settings.get(key)
+    if value in (None, ''):
+        return unlimited
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return unlimited
+
+
+def _apply_version_hard_filters(candidates: List[Dict], version_settings: Dict,
+                                runtime_minutes: Optional[float] = None,
+                                pack_episodes: Optional[int] = None) -> List[Dict]:
     """
     Apply hard gates from version settings to upgrade candidates.
 
@@ -450,6 +463,9 @@ def _apply_version_hard_filters(candidates: List[Dict], version_settings: Dict) 
       - filter_out: reject candidates whose title/filename matches any excluded term.
       - filter_in: reject candidates whose title/filename matches none of the
         required terms.
+      - min/max size (per episode for a season pack: size / pack_episodes) and
+        min/max bitrate (from that size and runtime_minutes, when known), the same
+        limits a normal scrape enforces.
 
     preferred_filter_in / preferred_filter_out are *scoring* adjustments, not hard
     gates — they are already handled by rank_result_key() and are not applied here.
@@ -484,8 +500,20 @@ def _apply_version_hard_filters(candidates: List[Dict], version_settings: Dict) 
     filter_in_patterns  = [p for p, _ in filter_in_all]
     filter_out_patterns = [p for p, _ in filter_out_all]
 
+    min_size_gb = _setting_float(version_settings, 'min_size_gb', 0.0)
+    max_size_gb = _setting_float(version_settings, 'max_size_gb', float('inf'))
+    min_bitrate = _setting_float(version_settings, 'min_bitrate_mbps', 0.0)
+    max_bitrate = _setting_float(version_settings, 'max_bitrate_mbps', float('inf'))
+    try:
+        runtime = float(runtime_minutes or 0)
+    except (TypeError, ValueError):
+        runtime = 0.0
+    size_limited = min_size_gb > 0 or max_size_gb != float('inf')
+    bitrate_limited = runtime > 0 and (min_bitrate > 0 or max_bitrate != float('inf'))
+
     # Nothing to filter — skip the loop entirely (2160p/<= is the most permissive combination)
-    if not filter_in_patterns and not filter_out_patterns and max_resolution == '2160p' and resolution_wanted == '<=':
+    if (not filter_in_patterns and not filter_out_patterns and max_resolution == '2160p'
+            and resolution_wanted == '<=' and not size_limited and not bitrate_limited):
         return candidates
 
     kept = []
@@ -531,6 +559,30 @@ def _apply_version_hard_filters(candidates: List[Dict], version_settings: Dict) 
                     f"[UPGRADE_HUB] Hard filter: no filter_in pattern matched '{title_str}'"
                 )
                 continue
+
+        # 4. Size and bitrate limits (per episode for a season pack)
+        if size_limited or bitrate_limited:
+            try:
+                item_size = float(r.get('size') or 0)
+            except (TypeError, ValueError):
+                item_size = 0.0
+            if pack_episodes and pack_episodes > 1:
+                item_size /= pack_episodes
+            if size_limited and not (min_size_gb <= item_size <= max_size_gb):
+                logger.debug(
+                    f"[UPGRADE_HUB] Hard filter: size {item_size:.2f}GB outside "
+                    f"{min_size_gb}-{max_size_gb}GB for '{title_str}'"
+                )
+                continue
+            if bitrate_limited and item_size > 0:
+                from scraper.functions.file_processing import calculate_bitrate
+                mbps = calculate_bitrate(item_size, runtime) / 1000  # returns kbps, as in filter_results
+                if not (min_bitrate <= mbps <= max_bitrate):
+                    logger.debug(
+                        f"[UPGRADE_HUB] Hard filter: bitrate {mbps:.2f}Mbps outside "
+                        f"{min_bitrate}-{max_bitrate}Mbps for '{title_str}'"
+                    )
+                    continue
 
         kept.append(r)
 
@@ -623,6 +675,8 @@ def _score_results_with_current(
     version_settings: Dict,
     size_bytes: float = 0,
     genres_raw: str = '',
+    runtime_minutes: Optional[float] = None,
+    pack_episodes: Optional[int] = None,
 ) -> Tuple[float, List[Tuple[float, Dict]]]:
     """
     Score the current file AND all candidates in a single pool using the same
@@ -638,11 +692,12 @@ def _score_results_with_current(
     # Parse candidates first so resolution is available for hard filters.
     _ensure_parsed_info(list(candidates))
 
-    # Apply hard version filters before scoring: max_resolution, filter_in, filter_out.
+    # Apply hard version filters before scoring: resolution, filter_in/out, size, bitrate.
     # The current file is not a candidate so it is never filtered out.
     # preferred_filter_in / preferred_filter_out are scoring adjustments handled by
     # rank_result_key() and are intentionally not hard gates.
-    candidates = _apply_version_hard_filters(list(candidates), version_settings)
+    candidates = _apply_version_hard_filters(list(candidates), version_settings,
+                                             runtime_minutes=runtime_minutes, pack_episodes=pack_episodes)
 
     # Reject candidates that are the same release as the current file.
     # Normalize by lowercasing and stripping non-alphanumeric chars so that
@@ -1062,6 +1117,7 @@ def _scan_movie(item: Dict, zilean_instance: str, zilean_settings: Dict,
         item['title'], item.get('year'), None, None, 'movie', False, vs,
         size_bytes=_item_size_gb(item),
         genres_raw=item.get('genres') or '',
+        runtime_minutes=item.get('runtime'),
     )
     if not candidate_scored:
         return None
@@ -1138,6 +1194,7 @@ def _scan_episode(item: Dict, zilean_instance: str, zilean_settings: Dict,
         item['title'], item.get('year'), season, episode, 'episode', False, vs,
         size_bytes=_item_size_gb(item),
         genres_raw=item.get('genres') or '',
+        runtime_minutes=item.get('runtime'),
     )
     if not candidate_scored:
         return None
@@ -1239,6 +1296,8 @@ def _scan_season_pack(imdb_id: str, season_num: int, season_eps: List[Dict],
         season_num, None, 'episode', True, vs,
         size_bytes=_item_size_gb(sample),
         genres_raw=sample.get('genres') or '',
+        runtime_minutes=sample.get('runtime'),
+        pack_episodes=total_in_db,
     )
     if not scored_candidates:
         return None
@@ -1388,7 +1447,7 @@ def scan_for_upgrades(max_workers: int = 20, scan_limit: Optional[int] = None,
                    'season_number', 'episode_number', 'version',
                    'current_score', 'filled_by_file', 'location_on_disk', 'location_basename',
                    'state', 'genres', 'size', 'filled_by_torrent_id', 'release_date',
-                   'original_scraped_torrent_title', 'filled_by_title']
+                   'original_scraped_torrent_title', 'filled_by_title', 'runtime']
         all_collected = [
             dict(row) for row in get_all_media_items(state='Collected', columns=columns)
             if row['imdb_id']
