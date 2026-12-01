@@ -26,9 +26,9 @@ SECTIONS = {
         },
         "sleep_duration_minutes": {
              "type": "integer",
-             "description": "Duration in minutes an item sleeps before the next wake attempt",
+             "description": "Duration in minutes an item sleeps before the next wake attempt (minimum 10; it grows after repeated wakes)",
              "default": 30,
-             "min": 1
+             "min": 10
          },
         "blacklist_final_scrape_delay_hours": {
             "type": "integer",
