@@ -1,8 +1,8 @@
 // Clyde 1.0 one-time contributors/credits popup.
 // GET /base/api/credits -> {success, show, version, data}; POST /base/api/credits/seen when auto-opened (retried on close).
 // The "Credits" nav link opens it with ?force=1 and does not post "seen".
-// Charts are plain inline SVG/HTML (no libraries). v2 fields (timeline, milestones, totals, ai_models,
-// per-contributor ai_assisted / lines_* / prs_merged) are optional: older JSON still renders.
+// Charts are plain inline SVG/HTML (no libraries). v2 fields (timeline, milestones, totals,
+// per-contributor lines_* / prs_merged) are optional: older JSON still renders.
 (function () {
     'use strict';
 
@@ -98,12 +98,7 @@
     }
 
     function anyV2(list) {
-        return (list || []).some(function (c) { return has(c.lines_added) || has(c.prs_merged) || has(c.ai_assisted); });
-    }
-
-    function legend(showAi) {
-        return '<div class="credits-legend"><span><i class="credits-sw credits-sw-human"></i>Human-authored</span>' +
-            (showAi ? '<span><i class="credits-sw credits-sw-ai"></i>AI-assisted</span>' : '') + '</div>';
+        return (list || []).some(function (c) { return has(c.lines_added) || has(c.prs_merged); });
     }
 
     function metaLine(c, v2) {
@@ -117,7 +112,7 @@
                 : esc(num(c.prs_merged)) + ' ' + plural(n0(c.prs_merged), 'PR') + ' merged') + '</span>';
     }
 
-    // list: contributors; metric: key in METRICS; opts.highlight => top 3 styling; opts.stacked => human/AI split on commits
+    // list: contributors; metric: key in METRICS; opts.highlight => top 3 styling
     function contributorList(list, metric, opts) {
         opts = opts || {};
         var M = METRICS[metric] || METRICS.commits;
@@ -132,16 +127,13 @@
             var val = M.val(c);
             var pct = Math.max(2, Math.round((val / max) * 100));
             var top = opts.highlight && i < 3 ? ' credits-top credits-top-' + (i + 1) : '';
-            var ai = metric === 'commits' && opts.stacked ? Math.min(n0(c.ai_assisted), val) : 0;
-            var segs = '<span class="credits-seg credits-seg-human" style="flex-grow:' + (val - ai) + '"></span>' +
-                (ai > 0 ? '<span class="credits-seg credits-seg-ai" style="flex-grow:' + ai + '"></span>' : '');
-            var tip = metric === 'commits' && has(c.ai_assisted) ? ' title="' + esc(num(c.ai_assisted)) + ' AI-assisted"' : '';
+            var segs = '<span class="credits-seg credits-seg-human" style="flex-grow:1"></span>';
             return '<li class="credits-row' + top + '" style="--i:' + i + '">' +
                 '<span class="credits-rank">' + (i + 1) + '</span>' + avatar(c) +
                 '<span class="credits-row-main"><span class="credits-row-top">' + who(c) +
                 '<span class="credits-count">' + esc(metric === 'lines' ? compact(val) : num(val)) +
                 ' <small>' + esc(plural(val, M.unit)) + '</small></span></span>' +
-                '<span class="credits-bar"' + tip + '><span class="credits-bar-fill" style="width:' + pct + '%">' + segs + '</span></span>' +
+                '<span class="credits-bar"><span class="credits-bar-fill" style="width:' + pct + '%">' + segs + '</span></span>' +
                 metaLine(c, v2) + '</span></li>';
         }).join('') + '</ol>';
     }
@@ -154,7 +146,7 @@
         return 0;
     }
 
-    // Columns of commits per month (era coloured, AI-assisted share overlaid). HTML overlays carry the text so it
+    // Columns of commits per month (era coloured). HTML overlays carry the text so it
     // stays readable on narrow screens; the SVG just stretches.
     function columnsChart(months, eras, o) {
         o = o || {};
@@ -176,14 +168,12 @@
             }
         }
         months.forEach(function (m, i) {
-            var t = n0(m.total), a = Math.min(n0(m.ai_assisted), t);
+            var t = n0(m.total);
             var h = t / max * (H - (o.bands ? 16 : 4)), x = i * step + (step - bw) / 2;
-            var tipText = fmtMonth(m.month) + ': ' + num(t) + ' ' + plural(t, 'commit') + (a ? ' (' + num(a) + ' AI-assisted)' : '');
+            var tipText = fmtMonth(m.month) + ': ' + num(t) + ' ' + plural(t, 'commit');
             cols += '<g class="credits-col ' + eraClass(eras[idx[i]], idx[i]) + '" style="animation-delay:' + (i * 18) + 'ms">' +
                 '<rect class="credits-col-bar" x="' + x.toFixed(2) + '" y="' + (H - h).toFixed(2) + '" width="' + bw.toFixed(2) +
                 '" height="' + Math.max(h, t ? 1 : 0).toFixed(2) + '" rx="1"/>' +
-                (a ? '<rect class="credits-col-ai" x="' + x.toFixed(2) + '" y="' + (H - a / max * (H - (o.bands ? 16 : 4))).toFixed(2) +
-                    '" width="' + bw.toFixed(2) + '" height="' + (a / max * (H - (o.bands ? 16 : 4))).toFixed(2) + '"/>' : '') +
                 '<title>' + esc(tipText) + '</title></g>';
         });
         var axis = '';
@@ -203,29 +193,6 @@
             bands + cols + '</svg>' + labels + '</div><div class="credits-axis">' + axis + '</div></div>';
     }
 
-    function donut(models) {
-        models = (models || []).filter(function (m) { return n0(m.commits) > 0; });
-        if (!models.length) return '';
-        var shown = models.slice(0, 5), rest = models.slice(5);
-        if (rest.length) shown.push({ name: 'Other', commits: rest.reduce(function (s, m) { return s + n0(m.commits); }, 0) });
-        var total = shown.reduce(function (s, m) { return s + n0(m.commits); }, 0);
-        var R = 42, C = 2 * Math.PI * R, off = 0, arcs = '', leg = '';
-        shown.forEach(function (m, i) {
-            var frac = n0(m.commits) / total, len = frac * C;
-            arcs += '<circle class="credits-arc credits-m' + i + '" cx="60" cy="60" r="' + R + '" stroke-dasharray="' +
-                Math.max(len - 1, 0.01).toFixed(2) + ' ' + (C - Math.max(len - 1, 0.01)).toFixed(2) + '" stroke-dashoffset="' +
-                (-off).toFixed(2) + '" style="animation-delay:' + (i * 90) + 'ms"><title>' + esc(m.name) + ': ' + esc(num(m.commits)) + '</title></circle>';
-            off += len;
-            leg += '<li><i class="credits-sw credits-swm' + i + '"></i><span class="credits-leg-name">' + esc(m.name) +
-                '</span><span class="credits-leg-val">' + esc(num(m.commits)) + ' <small>(' + Math.round(frac * 100) + '%)</small></span></li>';
-        });
-        return '<div class="credits-donut-wrap"><svg class="credits-donut" viewBox="0 0 120 120" role="img" aria-label="AI models">' +
-            '<circle class="credits-arc-bg" cx="60" cy="60" r="' + R + '"/>' + arcs +
-            '<text x="60" y="58" text-anchor="middle" class="credits-donut-n">' + esc(compact(total)) + '</text>' +
-            '<text x="60" y="73" text-anchor="middle" class="credits-donut-l">AI co-authors</text></svg>' +
-            '<ul class="credits-donut-legend">' + leg + '</ul></div>';
-    }
-
     function chips(items) {
         items = items.filter(Boolean);
         if (!items.length) return '';
@@ -241,8 +208,6 @@
         return { count: count, text: text, label: label, dec: o.dec, compact: o.compact, suffix: o.suffix };
     }
 
-    function pct(a, b) { return b > 0 ? a / b * 100 : 0; }
-
     // ---------- pages ----------
     function buildPages(data, version) {
         var pages = [];
@@ -252,8 +217,6 @@
         var totals = data.totals || {};
         var totalCommits = n0(has(totals.commits) ? totals.commits : data.total_commits);
         var v2 = anyV2(allTime);
-        var aiTotal = n0(totals.ai_assisted);
-        if (!has(totals.ai_assisted) && v2) aiTotal = allTime.reduce(function (s, c) { return s + n0(c.ai_assisted); }, 0);
 
         // 1. Intro
         var contribCount = has(totals.contributors) ? totals.contributors : allTime.length;
@@ -264,10 +227,6 @@
             var lines = n0(totals.lines_added) + n0(totals.lines_removed);
             chipList.push(chip(lines, compact(lines), 'lines changed', { compact: true }));
         }
-        if (has(totals.ai_assisted) && totalCommits > 0) {
-            var p = pct(aiTotal, totalCommits);
-            chipList.push(chip(p, p.toFixed(1) + '%', 'AI-assisted', { dec: 1, suffix: '%' }));
-        }
         var range = data.first_commit_date ? 'Since ' + fmtDate(data.first_commit_date) : '';
         pages.push({
             title: 'Clyde 1.0',
@@ -277,7 +236,7 @@
                 chips(chipList) + columnsChart(timeline, eras, { bands: true }) +
                 (timeline.length ? '<div class="credits-legend">' + eras.map(function (e, i) {
                     return '<span><i class="credits-sw ' + eraClass(e, i) + ' credits-sw-era"></i>' + esc(e.title || e.id) + '</span>';
-                }).join('') + (v2 ? '<span><i class="credits-sw credits-sw-ai"></i>AI-assisted</span>' : '') + '</div>' : '') +
+                }).join('') + '</div>' : '') +
                 '<p class="credits-lead">Clyde has been built by a lot of people over a lot of years. Take a minute to see who got it here.</p>'
         });
 
@@ -317,11 +276,6 @@
                 var l = n0(era.lines_added) + n0(era.lines_removed);
                 eraChips.push(chip(l, compact(l), 'lines changed', { compact: true }));
             }
-            if (has(era.ai_assisted) && n0(era.total_commits) > 0) {
-                var ap = pct(n0(era.ai_assisted), n0(era.total_commits));
-                eraChips.push(chip(ap, ap.toFixed(1) + '%', 'AI-assisted', { dec: 1, suffix: '%' }));
-            }
-            var eraV2 = anyV2(era.contributors);
             pages.push({
                 title: era.title || 'Era',
                 html: '<div class="' + eraClass(era, ei) + '"><div class="credits-era-head">' +
@@ -330,7 +284,7 @@
                     '<div class="credits-era-dates">' + esc(fmtDate(era.start)) + ' \u2013 ' + esc(end) + '</div>' +
                     (era.blurb ? '<p class="credits-blurb">' + esc(era.blurb) + '</p>' : '') + '</div>' +
                     chips(eraChips) + (slice.length > 1 ? columnsChart(slice, eras, { small: true, edges: true }) : '') +
-                    (eraV2 ? legend(true) : '') + contributorList(era.contributors, 'commits', { stacked: true }) + '</div>'
+                    contributorList(era.contributors, 'commits') + '</div>'
             });
         });
 
@@ -347,14 +301,10 @@
             return '<button type="button" class="credits-tab' + (k === state.tab ? ' active' : '') + '" role="tab" data-tab="' + k +
                 '" aria-selected="' + (k === state.tab) + '">' + esc(METRICS[k].label) + '</button>';
         }).join('') + '</div>' : '';
-        var models = data.ai_models || [];
         return '<h4 class="credits-era-title">Where we are now</h4>' +
             '<p class="credits-blurb">Everyone who has contributed, ranked across all eras.' +
             (v2 ? ' Switch tabs: a few big commits are not the only way to move Clyde forward.' : '') + '</p>' + tabs +
-            '<div id="creditsLb">' + (v2 && state.tab === 'commits' ? legend(true) : '') +
-            contributorList(allTime, state.tab, { highlight: true, stacked: true }) + '</div>' +
-            (models.length ? '<h5 class="credits-sub">Built with help from</h5>' + donut(models) : '') +
-            (v2 ? '<p class="credits-foot">AI-assisted counts only commits tagged with an AI co-author trailer, so untagged AI help isn\u2019t counted.</p>' : '');
+            '<div id="creditsLb">' + contributorList(allTime, state.tab, { highlight: true }) + '</div>';
     }
 
     // ---------- rendering ----------
@@ -398,8 +348,7 @@
         var allTime = (state.data.all_time && state.data.all_time.contributors) || [];
         var lb = $('creditsLb');
         if (!lb) return;
-        lb.innerHTML = (state.tab === 'commits' ? legend(true) : '') +
-            contributorList(allTime, state.tab, { highlight: true, stacked: true });
+        lb.innerHTML = contributorList(allTime, state.tab, { highlight: true });
         wireAvatars(lb);
         document.querySelectorAll('.credits-tab').forEach(function (t) {
             var on = t.getAttribute('data-tab') === state.tab;

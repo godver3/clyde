@@ -118,12 +118,6 @@ ERAS = [
     },
 ]
 
-# --- AI assistance ----------------------------------------------------------
-# A commit is "AI-assisted" only when a Co-authored-by trailer records it.
-# Untagged AI help is not (and cannot be) counted.
-AI_TRAILER_RE = re.compile(r"claude|anthropic|cursor|copilot|codex|gpt|gemini|openai", re.I)
-_COAUTHOR_RE = re.compile(r"^[ \t]*co-authored-by:[ \t]*(.+?)[ \t]*$", re.I | re.M)
-
 # --- Line-count noise -------------------------------------------------------
 # Paths whose changes are not counted in lines_added / lines_removed:
 # committed logs, databases, pickles, data dumps, minified bundles, lockfiles.
@@ -206,27 +200,6 @@ def is_noise(path):
     return len(parts) == 1 and any(fnmatch.fnmatchcase(base, pat) for pat in NOISE_ROOT_PATTERNS)
 
 
-_MODEL_CONTEXT_RE = re.compile(r"\s*\([^)]*context[^)]*\)", re.I)
-
-
-def normalize_model(trailer):
-    """'Claude Opus 5 (1M context) <noreply@anthropic.com>' -> 'Claude Opus 5'."""
-    name = re.sub(r"<[^>]*>", "", trailer)
-    name = _MODEL_CONTEXT_RE.sub("", name)
-    return " ".join(name.replace('"', "").replace("'", "").split())
-
-
-def ai_models_in(message):
-    """Normalized names of AI co-authors recorded in a commit message (deduplicated)."""
-    found = []
-    for value in _COAUTHOR_RE.findall(message):
-        if AI_TRAILER_RE.search(value):
-            name = normalize_model(value)
-            if name and name not in found:
-                found.append(name)
-    return found
-
-
 _RS, _GS = "\x1e", "\x1d"
 
 
@@ -288,7 +261,7 @@ def _bucket(people, key, name, github, date):
     if p is None:
         p = people[key] = {
             "name": name, "github": github, "commits": 0, "first": date, "last": date,
-            "ai_assisted": 0, "lines_added": 0, "lines_removed": 0, "prs_merged": 0, "prs_opened": 0,
+            "lines_added": 0, "lines_removed": 0, "prs_merged": 0, "prs_opened": 0,
         }
     if date < p["first"]:
         p["first"] = date
@@ -329,7 +302,6 @@ def build_timeline(monthly, first, last):
         {
             "month": month,
             "total": monthly.get(month, {}).get("total", 0),
-            "ai_assisted": monthly.get(month, {}).get("ai_assisted", 0),
             "by": dict(sorted(monthly.get(month, {}).get("by", {}).items())),
         }
         for month in _month_range(first, last)
@@ -401,7 +373,6 @@ def build(ref, commits=None, prs=None):
     era_totals = {e["id"]: collections.Counter() for e in ERAS}
     totals = collections.Counter()
     monthly = {}
-    models = collections.Counter()
     dates = []
     for c in commits:
         if is_bot(c["name"], c["email"]):
@@ -420,29 +391,22 @@ def build(ref, commits=None, prs=None):
                 if era_id:
                     era_totals[era_id]["prs_merged"] += 1
             continue
-        ai = ai_models_in(c["message"])
         dates.append(date)
-        month = monthly.setdefault(date[:7], {"total": 0, "ai_assisted": 0, "by": {}})
+        month = monthly.setdefault(date[:7], {"total": 0, "by": {}})
         month["total"] += 1
         month["by"][display] = month["by"].get(display, 0) + 1
         totals["commits"] += 1
         totals["lines_added"] += c["added"]
         totals["lines_removed"] += c["removed"]
-        if ai:
-            totals["ai_assisted"] += 1
-            month["ai_assisted"] += 1
-            models.update(ai)
         for t in targets:
             t["commits"] += 1
             t["lines_added"] += c["added"]
             t["lines_removed"] += c["removed"]
-            t["ai_assisted"] += 1 if ai else 0
         if era_id:
             et = era_totals[era_id]
             et["commits"] += 1
             et["lines_added"] += c["added"]
             et["lines_removed"] += c["removed"]
-            et["ai_assisted"] += 1 if ai else 0
     if prs is not None:
         apply_github_prs(prs, all_people, era_people, era_totals, totals)
     first, last = (min(dates), max(dates)) if dates else (None, None)
@@ -454,7 +418,7 @@ def build(ref, commits=None, prs=None):
         "total_commits": totals["commits"],
         "first_commit_date": first,
         "last_commit_date": last,
-        "totals": {k: totals[k] for k in ("commits", "contributors", "ai_assisted", "lines_added", "lines_removed", "prs_merged", "prs_opened")},
+        "totals": {k: totals[k] for k in ("commits", "contributors", "lines_added", "lines_removed", "prs_merged", "prs_opened")},
         "prs_source": "github" if prs is not None else "git",
         "eras": [
             {
@@ -466,7 +430,6 @@ def build(ref, commits=None, prs=None):
                 "end": e["end"],
                 "blurb": e["blurb"],
                 "total_commits": era_totals[e["id"]]["commits"],
-                "ai_assisted": era_totals[e["id"]]["ai_assisted"],
                 "lines_added": era_totals[e["id"]]["lines_added"],
                 "lines_removed": era_totals[e["id"]]["lines_removed"],
                 "prs_merged": era_totals[e["id"]]["prs_merged"],
@@ -477,7 +440,6 @@ def build(ref, commits=None, prs=None):
         ],
         "all_time": {"contributors": all_list},
         "timeline": build_timeline(monthly, first, last),
-        "ai_models": [{"name": n, "commits": k} for n, k in sorted(models.items(), key=lambda kv: (-kv[1], kv[0]))],
         "milestones": MILESTONES,
     }
 

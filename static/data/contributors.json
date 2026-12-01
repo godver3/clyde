@@ -1,15 +1,14 @@
 {
-  "generated_at": "2026-12-01T05:16:52Z",
-  "source_ref": "HEAD@c37dfa86",
-  "total_commits": 3016,
+  "generated_at": "2026-12-01T23:48:54Z",
+  "source_ref": "HEAD@1fa200c4",
+  "total_commits": 3026,
   "first_commit_date": "2024-07-19",
   "last_commit_date": "2026-12-01",
   "totals": {
-    "commits": 3016,
+    "commits": 3026,
     "contributors": 11,
-    "ai_assisted": 1050,
-    "lines_added": 1032523,
-    "lines_removed": 498185,
+    "lines_added": 1033539,
+    "lines_removed": 498351,
     "prs_merged": 262,
     "prs_opened": 262
   },
@@ -24,7 +23,6 @@
       "end": "2025-11-30",
       "blurb": "Where it all began: a terminal program that grew a web UI within a week",
       "total_commits": 1678,
-      "ai_assisted": 0,
       "lines_added": 402360,
       "lines_removed": 214216,
       "prs_merged": 47,
@@ -36,7 +34,6 @@
           "commits": 1624,
           "first": "2024-07-19",
           "last": "2025-10-20",
-          "ai_assisted": 0,
           "lines_added": 396501,
           "lines_removed": 212818,
           "prs_merged": 47,
@@ -48,7 +45,6 @@
           "commits": 53,
           "first": "2024-08-07",
           "last": "2025-03-22",
-          "ai_assisted": 0,
           "lines_added": 5371,
           "lines_removed": 1388,
           "prs_merged": 0,
@@ -60,7 +56,6 @@
           "commits": 1,
           "first": "2025-02-03",
           "last": "2025-02-03",
-          "ai_assisted": 0,
           "lines_added": 488,
           "lines_removed": 10,
           "prs_merged": 0,
@@ -77,7 +72,6 @@
       "end": "2026-08-12",
       "blurb": "Keeping the lights on",
       "total_commits": 132,
-      "ai_assisted": 17,
       "lines_added": 304933,
       "lines_removed": 52982,
       "prs_merged": 103,
@@ -89,7 +83,6 @@
           "commits": 92,
           "first": "2025-12-22",
           "last": "2026-08-10",
-          "ai_assisted": 2,
           "lines_added": 293882,
           "lines_removed": 43251,
           "prs_merged": 102,
@@ -101,7 +94,6 @@
           "commits": 17,
           "first": "2025-12-24",
           "last": "2026-02-25",
-          "ai_assisted": 15,
           "lines_added": 5580,
           "lines_removed": 9146,
           "prs_merged": 1,
@@ -113,7 +105,6 @@
           "commits": 16,
           "first": "2026-02-12",
           "last": "2026-02-14",
-          "ai_assisted": 0,
           "lines_added": 4094,
           "lines_removed": 431,
           "prs_merged": 0,
@@ -125,7 +116,6 @@
           "commits": 7,
           "first": "2026-06-16",
           "last": "2026-06-17",
-          "ai_assisted": 0,
           "lines_added": 1377,
           "lines_removed": 154,
           "prs_merged": 0,
@@ -141,22 +131,20 @@
       "start": "2026-08-13",
       "end": null,
       "blurb": "Becoming Clyde",
-      "total_commits": 1206,
-      "ai_assisted": 1033,
-      "lines_added": 325230,
-      "lines_removed": 230987,
+      "total_commits": 1216,
+      "lines_added": 326246,
+      "lines_removed": 231153,
       "prs_merged": 112,
       "prs_opened": 112,
       "contributors": [
         {
           "name": "zab1996",
           "github": "zab1996",
-          "commits": 1172,
+          "commits": 1182,
           "first": "2026-08-13",
           "last": "2026-12-01",
-          "ai_assisted": 1017,
-          "lines_added": 317359,
-          "lines_removed": 230414,
+          "lines_added": 318375,
+          "lines_removed": 230580,
           "prs_merged": 73,
           "prs_opened": 109
         },
@@ -166,7 +154,6 @@
           "commits": 18,
           "first": "2026-08-30",
           "last": "2026-09-02",
-          "ai_assisted": 14,
           "lines_added": 6107,
           "lines_removed": 443,
           "prs_merged": 0,
@@ -178,7 +165,6 @@
           "commits": 7,
           "first": "2026-09-21",
           "last": "2026-09-22",
-          "ai_assisted": 0,
           "lines_added": 144,
           "lines_removed": 8,
           "prs_merged": 0,
@@ -190,7 +176,6 @@
           "commits": 3,
           "first": "2026-09-05",
           "last": "2026-10-04",
-          "ai_assisted": 0,
           "lines_added": 852,
           "lines_removed": 103,
           "prs_merged": 0,
@@ -202,7 +187,6 @@
           "commits": 2,
           "first": "2026-09-01",
           "last": "2026-10-22",
-          "ai_assisted": 1,
           "lines_added": 10,
           "lines_removed": 3,
           "prs_merged": 11,
@@ -214,7 +198,6 @@
           "commits": 2,
           "first": "2026-10-01",
           "last": "2026-11-09",
-          "ai_assisted": 1,
           "lines_added": 8,
           "lines_removed": 5,
           "prs_merged": 0,
@@ -226,7 +209,6 @@
           "commits": 1,
           "first": "2026-08-16",
           "last": "2026-10-05",
-          "ai_assisted": 0,
           "lines_added": 1,
           "lines_removed": 1,
           "prs_merged": 28,
@@ -238,7 +220,6 @@
           "commits": 1,
           "first": "2026-11-12",
           "last": "2026-11-12",
-          "ai_assisted": 0,
           "lines_added": 749,
           "lines_removed": 10,
           "prs_merged": 0,
@@ -255,7 +236,6 @@
         "commits": 1643,
         "first": "2024-07-19",
         "last": "2026-10-22",
-        "ai_assisted": 16,
         "lines_added": 402091,
         "lines_removed": 221967,
         "prs_merged": 59,
@@ -264,12 +244,11 @@
       {
         "name": "zab1996",
         "github": "zab1996",
-        "commits": 1172,
+        "commits": 1182,
         "first": "2026-08-13",
         "last": "2026-12-01",
-        "ai_assisted": 1017,
-        "lines_added": 317359,
-        "lines_removed": 230414,
+        "lines_added": 318375,
+        "lines_removed": 230580,
         "prs_merged": 73,
         "prs_opened": 109
       },
@@ -279,7 +258,6 @@
         "commits": 146,
         "first": "2024-08-07",
         "last": "2026-10-05",
-        "ai_assisted": 2,
         "lines_added": 299254,
         "lines_removed": 44640,
         "prs_merged": 130,
@@ -291,7 +269,6 @@
         "commits": 18,
         "first": "2026-08-30",
         "last": "2026-09-02",
-        "ai_assisted": 14,
         "lines_added": 6107,
         "lines_removed": 443,
         "prs_merged": 0,
@@ -303,7 +280,6 @@
         "commits": 16,
         "first": "2026-02-12",
         "last": "2026-02-14",
-        "ai_assisted": 0,
         "lines_added": 4094,
         "lines_removed": 431,
         "prs_merged": 0,
@@ -315,7 +291,6 @@
         "commits": 7,
         "first": "2026-06-16",
         "last": "2026-06-17",
-        "ai_assisted": 0,
         "lines_added": 1377,
         "lines_removed": 154,
         "prs_merged": 0,
@@ -327,7 +302,6 @@
         "commits": 7,
         "first": "2026-09-21",
         "last": "2026-09-22",
-        "ai_assisted": 0,
         "lines_added": 144,
         "lines_removed": 8,
         "prs_merged": 0,
@@ -339,7 +313,6 @@
         "commits": 3,
         "first": "2026-09-05",
         "last": "2026-10-04",
-        "ai_assisted": 0,
         "lines_added": 852,
         "lines_removed": 103,
         "prs_merged": 0,
@@ -351,7 +324,6 @@
         "commits": 2,
         "first": "2026-10-01",
         "last": "2026-11-09",
-        "ai_assisted": 1,
         "lines_added": 8,
         "lines_removed": 5,
         "prs_merged": 0,
@@ -363,7 +335,6 @@
         "commits": 1,
         "first": "2025-02-03",
         "last": "2025-02-03",
-        "ai_assisted": 0,
         "lines_added": 488,
         "lines_removed": 10,
         "prs_merged": 0,
@@ -375,7 +346,6 @@
         "commits": 1,
         "first": "2026-11-12",
         "last": "2026-11-12",
-        "ai_assisted": 0,
         "lines_added": 749,
         "lines_removed": 10,
         "prs_merged": 0,
@@ -387,7 +357,6 @@
     {
       "month": "2024-07",
       "total": 79,
-      "ai_assisted": 0,
       "by": {
         "godver3": 79
       }
@@ -395,7 +364,6 @@
     {
       "month": "2024-08",
       "total": 518,
-      "ai_assisted": 0,
       "by": {
         "godver3": 490,
         "mash2k3": 28
@@ -404,7 +372,6 @@
     {
       "month": "2024-09",
       "total": 460,
-      "ai_assisted": 0,
       "by": {
         "godver3": 438,
         "mash2k3": 22
@@ -413,7 +380,6 @@
     {
       "month": "2024-10",
       "total": 64,
-      "ai_assisted": 0,
       "by": {
         "godver3": 64
       }
@@ -421,13 +387,11 @@
     {
       "month": "2024-11",
       "total": 0,
-      "ai_assisted": 0,
       "by": {}
     },
     {
       "month": "2024-12",
       "total": 145,
-      "ai_assisted": 0,
       "by": {
         "godver3": 143,
         "mash2k3": 2
@@ -436,7 +400,6 @@
     {
       "month": "2025-01",
       "total": 146,
-      "ai_assisted": 0,
       "by": {
         "godver3": 146
       }
@@ -444,7 +407,6 @@
     {
       "month": "2025-02",
       "total": 60,
-      "ai_assisted": 0,
       "by": {
         "BIVEM": 1,
         "godver3": 59
@@ -453,7 +415,6 @@
     {
       "month": "2025-03",
       "total": 68,
-      "ai_assisted": 0,
       "by": {
         "godver3": 67,
         "mash2k3": 1
@@ -462,7 +423,6 @@
     {
       "month": "2025-04",
       "total": 31,
-      "ai_assisted": 0,
       "by": {
         "godver3": 31
       }
@@ -470,7 +430,6 @@
     {
       "month": "2025-05",
       "total": 38,
-      "ai_assisted": 0,
       "by": {
         "godver3": 38
       }
@@ -478,7 +437,6 @@
     {
       "month": "2025-06",
       "total": 21,
-      "ai_assisted": 0,
       "by": {
         "godver3": 21
       }
@@ -486,7 +444,6 @@
     {
       "month": "2025-07",
       "total": 22,
-      "ai_assisted": 0,
       "by": {
         "godver3": 22
       }
@@ -494,7 +451,6 @@
     {
       "month": "2025-08",
       "total": 17,
-      "ai_assisted": 0,
       "by": {
         "godver3": 17
       }
@@ -502,7 +458,6 @@
     {
       "month": "2025-09",
       "total": 8,
-      "ai_assisted": 0,
       "by": {
         "godver3": 8
       }
@@ -510,7 +465,6 @@
     {
       "month": "2025-10",
       "total": 1,
-      "ai_assisted": 0,
       "by": {
         "godver3": 1
       }
@@ -518,13 +472,11 @@
     {
       "month": "2025-11",
       "total": 0,
-      "ai_assisted": 0,
       "by": {}
     },
     {
       "month": "2025-12",
       "total": 6,
-      "ai_assisted": 1,
       "by": {
         "godver3": 1,
         "mash2k3": 5
@@ -533,7 +485,6 @@
     {
       "month": "2026-01",
       "total": 11,
-      "ai_assisted": 2,
       "by": {
         "godver3": 2,
         "mash2k3": 9
@@ -542,7 +493,6 @@
     {
       "month": "2026-02",
       "total": 55,
-      "ai_assisted": 12,
       "by": {
         "Wiz1991": 16,
         "godver3": 14,
@@ -552,7 +502,6 @@
     {
       "month": "2026-03",
       "total": 16,
-      "ai_assisted": 2,
       "by": {
         "mash2k3": 16
       }
@@ -560,7 +509,6 @@
     {
       "month": "2026-04",
       "total": 10,
-      "ai_assisted": 0,
       "by": {
         "mash2k3": 10
       }
@@ -568,7 +516,6 @@
     {
       "month": "2026-05",
       "total": 13,
-      "ai_assisted": 0,
       "by": {
         "mash2k3": 13
       }
@@ -576,7 +523,6 @@
     {
       "month": "2026-06",
       "total": 13,
-      "ai_assisted": 0,
       "by": {
         "Jauntiness": 7,
         "mash2k3": 6
@@ -585,7 +531,6 @@
     {
       "month": "2026-07",
       "total": 3,
-      "ai_assisted": 0,
       "by": {
         "mash2k3": 3
       }
@@ -593,7 +538,6 @@
     {
       "month": "2026-08",
       "total": 173,
-      "ai_assisted": 54,
       "by": {
         "Wesley": 3,
         "mash2k3": 6,
@@ -603,7 +547,6 @@
     {
       "month": "2026-09",
       "total": 73,
-      "ai_assisted": 62,
       "by": {
         "AI Knight": 1,
         "Caleb Brown": 7,
@@ -615,7 +558,6 @@
     {
       "month": "2026-10",
       "total": 246,
-      "ai_assisted": 237,
       "by": {
         "AI Knight": 2,
         "chefboyrdave21": 1,
@@ -626,7 +568,6 @@
     {
       "month": "2026-11",
       "total": 718,
-      "ai_assisted": 679,
       "by": {
         "Yaknar": 1,
         "chefboyrdave21": 1,
@@ -635,45 +576,10 @@
     },
     {
       "month": "2026-12",
-      "total": 1,
-      "ai_assisted": 1,
+      "total": 11,
       "by": {
-        "zab1996": 1
+        "zab1996": 11
       }
-    }
-  ],
-  "ai_models": [
-    {
-      "name": "Claude Opus 5.5",
-      "commits": 908
-    },
-    {
-      "name": "Claude Sonnet 5",
-      "commits": 67
-    },
-    {
-      "name": "Cursor",
-      "commits": 41
-    },
-    {
-      "name": "Claude Sonnet 5.5",
-      "commits": 17
-    },
-    {
-      "name": "Claude Opus 5",
-      "commits": 14
-    },
-    {
-      "name": "Claude Opus 4.6",
-      "commits": 12
-    },
-    {
-      "name": "Claude Opus 4.5",
-      "commits": 3
-    },
-    {
-      "name": "Claude Sonnet 4.6",
-      "commits": 2
     }
   ],
   "milestones": [

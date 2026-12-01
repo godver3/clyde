@@ -36,7 +36,7 @@ def test_snapshot_shape(snapshot):
     for era in snapshot['eras']:
         assert sum(c['commits'] for c in era['contributors']) == era['total_commits']
         for c in era['contributors']:
-            assert set(c) == {'name', 'github', 'commits', 'first', 'last', 'ai_assisted', 'lines_added', 'lines_removed', 'prs_merged', 'prs_opened'}
+            assert set(c) == {'name', 'github', 'commits', 'first', 'last', 'lines_added', 'lines_removed', 'prs_merged', 'prs_opened'}
 
 
 def test_snapshot_merged_identities(snapshot):
@@ -182,47 +182,17 @@ def test_blueprint_registered():
     assert routes.credits_bp is credits_routes.credits_bp
 
 
-# --- v2: AI trailers, noise, timeline, models -------------------------------
+# --- v2: credit goes to the commit author, noise, timeline -----------------
 
-@pytest.mark.parametrize('trailer,ai', [
-    ('Claude Opus 5.5 <noreply@anthropic.com>', True),
-    ('Cursor <cursoragent@cursor.com>', True),
-    ('GitHub Copilot <copilot@github.com>', True),
-    ('Codex <codex@openai.com>', True),
-    ('Gemini <gemini@google.com>', True),
-    ('Some Human <human@example.com>', False),
-])
-def test_ai_trailer_detection(trailer, ai):
-    msg = 'Fix a thing\n\nBody text.\n\nCo-Authored-By: %s\n' % trailer
-    assert bool(gen.ai_models_in(msg)) is ai
-
-
-def test_trailer_detection_ignores_untagged_and_is_case_insensitive():
-    assert gen.ai_models_in('Fix a thing\n\nWritten with AI help but no trailer\n') == []
-    assert gen.ai_models_in('x\n\nco-authored-by: Claude Sonnet 5 <noreply@anthropic.com>') == ['Claude Sonnet 5']
-    # Human co-authors next to an AI one: only the AI one counts.
-    msg = 'x\n\nCo-authored-by: Pat <pat@example.com>\nCo-authored-by: Cursor <cursoragent@cursor.com>\n'
-    assert gen.ai_models_in(msg) == ['Cursor']
-
-
-@pytest.mark.parametrize('raw,expected', [
-    ('Claude Opus 5 (1M context) <noreply@anthropic.com>', 'Claude Opus 5'),
-    ('Claude Opus 5.5 <noreply@anthropic.com>"', 'Claude Opus 5.5'),
-    ('Cursor <cursoragent@cursor.com>', 'Cursor'),
-    ('  Claude   Sonnet 5.5  <noreply@anthropic.com>', 'Claude Sonnet 5.5'),
-])
-def test_model_name_normalization(raw, expected):
-    assert gen.normalize_model(raw) == expected
-
-
-def test_context_variants_merge_in_ai_models():
+def test_ai_coauthor_trailer_credits_the_author_only():
     commits = [
-        _commit('Ryan', 'zab1996@users.noreply.github.com', '2026-09-01', 'a', 'Co-Authored-By: Claude Opus 5 (1M context) <noreply@anthropic.com>'),
-        _commit('Ryan', 'zab1996@users.noreply.github.com', '2026-09-02', 'b', 'Co-Authored-By: Claude Opus 5 <noreply@anthropic.com>'),
-        _commit('Ryan', 'zab1996@users.noreply.github.com', '2026-09-03', 'c', 'Co-Authored-By: Cursor <cursoragent@cursor.com>'),
+        _commit('Ryan', 'zab1996@users.noreply.github.com', '2026-09-01', 'a', 'Co-Authored-By: Claude Opus 5 <noreply@anthropic.com>'),
+        _commit('Ryan', 'zab1996@users.noreply.github.com', '2026-09-02', 'b', 'Co-Authored-By: Cursor <cursoragent@cursor.com>'),
     ]
     data = _build(commits)
-    assert data['ai_models'] == [{'name': 'Claude Opus 5', 'commits': 2}, {'name': 'Cursor', 'commits': 1}]
+    assert [(c['name'], c['commits']) for c in data['all_time']['contributors']] == [('zab1996', 2)]
+    assert 'ai_models' not in data and 'ai_assisted' not in data['totals']
+    assert 'ai_assisted' not in data['all_time']['contributors'][0]
 
 
 @pytest.mark.parametrize('path,noise', [
@@ -261,7 +231,7 @@ def test_lines_and_prs_and_bots_in_build():
     assert (top[0]['lines_added'], top[0]['lines_removed']) == (15, 3)
     mash = next(c for c in top if c['name'] == 'mash2k3')
     assert mash['prs_merged'] == 1 and mash['commits'] == 1
-    assert data['totals'] == {'commits': 3, 'contributors': 2, 'ai_assisted': 0,
+    assert data['totals'] == {'commits': 3, 'contributors': 2,
                               'lines_added': 22, 'lines_removed': 3, 'prs_merged': 1, 'prs_opened': 0}
     era = {e['id']: e for e in data['eras']}
     assert era['mash2k3']['prs_merged'] == 1 and era['godver3']['lines_added'] == 15
@@ -275,8 +245,8 @@ def test_timeline_zero_fills_months():
     ]
     tl = _build(commits)['timeline']
     assert [m['month'] for m in tl] == ['2024-11', '2024-12', '2025-01', '2025-02']
-    assert tl[1] == {'month': '2024-12', 'total': 0, 'ai_assisted': 0, 'by': {}}
-    assert tl[3] == {'month': '2025-02', 'total': 2, 'ai_assisted': 1, 'by': {'godver3': 1, 'zab1996': 1}}
+    assert tl[1] == {'month': '2024-12', 'total': 0, 'by': {}}
+    assert tl[3] == {'month': '2025-02', 'total': 2, 'by': {'godver3': 1, 'zab1996': 1}}
 
 
 def test_timeline_year_rollover():
@@ -285,7 +255,7 @@ def test_timeline_year_rollover():
 
 def test_empty_history():
     data = _build([])
-    assert data['timeline'] == [] and data['totals']['commits'] == 0 and data['ai_models'] == []
+    assert data['timeline'] == [] and data['totals']['commits'] == 0
 
 
 def test_snapshot_v2_fields(snapshot):
@@ -293,16 +263,14 @@ def test_snapshot_v2_fields(snapshot):
     people = snapshot['all_time']['contributors']
     assert t['commits'] == snapshot['total_commits'] == sum(p['commits'] for p in people)
     assert t['contributors'] == len(people)
-    for k in ('ai_assisted', 'lines_added', 'lines_removed', 'prs_merged'):
+    for k in ('lines_added', 'lines_removed', 'prs_merged'):
         assert t[k] == sum(p[k] for p in people)
         assert t[k] == sum(e[k] for e in snapshot['eras'])
     months = [m['month'] for m in snapshot['timeline']]
     assert months == sorted(set(months))
     assert months[0] == snapshot['first_commit_date'][:7] and months[-1] == snapshot['last_commit_date'][:7]
     assert sum(m['total'] for m in snapshot['timeline']) == t['commits']
-    assert sum(m['ai_assisted'] for m in snapshot['timeline']) == t['ai_assisted']
-    names = [m['name'] for m in snapshot['ai_models']]
-    assert not any('context' in n.lower() for n in names) and 'Cursor' in names
+    assert 'ai_models' not in snapshot and 'ai_assisted' not in t
     assert [m['date'] for m in snapshot['milestones']] == sorted(m['date'] for m in snapshot['milestones'])
     # Noise (committed logs, nohup.out) must not inflate line counts.
     assert t['lines_added'] < 2_000_000
