@@ -122,7 +122,7 @@ _SECRET_FRAGMENTS = ('token', 'secret', 'password', 'passwd', 'apikey', 'api_key
 _SCRAPERS_WITHOUT_SETUP = {'Torrentio', 'Nyaa', 'OldNyaa'}
 # 'enabled' never travels for scrapers, sources or channels: an import never
 # turns one on or off.
-_SCRAPER_KEYS = {'type', 'priority', 'opts'}
+_SCRAPER_KEYS = {'type', 'opts'}
 # Torrentio opts segments that carry a debrid key ("realdebrid=XXXX").
 _TORRENTIO_KEY_OPTS = {'realdebrid', 'alldebrid', 'premiumize', 'debridlink', 'torbox',
                        'offcloud', 'putio', 'easydebrid', 'debrider', 'stremthru'}

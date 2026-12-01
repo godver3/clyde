@@ -478,11 +478,11 @@
                            {% if config.get('enable_scraper_priorities', False) %}checked{% endif %}>
                     Enable Scraper Priorities
                 </label>
-                <p class="settings-description">Enable version-specific scraper priority scoring. When enabled, these scores are added to the global scraper priority scores. This allows you to fine-tune scraper preferences per version without changing global settings.</p>
+                <p class="settings-description">Enable scraper priority scoring for this version. When enabled, each scraper's score below is added to its results' ranking, and decides which copy is kept when several scrapers return the same release.</p>
             </div>
 
             <div class="scraper-priorities-section" {% if not config.get('enable_scraper_priorities', False) %}style="opacity: 0.5; pointer-events: none;"{% endif %}>
-                <p class="settings-description">Add bonus score for results from specific scrapers. These scores are added on top of the global scraper priority scores. Higher total scores = higher priority. Only enabled scrapers are shown.</p>
+                <p class="settings-description">Bonus score for results from each scraper. Higher = preferred. Only enabled scrapers are shown (a disabled scraper keeps its score for when it's turned back on).</p>
 
                 <div class="scraper-priorities-grid">
                     {% for scraper_id, scraper_config in settings.Scrapers.items() %}

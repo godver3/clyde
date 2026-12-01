@@ -466,10 +466,8 @@ class ScraperManager:
             scraper_type = instance_to_type.get(instance_name)
             parsed_info = result.get('parsed_info', {}) # Get parsed_info once
 
-            # Add scraper priority to result (using instance_name to get the settings)
-            scraper_settings = self.config.get('Scrapers', {}).get(instance_name, {})
-            scraper_priority = scraper_settings.get('priority', 0)
-            result['scraper_priority'] = scraper_priority
+            # Scraper priority is set per version only (rank_results / dedup read
+            # it from version settings); the Scrapers page no longer sets one.
 
             if scraper_type == 'MediaFusion':
                 filename = parsed_info.get('filename')

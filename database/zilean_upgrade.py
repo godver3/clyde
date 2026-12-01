@@ -759,15 +759,13 @@ def _score_results_with_current(
 
     _ensure_parsed_info(pool)  # no-op for candidates already parsed above
 
-    # Scraper priorities (both global scraper_priority and per-version version_scraper_priority)
-    # exist to prefer certain sources when picking NEW downloads.  They must not influence
-    # upgrade quality comparisons — every Zilean result would otherwise get a fixed +1000
-    # (or whatever the configured priority is) making the current file always look worse
-    # by a constant offset regardless of actual quality difference.
+    # Per-version scraper priorities exist to prefer certain sources when picking NEW
+    # downloads.  They must not influence upgrade quality comparisons — every Zilean
+    # result would otherwise get a fixed +1000 (or whatever the configured priority is)
+    # making the current file always look worse by a constant offset regardless of
+    # actual quality difference.
     vs_no_priority = dict(version_settings)
     vs_no_priority['enable_scraper_priorities'] = False
-    for r in pool:
-        r['scraper_priority'] = 0
 
     scored = _score_results(pool, title, year, season, episode, content_type, is_multi, vs_no_priority)
 

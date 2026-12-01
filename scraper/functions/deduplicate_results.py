@@ -27,18 +27,14 @@ def _seeders(result: Dict[str, Any]) -> int:
 
 
 def _priority(result: Dict[str, Any], version_settings: Optional[Dict[str, Any]]) -> int:
-    try:
-        base = int(result.get('scraper_priority') or 0)
-    except (TypeError, ValueError):
-        base = 0
-    return base + version_scraper_priority(result, version_settings or {})
+    # Scraper priority is set per version (the same number ranking adds).
+    return version_scraper_priority(result, version_settings or {})
 
 
 def _prefer_new(new: Dict[str, Any], old: Dict[str, Any], version_settings) -> bool:
     """True when the new duplicate should replace the kept one.
 
-    Order: scraper priority (global + per-version, the same numbers ranking
-    adds), then seeders, then the old rule (the copy with more fields).
+    Order: the version's scraper priority (the same number ranking adds), then seeders, then the old rule (the copy with more fields).
     Ties keep the first copy.
     """
     for a, b in (

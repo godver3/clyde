@@ -600,9 +600,6 @@ def rank_result_key(
         logging.info(f"Applied language code unexpected penalty: {result['language_code_unexpected_penalty']} for '{torrent_title}'")
     # --- End Language Code Penalties ---
 
-    # Get scraper priority (global)
-    scraper_priority = result.get('scraper_priority', 0)
-
     # Get per-version scraper priority (shared with deduplicate_results)
     version_scraper_priority = _version_scraper_priority(result, version_settings)
     if version_scraper_priority != 0:
@@ -629,7 +626,6 @@ def rank_result_key(
         extra_audio_bonus +
         audio_description_penalty +
         indexer_bonus +
-        scraper_priority +
         version_scraper_priority
     )
 
@@ -812,7 +808,6 @@ def rank_result_key(
         'extra_audio_bonus': extra_audio_bonus,
         'audio_description_penalty': audio_description_penalty,
         'version_scraper_priority_score': version_scraper_priority, # Add per-version scraper priority score
-        'scraper_priority_score': scraper_priority, # Add global scraper priority score
         'total_score': round(total_score, 2)
     }
     # Add multi-pack information to the score breakdown

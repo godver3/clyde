@@ -1421,7 +1421,7 @@ document.addEventListener('DOMContentLoaded', function() {
                 'content_type_score', 'language_code_penalty', 'foreign_language_penalty',
                 'extra_audio_bonus', 'audio_description_penalty',
                 'is_multi_pack',
-                'num_items', 'scraper_priority_score', 'version_scraper_priority_score',
+                'num_items', 'version_scraper_priority_score',
                 // preferred_filter_score sits just above its breakdown
                 'preferred_filter_score',
                 // Wide items (objects) at the bottom

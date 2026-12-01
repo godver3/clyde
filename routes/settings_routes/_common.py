@@ -7,54 +7,28 @@ import logging
 
 settings_bp = Blueprint('settings', __name__)
 
-# Migration function to auto-assign priorities to scrapers
 def migrate_scraper_priorities():
-    """
-    Auto-assign priority scores to scrapers that don't have them.
-    Last enabled scraper gets priority 0, incrementing by 10 going up the list.
+    """Remove the old global scraper priority from every scraper.
+
+    It used to be set from the Scrapers page's drag order (last enabled = 0,
+    +10 per place above), only when the list was reordered or by a one-off
+    migration, so it went stale and hidden (NZBGeek kept a +10 nobody set).
+    Scraper priority is now set per version only.
     """
     try:
         config = load_config()
         scrapers = config.get('Scrapers', {})
-
-        # Check if migration is needed
-        needs_migration = False
-        for scraper_id, scraper_config in scrapers.items():
-            if 'priority' not in scraper_config:
-                needs_migration = True
-                break
-
-        if not needs_migration:
+        changed = [sid for sid, cfg in scrapers.items() if isinstance(cfg, dict) and 'priority' in cfg]
+        if not changed:
             return
-
-        logging.info("Migrating scraper priorities...")
-
-        # Get list of all scrapers in current order
-        scraper_list = list(scrapers.items())
-
-        # Get enabled scrapers in current order
-        enabled_scrapers = [(scraper_id, cfg) for scraper_id, cfg in scraper_list if cfg.get('enabled', False)]
-
-        # Assign priorities: last enabled = 0, increment by 10 going up
-        if enabled_scrapers:
-            for index, (scraper_id, _) in enumerate(reversed(enabled_scrapers)):
-                priority = index * 10
-                scrapers[scraper_id]['priority'] = priority
-                logging.info(f"Assigned priority {priority} to scraper '{scraper_id}'")
-
-        # Assign priority 0 to disabled scrapers
-        for scraper_id, scraper_config in scrapers.items():
-            if 'priority' not in scraper_config:
-                scrapers[scraper_id]['priority'] = 0
-                logging.info(f"Assigned default priority 0 to disabled scraper '{scraper_id}'")
-
-        # Save the config
-        config['Scrapers'] = scrapers
+        for sid in changed:
+            old = scrapers[sid].pop('priority')
+            if old:
+                logging.info(f"Removed global scraper priority {old} from '{sid}' (priorities are per version now)")
         save_config(config)
-        logging.info("Scraper priority migration completed successfully")
-
     except Exception as e:
-        logging.error(f"Error during scraper priority migration: {e}", exc_info=True)
+        logging.error(f"Error removing global scraper priorities: {e}", exc_info=True)
+
 
 def migrate_clean_version_filter_keys():
     """

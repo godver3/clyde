@@ -12,12 +12,12 @@ from scraper.functions.deduplicate_results import deduplicate_results
 H = 'a' * 40
 
 
-def res(source, *, priority=0, seeders=None, info_hash=H, magnet=None, size=10.0,
+def res(source, *, seeders=None, info_hash=H, magnet=None, size=10.0,
         title='Movie.2020.1080p.WEB-DL', **extra):
     r = {
         'title': title, 'size': size, 'source': source, 'indexer': '',
         'magnet': magnet if magnet is not None else f'magnet:?xt=urn:btih:{info_hash}',
-        'info_hash': info_hash, 'parsed_info': {}, 'scraper_priority': priority,
+        'info_hash': info_hash, 'parsed_info': {},
     }
     if seeders is not None:
         r['seeders'] = seeders
@@ -25,11 +25,16 @@ def res(source, *, priority=0, seeders=None, info_hash=H, magnet=None, size=10.0
     return r
 
 
+def prio(**scores):
+    """Version settings giving these scrapers a per-version priority."""
+    return {'enable_scraper_priorities': True, **scores}
+
+
 class RawDedupTests(unittest.TestCase):
     def test_priority_beats_more_keys(self):
-        comet = res('Comet_1', priority=100)
+        comet = res('Comet_1')
         zilean = res('Zilean_1', audio='x', codec='y', hdr='z', year=2020, quality='q')
-        [kept] = deduplicate_results([zilean, comet])
+        [kept] = deduplicate_results([zilean, comet], prio(Comet_1=100))
         self.assertEqual(kept['source'], 'Comet_1')
         self.assertNotIn('codec', kept)  # only languages/additional_metadata/seeders merge
 
@@ -60,12 +65,12 @@ class RawDedupTests(unittest.TestCase):
         self.assertEqual(deduplicate_results([zilean, comet], off)[0]['source'], 'Zilean_1')
 
     def test_merge_fills_gaps_without_overwriting_release_fields(self):
-        win = res('Comet_1', priority=10, size=10.0, languages=['en'],
+        win = res('Comet_1', size=10.0, languages=['en'],
                   additional_metadata={'filename': 'a.mkv'})
         lose = res('Torrentio_1', size=2.5, seeders=40, languages=['en', 'fr'],
                    additional_metadata={'filename': 'b.mkv', 'bingeGroup': 'g'},
                    parsed_info={'x': 1}, indexer='TPB')
-        [kept] = deduplicate_results([lose, win])
+        [kept] = deduplicate_results([lose, win], prio(Comet_1=10))
         self.assertEqual(kept['source'], 'Comet_1')
         self.assertEqual(kept['size'], 10.0)
         self.assertEqual(kept['indexer'], '')
@@ -78,19 +83,19 @@ class RawDedupTests(unittest.TestCase):
     def test_title_size_match_does_not_borrow_details(self):
         # Different torrents (different hashes) that share title + size: still one
         # result, but the other torrent's file name must not feed ranking.
-        a = res('Comet_1', priority=5, info_hash='b' * 40)
+        a = res('Comet_1', info_hash='b' * 40)
         b = res('Torrentio_1', info_hash='c' * 40, seeders=30, languages=['🇪🇸'],
                 additional_metadata={'filename': 'other.mkv'})
-        [kept] = deduplicate_results([b, a])
+        [kept] = deduplicate_results([b, a], prio(Comet_1=5))
         self.assertEqual(kept['source'], 'Comet_1')
         self.assertNotIn('additional_metadata', kept)
         self.assertNotIn('languages', kept)
         self.assertNotIn('seeders', kept)
 
     def test_protocol_and_guid_never_copied(self):
-        a = res('Comet_1', priority=5)
+        a = res('Comet_1')
         b = res('Prowlarr_1', protocol='torrent', guid='g', torrent_url='http://p/1')
-        [kept] = deduplicate_results([b, a])
+        [kept] = deduplicate_results([b, a], prio(Comet_1=5))
         self.assertEqual(kept['source'], 'Comet_1')
         for k in ('protocol', 'guid', 'torrent_url'):
             self.assertNotIn(k, kept)
@@ -143,9 +148,15 @@ class RawDedupTests(unittest.TestCase):
         self.assertEqual(len(deduplicate_results([t, n])), 2)
 
     def test_newznab_priority_picks_copy_of_same_nzb(self):
-        a = {'title': 'Show.S01E01', 'size': 1.0, 'nzb_url': 'u', 'source': 'Geek', 'scraper_priority': 0}
-        b = {'title': 'Show.S01E01', 'size': 1.0, 'nzb_url': 'u', 'source': 'Slug', 'scraper_priority': 5}
-        self.assertEqual(deduplicate_results([a, b])[0]['source'], 'Slug')
+        a = {'title': 'Show.S01E01', 'size': 1.0, 'nzb_url': 'u', 'source': 'Geek'}
+        b = {'title': 'Show.S01E01', 'size': 1.0, 'nzb_url': 'u', 'source': 'Slug'}
+        self.assertEqual(deduplicate_results([a, b], prio(Slug=5))[0]['source'], 'Slug')
+
+    def test_old_global_scraper_priority_is_ignored(self):
+        # The Scrapers page no longer sets a priority; a leftover value must not count.
+        a = res('Comet_1', note='same field count')
+        b = res('Torrentio_1', scraper_priority=10)
+        self.assertEqual(deduplicate_results([a, b])[0]['source'], 'Comet_1')
 
 
 class VersionScraperPriorityTests(unittest.TestCase):
