@@ -197,10 +197,27 @@ class UpgradeHubLimits(unittest.TestCase):
             meta.assert_called_once()
         zu._runtime_cache.clear()
         with mock.patch.object(dr, 'get_movie_runtime', return_value=None), \
-                mock.patch.object(md, 'get_metadata', return_value={'runtime': 1}):
+                mock.patch.object(md, 'get_metadata', return_value={'runtime': 0}), \
+                mock.patch.object(md, 'get_tmdb_metadata', return_value={'runtime': 106}):
+            # Battery has a stale TVDB 0 (Whalefall): TMDB's runtime is used
+            self.assertEqual(zu._item_runtime({'type': 'movie', 'tmdb_id': 5}), 106)
+        zu._runtime_cache.clear()
+        with mock.patch.object(dr, 'get_movie_runtime', return_value=None), \
+                mock.patch.object(md, 'get_metadata', return_value={'runtime': 1}), \
+                mock.patch.object(md, 'get_tmdb_metadata', return_value=None):
             # nothing plausible anywhere (TVDB placeholder 1): skip the bitrate limit
             self.assertIsNone(zu._item_runtime({'type': 'movie', 'tmdb_id': 4}))
         zu._runtime_cache.clear()
+
+    def test_scrape_bitrate_runtime_falls_back_to_tmdb(self):
+        import scraper.functions.file_processing as fp
+        import metadata.metadata as md
+        item = {'media_type': 'movie', 'tmdb_id': '1255833', 'imdb_id': 'tt28535715', 'title': 'Whalefall'}
+        with mock.patch.object(fp, 'get_movie_runtime', return_value=None), \
+                mock.patch.object(md, 'get_metadata', return_value={'runtime': 0}), \
+                mock.patch.object(md, 'get_tmdb_metadata', return_value={'runtime': 106}):
+            [out] = fp.get_media_info_for_bitrate([dict(item)])
+        self.assertEqual(out['runtime'], 106)
 
     def test_foreign_only_release_penalised_in_upgrade_mode(self):
         from scraper.functions.rank_results import rank_result_key

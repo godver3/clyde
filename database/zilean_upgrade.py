@@ -447,7 +447,7 @@ def _item_runtime(item: Dict) -> Optional[int]:
     """Runtime in minutes for an item's bitrate check, found the way a normal scrape
     finds it (scraper/functions/file_processing.get_media_info_for_bitrate): the
     item's own runtime, else the library's (a movie's row / the show's average
-    episode runtime), else metadata. None when nothing knows it: a guessed runtime
+    episode runtime), else metadata, else TMDB. None when nothing knows it: a guessed runtime
     would reject good releases at one end, so the bitrate limit is skipped instead.
     Cached per (type, tmdb_id); the scan clears the cache when it starts.
     """
@@ -470,9 +470,11 @@ def _item_runtime(item: Dict) -> Optional[int]:
             runtime = _plausible_runtime(get_episode_runtime(tmdb_id) if is_episode else get_movie_runtime(tmdb_id))
         if runtime is None:
             from metadata.metadata import get_metadata
+            from scraper.functions.file_processing import tmdb_runtime
             meta = get_metadata(tmdb_id=tmdb_id or None, imdb_id=imdb_id or None,
                                 item_media_type='tv' if is_episode else 'movie') or {}
-            runtime = _plausible_runtime(meta.get('runtime'))
+            runtime = (_plausible_runtime(meta.get('runtime'))
+                       or tmdb_runtime(tmdb_id or meta.get('tmdb_id'), 'tv' if is_episode else 'movie'))
     except Exception as e:
         logger.debug(f"[UPGRADE_HUB] Runtime lookup failed for '{item.get('title')}': {e}")
     _runtime_cache[key] = runtime
