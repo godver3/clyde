@@ -51,6 +51,11 @@ SECTIONS = {
             "default": "fill",
             "choices": ["fill", "balanced"]
         },
+        "pipeline_depth": {
+            "type": "integer",
+            "description": "Built-in mount only. Read-ahead requests per connection: up to this many read-ahead article requests share one connection, each sent while the one before is still arriving, so the connection never sits idle between articles. Measured on four providers: one connection went from about 9.5 MB/s to 22-24 MB/s at 2 and 26-27 MB/s at 4, so read-ahead needs fewer connections for the same speed. Playback and mount reads never share a connection, so seeks and first bytes don't wait behind read-ahead. A missing or slow article delays the one queued behind it on that connection. 1 = off. 2 is a good start. Takes effect when the mount restarts.",
+            "default": 1
+        },
         "playback_reserve_percent": {
             "type": "integer",
             "description": "Built-in mount only. Playback connection reserve: % of each server's connections that only playback may use; read-ahead, imports and health checks never take them (0 = off).",

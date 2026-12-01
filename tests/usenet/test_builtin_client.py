@@ -331,6 +331,17 @@ class EngineManagerTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.be.servers(s['Built-in Mount'])
 
+    def test_pipeline_depth(self):
+        s = self.settings()
+        s['Built-in Mount']['servers'] = json.dumps([{'host': 'news.a'}, {'host': 'news.b'}])
+        self.assertNotIn('pipeline', self.be.build_config(s)['providers'][0], 'off by default: unchanged config')
+        for given, want in ((2, 2), ('4', 4), (50, 8)):
+            s['Built-in Mount']['pipeline_depth'] = given
+            self.assertEqual({p['pipeline'] for p in self.be.build_config(s)['providers']}, {want})
+        for off in (1, 0, -3, 'x', ''):
+            s['Built-in Mount']['pipeline_depth'] = off
+            self.assertNotIn('pipeline', self.be.build_config(s)['providers'][0])
+
     def test_turned_off_server_is_kept_but_not_given_to_the_engine(self):
         s = self.settings()
         s['Built-in Mount']['servers'] = json.dumps([
