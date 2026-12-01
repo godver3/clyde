@@ -74,6 +74,12 @@
         </div>
     </div>
 
+    <!-- Phone source picker: one button that opens the source sheet (the tab row is hidden on phones) -->
+    <button type="button" id="discover-source-btn" class="discover-source-btn" aria-haspopup="dialog" aria-expanded="false">
+        <span class="discover-source-label" id="discover-source-label">Trending</span>
+        <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+    </button>
+
     <!-- Tab Navigation -->
     <div class="discover-tabs-scroll-wrap">
     <div class="discover-tabs">
@@ -139,6 +145,8 @@
         </div>
     </div>
     </div><!-- end discover-tabs-scroll-wrap -->
+    <!-- Desktop: the options of the active tab group as visible chips (filled by JS from the dropdown items) -->
+    <div id="discover-source-chips" class="discover-source-chips" hidden aria-label="Source options"></div>
     <!-- Filter Drawer -->
     <div id="filter-drawer" class="filter-drawer">
         <div class="filter-drawer-header">
@@ -915,6 +923,31 @@
 
     <!-- Filter Overlay -->
     <div id="filter-overlay" class="filter-overlay"></div>
+
+    <!-- Phone source sheet (bottom sheet listing the groups and their options) -->
+    <div id="discover-source-sheet" class="discover-sheet" hidden>
+        <div class="discover-sheet-backdrop" id="discover-sheet-backdrop"></div>
+        <div class="discover-sheet-panel" role="dialog" aria-modal="true" aria-label="Choose a source">
+            <div class="discover-sheet-grab">
+                <div class="discover-sheet-handle" aria-hidden="true"></div>
+                <div class="discover-sheet-title">Choose a source</div>
+            </div>
+            <div class="discover-sheet-list" id="discover-sheet-list"></div>
+        </div>
+    </div>
+
+    <!-- Details: docked panel on desktop, full screen on phones (loads the existing details page) -->
+    <aside id="discover-details-panel" class="discover-details-panel" hidden aria-label="Details">
+        <div class="discover-details-bar">
+            <button type="button" id="discover-details-close" class="discover-details-close">
+                <svg class="icon-back" xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg>
+                <svg class="icon-close" xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
+                <span class="label-back">Back</span><span class="label-close">Close</span>
+            </button>
+            <a id="discover-details-open" class="discover-details-open" href="#" title="Open as a full page">Full page</a>
+        </div>
+        <iframe id="discover-details-frame" class="discover-details-frame" title="Details"></iframe>
+    </aside>
 
     <!-- Scrape Version Selection Modal -->
     <div id="scrapeVersionModal" class="version-modal">
