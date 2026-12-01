@@ -52,6 +52,7 @@ type pool struct {
 	// msPerMB is a moving average of the time per MB of articles the
 	// provider delivered (float64 bits; 0 = not measured). Balanced uses it.
 	msPerMB atomic.Uint64
+	speedAt atomic.Int64 // when msPerMB was last updated (unix ns)
 	lastErr atomic.Value // string
 }
 

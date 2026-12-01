@@ -396,3 +396,28 @@ func TestBalancedTriesUnmeasuredServer(t *testing.T) {
 		t.Fatalf("asked %s first", got)
 	}
 }
+
+// One slow sample doesn't sideline a server for good: the verdict fades,
+// and once the fast server has some work the slow one is asked (and
+// measured) again.
+func TestBalancedSlowVerdictFades(t *testing.T) {
+	now := time.Now()
+	old := nowFunc
+	nowFunc = func() time.Time { return now }
+	defer func() { nowFunc = old }()
+	c, _ := NewClient([]Provider{{Name: "a", MaxConns: 10}, {Name: "b", MaxConns: 10}})
+	c.SetLoadMode(Balanced)
+	a, b := c.pools[0], c.pools[1]
+	a.recordSpeed(1<<20, 100*time.Millisecond)
+	b.recordSpeed(1<<20, 3*time.Second) // one slow fetch
+	a.open = 2                          // (2+1) x 100 = 300 vs b 3000
+	first := func() string { return c.pools[c.order(context.Background(), c.pools, []int{0, 1}, Live)[0]].p.Name }
+	if got := first(); got != "a" {
+		t.Fatalf("fresh: %s first", got)
+	}
+	now = now.Add(4 * time.Minute)
+	a.recordSpeed(1<<20, 100*time.Millisecond) // a keeps delivering
+	if got := first(); got != "b" {
+		t.Fatalf("after 4 min: %s first, b never re-measured", got)
+	}
+}
