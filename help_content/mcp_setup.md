@@ -23,7 +23,7 @@ This page lets Claude (Desktop or Code) or another MCP-capable AI assistant conn
 
 **What the assistant can see (tools):**
 
-*   `get_overview`: version, whether Clyde is running, library mode, providers (which debrid accounts get new releases and which are streaming only), NFO mode, connection health and item counts.
+*   `get_overview`: version, whether Clyde is running, library mode, providers (which debrid accounts get new releases and which are streaming only), NFO mode, which optional features are on (Curtain Call, Clyde Recommends, Home rotation, repair window), connection health and item counts.
 *   `list_settings`: without a section, the settings sections. With a section, every setting in it with its value (secrets masked), default, choices and description.
 *   `explain_setting`: one setting, with the same details.
 *   `search_logs`: searches recent log lines. Choose Clyde's log or the built-in mount's log, a level and a limit.
@@ -32,6 +32,10 @@ This page lets Claude (Desktop or Code) or another MCP-capable AI assistant conn
 *   `mount_status`: the built-in mount: engine state, problems, servers, cache and open files.
 *   `connection_health`: which services (debrid, Plex, scrapers, content sources) are reachable.
 *   `external_scan_status`: the "Scan Mount For External Adds" task: files added outside Clyde, and whether they imported.
+*   `curtain_call_status`: Curtain Call's settings, what is in Leaving Soon (with reasons and days left), what it deleted and whether those titles are still blocked from coming back, exclusions, and whether watch history is too old for it to run.
+*   `clyde_recommends_status`: whether Clyde Recommends is on, each person and how many titles they got, and why rows were skipped.
+*   `preset_collections_status`: preset collections Clyde manages, the last run, and which are rotated onto Plex Home now.
+*   `repair_scan_status`: the repair window, whether tonight's scan is running, paused or skipped, library coverage, and per night what was checked and repaired.
 *   `lookup_item`: finds movies or episodes by title or IMDb id and shows their state, version, release, file and, if asked, related log lines.
 *   `get_help`: these built-in help pages.
 *   `prepare_issue_report`: gathers what a bug report needs (version and setup, the masked settings snapshot, recent errors). Nothing is sent anywhere.
