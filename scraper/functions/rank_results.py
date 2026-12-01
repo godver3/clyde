@@ -667,7 +667,13 @@ def rank_result_key(
         
         if not is_anime:
             # Regular TV show pattern matching
-            tv_indicators = re.search(r'(s\d{2}|e\d{2}|season|episode)', torrent_title, re.IGNORECASE)
+            # The parsed season/episode counts too: "1x05", "Temporada 2 Capitulo 5",
+            # "Saison 2" and Spanish "Cap.205" (converted before parsing) all parse
+            # fine but have no SxxExx in the title, and got -500 below.
+            parsed_sei = parsed_info.get('season_episode_info') or {}
+            tv_indicators = (re.search(r'(s\d{2}|e\d{2}|season|episode)', torrent_title, re.IGNORECASE)
+                             or parsed_info.get('seasons') or parsed_info.get('episodes')
+                             or parsed_sei.get('seasons') or parsed_sei.get('episodes'))
             year_range = re.search(r'\[(\d{4}).*?(\d{4})\]', torrent_title)
             
             if not tv_indicators:

@@ -113,6 +113,49 @@ class ViewerHistoryTest(unittest.TestCase):
         self.assertEqual(len(vh.get_plays('all')), 3)
         self.assertIn(('tv', '2947'), {(r[0], r[1]) for r in vh.get_plays('plex:1')})
 
+    def test_plex_plays_survive_a_recreated_entry(self):
+        """Plays keep the rating key a title had when played. After a repair or re-add Plex makes
+        a new entry, the old key points at nothing, and the title looked unwatched (Curtain Call
+        would call it "never watched"). They are matched back by title (+ year for movies)."""
+        t = datetime(2026, 10, 1, 20, 0)
+
+        class Recreated(FakePlex):
+            def __init__(self, *a, **k):
+                movie = NS(ratingKey=110, title='Heat', year=1995, guids=[_guid('tmdb://949')])
+                show = NS(ratingKey=120, title='Severance', year=2022, guids=[_guid('tmdb://95396')])
+                twin_a = NS(ratingKey=130, title='The Office', year=2001, guids=[_guid('tmdb://2996')])
+                twin_b = NS(ratingKey=131, title='The Office', year=2005, guids=[_guid('tmdb://2316')])
+                self.library = NS(sections=lambda: [NS(type='movie', all=lambda: [movie]),
+                                                    NS(type='show', all=lambda: [show, twin_a, twin_b])])
+
+            def history(self, mindate=None):
+                return [
+                    # played under the old keys 10 / 20, now gone
+                    NS(type='movie', ratingKey=10, title='Heat', year=1995, accountID=1, viewedAt=t),
+                    NS(type='episode', ratingKey=21, grandparentKey='/library/metadata/20',
+                       grandparentTitle='Severance', parentIndex=1, index=1, accountID=1, viewedAt=t),
+                    # the same episode again after the show was recreated: still one episode
+                    NS(type='episode', ratingKey=121, grandparentKey='/library/metadata/120',
+                       grandparentTitle='Severance', parentIndex=1, index=1, accountID=1, viewedAt=t),
+                    NS(type='episode', ratingKey=122, grandparentKey='/library/metadata/120',
+                       grandparentTitle='Severance', parentIndex=1, index=2, accountID=1, viewedAt=t),
+                    # a name two library shows share: left out, not guessed
+                    NS(type='episode', ratingKey=99, grandparentKey='/library/metadata/98',
+                       grandparentTitle='The Office', parentIndex=1, index=1, accountID=1, viewedAt=t),
+                    # a different year is a different movie
+                    NS(type='movie', ratingKey=11, title='Heat', year=1986, accountID=1, viewedAt=t),
+                ]
+
+        self.settings = {('Plex', 'url'): 'http://plex', ('Plex', 'token'): 't'}
+        fake_server = types.ModuleType('plexapi.server')
+        fake_server.PlexServer = Recreated
+        with patch.dict(sys.modules, {'plexapi.server': fake_server}):
+            vh.sync_plex()
+        plays = {(r[0], r[1]): r for r in vh.get_plays('plex:1')}
+        self.assertEqual(set(plays), {('movie', '949'), ('tv', '95396')})
+        self.assertEqual(plays[('movie', '949')][5], 1)            # the 1986 "Heat" isn't counted
+        self.assertEqual(plays[('tv', '95396')][5:], (3, 2))       # 3 plays, 2 distinct episodes
+
     def test_emby_sync_uses_series_ids_and_first_admin_is_main(self):
         self.settings = {('Debug', 'emby_jellyfin_url'): 'http://jf:8096/', ('Debug', 'emby_jellyfin_token'): 'k'}
         with patch.object(vh.requests, 'Session', FakeEmbySession):
@@ -124,6 +167,28 @@ class ViewerHistoryTest(unittest.TestCase):
         plays = {r[1]: r for r in vh.get_plays('jellyfin:u2')}
         self.assertEqual(plays['82728'][:4], ('tv', '82728', None, 'Bluey'))
         self.assertEqual(plays['14160'][0], 'movie')
+
+    def test_emby_list_without_play_date_reads_the_item(self):
+        # Emby 4.10 leaves LastPlayedDate out of list responses; the item has it
+        class EmbyNoListDates(FakeEmbySession):
+            def get(self, url, params=None, timeout=None):
+                path = url.split(':8096', 1)[1]
+                if path == '/System/Info/Public':
+                    return FakeResponse({'ProductName': 'Emby Server'})
+                if path == '/Users/u2/Items' and not (params or {}).get('Ids'):
+                    return FakeResponse({'Items': [{'Id': 'm9', 'Type': 'Movie', 'Name': 'Heat',
+                                                    'ProviderIds': {'Tmdb': '949'},
+                                                    'UserData': {'Played': True, 'PlayCount': 0}}]})
+                if path == '/Users/u2/Items/m9':
+                    return FakeResponse({'UserData': {'Played': True, 'PlayCount': 2,
+                                                      'LastPlayedDate': '2025-10-26T12:00:00.0000000Z'}})
+                return super().get(url, params, timeout)
+        self.settings = {('Debug', 'emby_jellyfin_url'): 'http://em:8096/', ('Debug', 'emby_jellyfin_token'): 'k'}
+        with patch.object(vh.requests, 'Session', EmbyNoListDates):
+            vh.sync_emby()
+        row = {r[1]: r for r in vh.get_plays('emby:u2')}['949']
+        self.assertEqual(row[4], '2025-10-26 12:00:00')
+        self.assertEqual(row[5], 2)
 
     def test_unconfigured_sources_are_skipped_and_keep_old_rows(self):
         vh._store('plex', [(1, 'ryan', True)], {('1', 'movie', '949', None): {'title': 'Heat', 'last': None, 'plays': 1}})

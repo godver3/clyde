@@ -1341,6 +1341,16 @@ class CheckingQueue:
             return 'give_up', f'its folder is not on the mount ({reason})'
         return 'hold', reason
 
+    @staticmethod
+    def _stalled_download_timeout_minutes() -> int:
+        """Scraping > Stalled Download Timeout Minutes: how long a debrid torrent's
+        progress % may stay unchanged before it is removed. Never below 5 (the old fixed window)."""
+        try:
+            minutes = int(get_setting('Scraping', 'stalled_download_timeout_minutes', default=5) or 5)
+        except (TypeError, ValueError):
+            minutes = 5
+        return max(5, minutes)
+
     def _calculate_dynamic_queue_period(self, items):
         """Calculate a dynamic queue period based on the number of items.
         Base period from settings + 1 minute per item in the checking queue.
@@ -1932,16 +1942,18 @@ class CheckingQueue:
                 if int(current_progress) == 100:
                     continue
                 
-                if current_time - last_check >= 300:  # 5 minutes
+                stall_minutes = self._stalled_download_timeout_minutes()
+                if current_time - last_check >= stall_minutes * 60:
                     if current_progress == last_progress:
-                        logging.info(f"No progress for torrent {torrent_id} in 5 minutes. Handling failed upgrade/download.")
+                        stall_reason = f"No download progress after {stall_minutes} minutes (stalled at {current_progress}%)"
+                        logging.info(f"No progress for torrent {torrent_id} in {stall_minutes} minutes. Handling failed upgrade/download.")
                         if str(torrent_id).startswith('nzb:'):
                             logging.info(f"NZB {torrent_id} stalled — skipping debrid removal")
                         else:
                             try:
                                 self._provider_for_torrent(torrent_id).remove_torrent(
                                     torrent_id,
-                                    removal_reason=f"No download progress after 5 minutes (stalled at {current_progress}%)"
+                                    removal_reason=stall_reason
                                 )
                                 logging.info(f"Removed failed torrent {torrent_id} from debrid service")
                             except Exception as e:
@@ -1969,7 +1981,7 @@ class CheckingQueue:
                                 notification_data = {
                                     'title': item.get('title', 'Unknown Title'),
                                     'year': item.get('year', ''),
-                                    'reason': f'No download progress after 5 minutes (stalled at {current_progress}%)'
+                                    'reason': stall_reason
                                 }
                                 send_upgrade_failed_notification(notification_data)
 
@@ -1977,7 +1989,7 @@ class CheckingQueue:
                                 upgrading_queue.log_failed_upgrade(
                                     item,
                                     item.get('filled_by_title', 'Unknown'),
-                                    f'No download progress after 5 minutes (stalled at {current_progress}%)'
+                                    stall_reason
                                 )
 
                                 # Restore the previous state

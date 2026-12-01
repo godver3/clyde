@@ -278,7 +278,7 @@ class PreviewOrderChangeTests(unittest.TestCase):
 
 
 
-    def _apply_plex(self, nfo, plex_ordering, sync_note):
+    def _apply_plex(self, nfo, plex_ordering, sync_note, pinned=(False, False)):
         preview = {'success': True, 'conflicts': [], 'new_order': 'tvdb:alternate', 'current_order': 'tvdb:dvd',
                    'moves': [], 'removes': [], 'unmappable': [], 'missing_episodes': 0, 'missing_positions': [],
                    'plex_ordering': plex_ordering, 'plex_note': None if plex_ordering else 'Plex has no matching episode ordering'}
@@ -291,9 +291,18 @@ class PreviewOrderChangeTests(unittest.TestCase):
                 mock.patch('cli_battery.app.direct_api.DirectAPI.force_refresh_metadata', return_value=({}, None)), \
                 mock.patch('utilities.nfo_writer.refresh_show', return_value=''), \
                 mock.patch('utilities.plex_order_metadata.sync_show', return_value=''), \
+                mock.patch('utilities.plex_order_metadata.is_pinned', side_effect=list(pinned)), \
                 mock.patch.object(self.oc, 'sync_plex_ordering', return_value=sync_note) as sync:
             self.oc.apply_order_change('tt1', 'tvdb:alternate', sync_plex=True)
         return [c.args[1] for c in sync.call_args_list]
+
+    def test_ordering_put_back_by_the_nfo_clean_up_stays(self):
+        """Live 2026-11-30 (Fawlty Towers absolute -> default): the NFO clean-up
+        put the show back on the library's ordering, then the default order's
+        TheTVDB ordering was set over it."""
+        self.assertEqual(self._apply_plex(False, ['tvdbAiring'], '', pinned=(True, False)), [])
+        # Still pinned (NFO files kept): unchanged behaviour
+        self.assertEqual(self._apply_plex(False, ['tvdbAiring'], '', pinned=(True, True)), [['tvdbAiring']])
 
     def test_nfo_shows_leave_plex_ordering_to_the_nfo_hand_over(self):
         # sync_show (plex_order_metadata.release_for_nfo) numbers an NFO show

@@ -793,8 +793,9 @@ def restore_from_file_to_provider(filename: str, provider_id: str, api_key: str,
                         for h, is_cached_val in zip(chunk, responses):
                             if is_cached_val: cached_hashes.add(h.lower())
             elif provider_id == 'debridlink':
-                # DL has no batch cache check — add and check if instant (100% immediately)
-                # Fall back to treating all as eligible; DL itself skips non-cached on add
+                # DL has no cache check endpoint. Each add is checked in the
+                # restore loop instead: not at 100% straight away = not cached,
+                # removed again before it downloads (see _dl_probe below).
                 cached_hashes = set(hashes_to_check)
             else:
                 cached_hashes = set(hashes_to_check)
@@ -804,7 +805,7 @@ def restore_from_file_to_provider(filename: str, provider_id: str, api_key: str,
         backup = [item for item in backup if (_extract_hash(item) or '').lower() in cached_hashes]
         logging.info(f'[BackupRestore] cached_only: filtered {before} → {len(backup)} items (checked against {provider_id})')
 
-    added, skipped, failed = [], [], []
+    added, skipped, failed, not_cached = [], [], [], []
     total_items = len(backup)
     _consecutive_failures = [0]
     _abort_reason = [None]
@@ -918,6 +919,12 @@ def restore_from_file_to_provider(filename: str, provider_id: str, api_key: str,
         current = fetch_dl_torrents(api_key)
         logging.info(f'[XPRestore] DL: current library has {len(current)} torrents, backup has {len(backup)} items')
         current_hashes = {t.get('hash', '').lower() for t in current if t.get('hash')}
+        dl_headers = {'Authorization': f'Bearer {api_key}'}
+        # cached_only: add synchronously so the reply carries the real progress.
+        # DL starts downloading an uncached torrent (against the account's
+        # daily/monthly add limits), so one that isn't complete straight away
+        # is removed again, the same check DebridLinkProvider.is_cached does.
+        dl_probe = cached_only
         for idx, item in enumerate(backup):
             if _should_abort(): break
             _progress(idx, item)
@@ -926,9 +933,11 @@ def restore_from_file_to_provider(filename: str, provider_id: str, api_key: str,
             if h in current_hashes: skipped.append(h); continue
             if dry_run: added.append(h); continue
             try:
+                body = {'url': f'magnet:?xt=urn:btih:{h}'}
+                if not dl_probe:
+                    body['async'] = True
                 r = _req.post('https://debrid-link.com/api/v2/seedbox/add',
-                              json={'url': f'magnet:?xt=urn:btih:{h}', 'async': True},
-                              headers={'Authorization': f'Bearer {api_key}'}, timeout=30)
+                              json=body, headers=dl_headers, timeout=30)
                 if not r.text.strip():
                     reason = f'Empty response (HTTP {r.status_code})'
                     logging.warning(f'[XPRestore] DL empty response HTTP={r.status_code}')
@@ -947,6 +956,15 @@ def restore_from_file_to_provider(filename: str, provider_id: str, api_key: str,
                               or f'HTTP {r.status_code}: {r.text[:200]}')
                     logging.warning(f'[XPRestore] DL fail HTTP={r.status_code} resp={r.text[:300]}')
                     _record_fail(h, reason); continue
+                if dl_probe and not _dl_complete(resp.get('value')):
+                    tid = (resp.get('value') or {}).get('id')
+                    if _dl_remove(tid, dl_headers):
+                        not_cached.append(h)
+                        _consecutive_failures[0] = 0
+                    else:
+                        _record_fail(h, f'not cached, and removing it failed (id {tid})')
+                    time.sleep(0.3)
+                    continue
                 _record_ok(h)
                 time.sleep(0.3)
             except Exception as e:
@@ -982,11 +1000,39 @@ def restore_from_file_to_provider(filename: str, provider_id: str, api_key: str,
         'total':        len(backup),
         'added':        len(added),
         'skipped':      len(skipped),
+        'not_cached':   len(not_cached),
+        # Debrid-Link can only tell cached from uncached by adding, so a dry
+        # run counts every torrent it would try.
+        'cache_unchecked': bool(cached_only and dry_run and provider_id == 'debridlink'),
         'failed':       len(failed),
         'failures':     failed[:20],
         'aborted':      _abort_reason[0] is not None,
         'abort_reason': _abort_reason[0],
     }
+
+
+def _dl_complete(value) -> bool:
+    """A Debrid-Link seedbox torrent is ready (cached) when fully downloaded."""
+    if not isinstance(value, dict):
+        return False
+    try:
+        return bool(value.get('downloaded')) or float(value.get('downloadPercent') or 0) >= 100
+    except (TypeError, ValueError):
+        return False
+
+
+def _dl_remove(torrent_id, headers: dict) -> bool:
+    """Remove a Debrid-Link seedbox torrent. False when it may still be there."""
+    if not torrent_id:
+        return False
+    import requests
+    try:
+        r = requests.delete(f'https://debrid-link.com/api/v2/seedbox/{torrent_id}/remove',
+                            headers=headers, timeout=30)
+        return 200 <= r.status_code < 300
+    except Exception as e:
+        logging.warning(f'[XPRestore] DL remove failed for {torrent_id}: {e}')
+        return False
 
 
 def _select_files_rd(torrent_id: str, api_key: str, headers: dict):

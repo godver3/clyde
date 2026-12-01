@@ -342,7 +342,8 @@ document.addEventListener('DOMContentLoaded', function() {
         container.innerHTML = '';
 
         // Define which columns should use dropdowns (only specific columns)
-        const dropdownColumns = ['state', 'type', 'version', 'content_source', 'upgraded', 'early_release', 'source'];
+        const dropdownColumns = ['state', 'type', 'version', 'content_source', 'upgraded', 'early_release', 'source',
+            'episode_order', 'plex_ordering'];
 
         // Only fetch column values for dropdown columns
         if (dropdownColumns.includes(column)) {

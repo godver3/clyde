@@ -182,13 +182,41 @@ def _days(a, b) -> Optional[int]:
         return None
 
 
-def aligned(ep: Dict, tm: Optional[Dict]) -> bool:
-    """Is TMDB's episode at the same number the same episode?"""
+def neighbour_fits_better(title, aired, here_title, others) -> bool:
+    """Is a different episode from the same few days clearly the one titled
+    `title`? Multi-part arcs air on consecutive days, so when two orders number
+    them one apart the air date alone pairs each with its neighbour (Pokémon
+    S08E29 'Deceit and Assist' sits at TMDB's 'Hi Ho Silver Wind!' a day
+    earlier). A loosely matching title on its own proves nothing: arc
+    prefixes, 'aka' titles and generic 'Reunion' names differ while the
+    episode is the same. `others`: (title, air date) of the other episodes."""
+    if not title or not here_title:
+        return False
+    here = _similar(title, here_title)
+    if here >= 0.8:
+        return False
+    for other_title, other_aired in others:
+        d = _days(aired, other_aired)
+        if d is None or d > 2:
+            continue
+        sim = _similar(title, other_title)
+        if sim >= 0.8 and sim - here >= 0.2:
+            return True
+    return False
+
+
+def aligned(ep: Dict, tm: Optional[Dict], episodes: Optional[Dict[Tuple[int, int], Dict]] = None) -> bool:
+    """Is TMDB's episode at the same number the same episode? `episodes`
+    (all of the show's TMDB episodes) lets a same-week date match be checked
+    against the neighbours."""
     if not tm:
         return False
     d = _days(ep.get('aired'), tm.get('air_date'))
     sim = _similar(ep.get('title'), tm.get('name'))
     if d is not None and d <= 2:
+        if episodes:
+            others = ((o.get('name'), o.get('air_date')) for o in episodes.values() if o is not tm)
+            return not neighbour_fits_better(ep.get('title'), ep.get('aired'), tm.get('name'), others)
         return True
     if d is None and sim >= 0.85:
         return True
@@ -260,11 +288,12 @@ def plan_episodes(episodes: List[Dict], tmdb_id, force_full: bool = False) -> Di
             plans[i] = {'mode': 'full'}
             continue
         here = tm_eps.get((ep.get('season'), ep.get('episode')))
-        if aligned(ep, here) and not force_full:
+        same = aligned(ep, here, tm_eps)
+        if same and not force_full:
             plans[i] = {'mode': 'minimal'}
             continue
         plan = {'mode': 'full'}
-        match = here if aligned(ep, here) else find_tmdb_match(ep, tm_eps)
+        match = here if same else find_tmdb_match(ep, tm_eps)
         if match:
             plan.update(extras_from_tmdb(match))
         if not plan.get('thumb') or not (plan.get('actors') or plan.get('directors')):

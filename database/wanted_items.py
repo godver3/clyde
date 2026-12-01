@@ -2,7 +2,7 @@ import threading
 import logging
 from .core import get_db_connection, normalize_string, ensure_watch_history_indexes
 from database.manual_blacklist import is_blacklisted
-from typing import List, Dict, Any
+from typing import List, Dict, Any, Optional
 import json
 from datetime import datetime, timezone, timedelta
 import os
@@ -58,6 +58,40 @@ def _get_existing_item_id_any_state(conn, imdb_id, tmdb_id, item_type, item):
                 if row:
                     return row['id']
     return None
+
+
+def _blacklist_key_for(item: Dict[str, Any], season) -> Optional[str]:
+    """The manual-blacklist key that blocks this item, or None. TMDB-only items (Seerr)
+    also match entries that store the TMDB id (Curtain Call's), type-checked."""
+    from database.manual_blacklist import find_by_tmdb
+    for key in (item.get('imdb_id'), item.get('tmdb_id')):
+        if key and is_blacklisted(key, season):
+            return key
+    key, _ = find_by_tmdb(item.get('tmdb_id'), item.get('media_type') or item.get('type'))
+    return key
+
+
+def _lift_for_new_request(key: str, item: Dict[str, Any]) -> bool:
+    """A request made after Curtain Call deleted and blacklisted the title lifts that block
+    (only Curtain Call's own entries; anything you blacklisted stays). True when lifted."""
+    requested_at = item.get('requested_at')
+    if not requested_at:
+        return False
+    from database.manual_blacklist import get_manual_blacklist, remove_from_manual_blacklist
+    entry = get_manual_blacklist().get(key) or {}
+    if entry.get('added_by') != 'Curtain Call' or not entry.get('added_at'):
+        return False
+    try:
+        req = datetime.fromisoformat(str(requested_at).replace('Z', '+00:00'))
+        if req.tzinfo is not None:
+            req = req.astimezone().replace(tzinfo=None)
+        if req <= datetime.fromisoformat(entry['added_at']):
+            return False
+    except (TypeError, ValueError):
+        return False
+    remove_from_manual_blacklist(key)
+    logging.info(f"Curtain Call blacklist lifted for {entry.get('title')} ({key}): requested again on {requested_at}")
+    return True
 
 
 def add_wanted_items(media_items_batch: List[Dict[str, Any]], versions_input, unblacklist: bool = False, force_granular_versions: bool = False):
@@ -677,10 +711,10 @@ def add_wanted_items(media_items_batch: List[Dict[str, Any]], versions_input, un
                 continue
 
             season_number_for_blacklist = item.get('season_number')
-            is_item_blacklisted = (
-                is_blacklisted(item.get('imdb_id', ''), season_number_for_blacklist) or 
-                is_blacklisted(item.get('tmdb_id', ''), season_number_for_blacklist)
-            )
+            blacklist_key = _blacklist_key_for(item, season_number_for_blacklist)
+            if blacklist_key and _lift_for_new_request(blacklist_key, item):
+                blacklist_key = None
+            is_item_blacklisted = bool(blacklist_key)
             if is_item_blacklisted:
                 skip_stats['blacklisted'] += 1
                 items_skipped += 1

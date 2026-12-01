@@ -1,0 +1,275 @@
+{% extends "base.html" %}
+{% block title %}Curtain Call{% endblock %}
+{% block head %}
+<style>
+.cc{max-width:960px;margin:0 auto;padding:16px;color:#ddd}
+.cc h2{margin:4px 0}
+.cc .sub{color:#999;margin:0 0 16px}
+.cc .card{background:#1e1e1e;border:1px solid #333;border-radius:8px;padding:14px 16px;margin-bottom:14px}
+.cc .row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.cc .btn{background:#2d6cdf;color:#fff;border:0;border-radius:6px;padding:6px 12px;cursor:pointer}
+.cc .btn.sec{background:#3a3a3a}
+.cc .btn:disabled{opacity:.5;cursor:default}
+.cc .muted{color:#999;font-size:.9em}
+.cc .ok{color:#6c6}.cc .warn{color:#e0a040}.cc .bad{color:#e66}
+.cc table{width:100%;border-collapse:collapse;font-size:.92em}
+.cc td,.cc th{padding:5px 6px;border-bottom:1px solid #2a2a2a;text-align:left;vertical-align:top}
+.cc input[type=number]{width:70px;background:#111;color:#ddd;border:1px solid #333;border-radius:4px;padding:3px 5px}
+.cc select,.cc input[type=text]{background:#111;color:#ddd;border:1px solid #333;border-radius:4px;padding:3px 5px}
+.cc .rule{display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding:5px 0}
+.cc .rule .d{flex:1;min-width:220px}
+.cc h3{margin:0 0 8px;font-size:1.05em}
+.cc .cc-tabs{display:flex;gap:6px;margin-bottom:14px;border-bottom:1px solid #333}
+.cc .cc-tabs a{padding:8px 14px;color:#999;text-decoration:none;border-bottom:2px solid transparent}
+.cc .cc-tabs a.on{color:#fff;border-bottom-color:#2d6cdf}
+.cc .stat{background:#111;border:1px solid #333;border-radius:8px;padding:10px 14px;min-width:120px}
+.cc .stat b{display:block;font-size:1.5em}
+.cc .bar{display:flex;height:16px;border-radius:4px;overflow:hidden;background:#333;margin:4px 0 10px}
+.cc .bar i{display:block;background:#2d6cdf}
+.cc .beta{display:inline-block;vertical-align:middle;margin-left:6px;padding:1px 8px;border-radius:10px;background:#e0a040;color:#111;font-size:.55em;font-weight:700;letter-spacing:.04em;text-transform:uppercase}
+.cc .betanote{background:#2b2213;border:1px solid #6b4e1a;border-radius:8px;padding:10px 14px;margin:6px 0 14px;color:#e8d2a8}
+</style>
+{% endblock %}
+{% block content %}
+<div class="cc">
+  <h2>Curtain Call <span class="beta">Beta</span></h2>
+  <div class="betanote"><b>Beta.</b> Curtain Call deletes titles from your media server, your files and your debrid or usenet service, and that can't be undone.
+    Back up everything before you switch it on (Clyde's database and config, your media server, and your debrid library with Debrid Manager's backup),
+    and use <b>Preview</b> first to see what it would remove.</div>
+  <p class="sub">Retire titles nobody watches. Titles that match a rule go into a <b>Leaving Soon</b> collection
+    (Plex, Jellyfin and Emby; Silo has no collections, so the list below is the display). After the grace period, a title
+    that <b>still matches</b> is deleted everywhere (media server, files and symlinks, the torrent on debrid or the NZB on the mount) and blacklisted
+    so no watchlist, list or request adds it back. If it stops matching (watched again, excluded) it leaves the list and
+    its timer starts over. Being on a content source doesn't protect a title: exclude it to keep it. Only titles Clyde
+    itself added are ever touched.</p>
+
+  <div class="cc-tabs"><a href="#leaving" data-tab="leaving">Leaving Soon</a><a href="#box-office" data-tab="box">Box Office</a></div>
+<div id="tab-leaving">
+  <div class="card">
+    <div class="row"><label><input type="checkbox" id="enabled"> <b>Curtain Call</b> <span id="enabled-state" class="muted">off</span></label>
+      <span class="muted" id="server"></span></div>
+    <p class="muted" style="margin:6px 0 0">Off by default. Switching it off removes the Leaving Soon collection and clears all flags.</p>
+  </div>
+
+  <div class="card">
+    <h3>Rules</h3>
+    <div class="rule"><label class="d"><input type="checkbox" id="movie_watched_long_ago_enabled"> Movies: <b>watched long ago</b></label>
+      last watched more than <input type="number" min="1" id="movie_watched_long_ago_days"> days ago</div>
+    <div class="rule"><label class="d"><input type="checkbox" id="movie_never_watched_enabled"> Movies: <b>never watched</b></label>
+      in the library more than <input type="number" min="1" id="movie_never_watched_days"> days, nobody has played it</div>
+    <div class="rule"><label class="d"><input type="checkbox" id="show_watched_long_ago_enabled"> Shows: <b>watched long ago</b></label>
+      last watched more than <input type="number" min="1" id="show_watched_long_ago_days"> days ago</div>
+    <div class="rule"><label class="d"><input type="checkbox" id="show_never_watched_enabled"> Shows: <b>never watched</b></label>
+      in the library more than <input type="number" min="1" id="show_never_watched_days"> days, nobody has played it</div>
+    <div class="rule"><label class="d"><input type="checkbox" id="show_fully_watched_enabled"> Shows: <b>fully watched</b></label>
+      every episode watched, and the last play was more than <input type="number" min="0" id="show_fully_watched_days"> days ago (0 = no wait)</div>
+  </div>
+
+  <div class="card">
+    <h3>Whose watching counts</h3>
+    <select id="viewer_mode">
+      <option value="owner">The account owner (main server account)</option>
+      <option value="any">Anyone: the most recent play by any viewer</option>
+      <option value="all">Everyone: every known viewer must have watched it</option>
+    </select>
+    <p class="muted" style="margin:6px 0 0">Watch history is synced from your media server. For "never watched", Anyone and Everyone both mean nobody has played it.</p>
+    <div class="row" style="margin-top:10px">
+      <label>Grace period <input type="number" min="1" id="grace_days"> days</label>
+      <label>Delete at most <input type="number" min="0" id="max_deletes_per_run"> titles per run</label>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="row">
+      <button class="btn" id="save">Save</button>
+      <button class="btn sec" id="preview">Preview</button>
+      <button class="btn sec" id="run">Run now</button>
+      <span id="msg" class="muted"></span>
+    </div>
+    <p class="muted" style="margin:6px 0 0">Preview shows what would be flagged or deleted and why, and changes nothing. It uses what's on screen, saved or not, and works while Curtain Call is off. The task also runs daily.</p>
+    <div id="last" class="muted" style="margin-top:8px"></div>
+  </div>
+
+  <div class="card" id="previewCard" style="display:none">
+    <h3>Preview</h3><div id="previewWarn"></div><div id="previewList"></div>
+  </div>
+
+  <div class="card">
+    <h3>Leaving Soon</h3>
+    <div id="flagged" class="muted">Nothing flagged.</div>
+  </div>
+
+  <div class="card">
+    <h3>Deleted by Curtain Call</h3>
+    <p class="muted" style="margin:0 0 6px">Each deleted title goes on Clyde's blacklist, so no content source (watchlists, lists, requests) adds it back. A new Seerr request made after the deletion lifts it automatically, or use Allow again.</p>
+    <div id="deleted" class="muted">Nothing deleted yet.</div>
+  </div>
+
+  <div class="card">
+    <h3>Excluded titles</h3>
+    <p class="muted" style="margin:0 0 6px">Never flagged. Use Exclude on a row above, or add one by id.</p>
+    <div id="exclusions"></div>
+    <div class="row" style="margin-top:8px">
+      <select id="exType"><option value="movie">Movie</option><option value="show">Show</option></select>
+      <input type="text" id="exImdb" placeholder="IMDb id (tt...)">
+      <input type="text" id="exTmdb" placeholder="TMDB id">
+      <input type="text" id="exTitle" placeholder="Title (optional)">
+      <button class="btn sec" id="exAdd">Exclude</button>
+    </div>
+  </div>
+</div>
+
+<div id="tab-box" style="display:none">
+  <div class="card">
+    <div class="row">
+      <label>Viewer <select id="boViewer"><option value="all">Everyone</option></select></label>
+      <label>Period <select id="boDays"><option value="30">Last 30 days</option><option value="90" selected>Last 90 days</option>
+        <option value="365">Last year</option><option value="all">All time</option></select></label>
+      <button class="btn sec" id="boRefresh">Refresh</button><span id="boMsg" class="muted"></span>
+    </div>
+    <p class="muted" style="margin:6px 0 0;font-size:.8em">Watch history covers the last 730 days. Titles without TMDB or IMDb ids aren't counted.
+      History keeps each viewer's last play and play count per title, so a title is in the period when its last play is, and its plays are all-time plays.</p>
+  </div>
+  <div class="card"><div class="row" id="boHead"></div></div>
+  <div class="card"><h3>Most watched</h3><div id="boMost"></div></div>
+  <div class="card"><h3>Viewer activity</h3><div id="boViewers"></div></div>
+  <div class="card"><h3>Never watched, oldest first</h3><div id="boNever"></div></div>
+  <div class="card"><h3>Library usage</h3><div id="boUsage"></div></div>
+</div>
+</div>
+{% endblock %}
+{% block scripts %}
+<script>
+(function () {
+  const $ = s => document.querySelector(s);
+  const esc = s => String(s == null ? '' : s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+  const RULES = ['movie_watched_long_ago','movie_never_watched','show_watched_long_ago','show_never_watched','show_fully_watched'];
+  const FIELDS = ['enabled','viewer_mode','grace_days','max_deletes_per_run'].concat(RULES.flatMap(r => [r + '_enabled', r + '_days']));
+  const api = (url, body) => fetch(url, body === undefined ? {} : {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)}).then(r => r.json());
+  const say = (t, cls) => { const m = $('#msg'); m.className = cls || 'muted'; m.textContent = t || ''; };
+  let exData = [];
+
+  function showState() {
+    const on = $('#enabled').checked, el = $('#enabled-state');
+    el.textContent = on ? 'on' : 'off';
+    el.className = on ? 'warn' : 'muted';
+  }
+  function fill(s) {
+    FIELDS.forEach(f => { const el = document.getElementById(f); if (!el) return;
+      if (el.type === 'checkbox') el.checked = !!s[f]; else el.value = s[f]; });
+    showState();
+  }
+  document.getElementById('enabled').addEventListener('change', showState);
+  function collect() {
+    const o = {};
+    FIELDS.forEach(f => { const el = document.getElementById(f);
+      o[f] = el.type === 'checkbox' ? el.checked : (el.type === 'number' ? Number(el.value) : el.value); });
+    return o;
+  }
+  function itemRows(list, withAction) {
+    if (!list.length) return '<span class="muted">Nothing.</span>';
+    return '<table><tr><th>Title</th><th>Why</th><th>' + (withAction ? 'Plan' : 'Days left') + '</th><th></th></tr>' + list.map((i, n) =>
+      `<tr><td>${esc(i.title)}${i.year ? ' (' + esc(i.year) + ')' : ''} <span class="muted">${i.type === 'show' ? 'show' : 'movie'}</span></td>` +
+      `<td>${(i.reasons || []).map(esc).join('<br>')}</td>` +
+      `<td>${withAction ? planText(i) : esc(i.days_left) + ' days'}</td>` +
+      `<td><button class="btn sec" data-ex="${n}" data-list="${withAction ? 'p' : 'f'}">Exclude</button></td></tr>`).join('') + '</table>';
+  }
+  function planText(i) {
+    if (i.action === 'delete') return '<span class="bad">Delete now</span>';
+    if (i.action === 'delete_next_run') return '<span class="warn">Due, over the per-run cap</span>';
+    return 'Leaving soon, ' + esc(i.days_left) + ' days left';
+  }
+  let lists = {p: [], f: [], n: []};
+  // The form is filled from the server only on first load and after Save, so Exclude,
+  // Allow again and Run now never wipe edits that haven't been saved yet.
+  let formFilled = false, savedJSON = '';
+  function render(st, refill) {
+    if (refill || !formFilled) { fill(st.settings); formFilled = true; savedJSON = JSON.stringify(collect()); }
+    $('#server').textContent = 'Media server: ' + ({plex: 'Plex', jellyfin: 'Jellyfin/Emby', silo: 'Silo (no collection; list below)'}[st.server] || st.server);
+    lists.f = st.flagged || [];
+    $('#flagged').innerHTML = itemRows(lists.f, false);
+    exData = st.exclusions || [];
+    lists.d = st.deleted || [];
+    $('#deleted').innerHTML = lists.d.length ? '<table><tr><th>Title</th><th>Why</th><th>Deleted</th><th>Re-adding</th></tr>' + lists.d.map((d, n) =>
+      `<tr><td>${esc(d.title)}${d.year ? ' (' + esc(d.year) + ')' : ''} <span class="muted">${d.type === 'show' ? 'show' : 'movie'}</span></td>` +
+      `<td>${(d.reasons || []).map(esc).join('<br>')}</td><td>${esc((d.deleted_at || '').replace('T', ' ').slice(0, 16))}</td>` +
+      `<td>${d.blocked_id ? 'Blocked <button class="btn sec" data-allow="' + n + '">Allow again</button>'
+             : d.blocked_by_you ? 'Blocked <span class="muted">(already on your blacklist)</span>'
+             : d.lifted ? '<span class="muted">Allowed again (re-requested, or removed from the blacklist)</span>'
+             : (d.allowed_at ? '<span class="muted">Allowed again</span>' : '<span class="warn">Not blocked (no id)</span>')}</td></tr>`).join('') + '</table>'
+      : '<span class="muted">Nothing deleted yet.</span>';
+    $('#exclusions').innerHTML = exData.length ? '<table>' + exData.map((e, n) =>
+      `<tr><td>${esc(e.title || e.imdb || e.tmdb)} <span class="muted">${esc(e.type)} ${esc(e.imdb || '')} ${e.tmdb ? 'tmdb ' + esc(e.tmdb) : ''}</span></td>` +
+      `<td><button class="btn sec" data-rm="${n}">Remove</button></td></tr>`).join('') + '</table>' : '<span class="muted">None.</span>';
+    const ls = st.last_summary || {};
+    $('#last').innerHTML = st.last_run ? `Last run ${esc(st.last_run)}: ${ls.flagged || 0} leaving soon, ${ls.deleted || 0} deleted` +
+      (ls.errors && ls.errors.length ? `<br><span class="bad">${ls.errors.map(esc).join('<br>')}</span>` : '') : 'Has not run yet.';
+  }
+  function load(refill) { return api('/curtain-call/api/status').then(st => render(st, refill)); }
+
+  $('#save').onclick = () => { say('Saving…'); api('/curtain-call/api/settings', collect()).then(r => { say(r.success ? 'Saved' : 'Save failed', r.success ? 'ok' : 'bad'); setTimeout(() => load(r.success), 800); }); };
+  $('#preview').onclick = () => { say('Working out the preview…'); api('/curtain-call/api/preview', collect()).then(r => {
+    say(''); $('#previewCard').style.display = '';
+    if (!r.success) { $('#previewWarn').innerHTML = `<span class="bad">${esc(r.message)}</span>`; $('#previewList').innerHTML = ''; return; }
+    lists.p = r.flagged || [];
+    let w = r.message ? `<span class="muted">${esc(r.message)}</span>` : '';
+    const sk = r.skipped || {};
+    w += `<div class="muted">Skipped: ${sk.excluded || 0} excluded.</div>`;
+    $('#previewWarn').innerHTML = w; $('#previewList').innerHTML = itemRows(lists.p, true); }); };
+  $('#run').onclick = () => { const unsaved = JSON.stringify(collect()) !== savedJSON ? 'You have unsaved changes: Run now uses the SAVED settings. ' : '';
+    if (!confirm(unsaved + 'Run now? Titles past their grace period that still match will be deleted.')) return;
+    api('/curtain-call/api/run', {}).then(r => { say(r.message, r.success ? 'ok' : 'bad'); if (r.success) setTimeout(load, 4000); }); };
+  $('#exAdd').onclick = () => api('/curtain-call/api/exclusions', {type: $('#exType').value, imdb: $('#exImdb').value, tmdb: $('#exTmdb').value, title: $('#exTitle').value})
+    .then(r => { say(r.success ? 'Excluded' : r.message, r.success ? 'ok' : 'bad'); load(); });
+  document.addEventListener('click', e => {
+    const x = e.target.closest('[data-ex]'), rm = e.target.closest('[data-rm]'), al = e.target.closest('[data-allow]');
+    if (al) { const d = lists.d[+al.dataset.allow];
+      if (confirm('Let content sources add ' + d.title + ' again?')) api('/curtain-call/api/allow-again', {key: d.key}).then(r => { say(r.message, r.success ? 'ok' : 'bad'); load(); }); }
+    if (x) { const i = lists[x.dataset.list][+x.dataset.ex];
+      api('/curtain-call/api/exclusions', {type: i.type, imdb: i.imdb, tmdb: i.tmdb, title: i.title}).then(() => { say('Excluded ' + i.title, 'ok'); load(); }); }
+    if (rm) { const i = exData[+rm.dataset.rm]; api('/curtain-call/api/exclusions/remove', i).then(load); }
+  });
+  load();
+  // ── Box Office tab ──
+  function showTab() {
+    const t = location.hash === '#box-office' ? 'box' : 'leaving';
+    $('#tab-leaving').style.display = t === 'leaving' ? '' : 'none';
+    $('#tab-box').style.display = t === 'box' ? '' : 'none';
+    document.querySelectorAll('.cc-tabs a').forEach(a => a.classList.toggle('on', a.dataset.tab === t));
+    if (t === 'box') loadBox();
+  }
+  window.addEventListener('hashchange', showTab);
+  let boViewersSet = false;
+  function loadBox(refresh) {
+    $('#boMsg').textContent = 'Loading…';
+    api('/curtain-call/api/box-office?viewer=' + encodeURIComponent($('#boViewer').value) + '&days=' + $('#boDays').value + (refresh ? '&refresh=1' : '')).then(r => {
+      if (!r.success) { $('#boMsg').textContent = r.message || 'Failed'; return; }
+      $('#boMsg').textContent = '';
+      if (!boViewersSet || $('#boViewer').options.length !== r.viewers.length + 1) {
+        const cur = r.viewer;
+        $('#boViewer').innerHTML = '<option value="all">Everyone</option>' + r.viewers.map(v => `<option value="${esc(v.id)}">${esc(v.name)} (${esc(v.source)})</option>`).join('');
+        $('#boViewer').value = cur; boViewersSet = true;
+      }
+      const h = r.headline;
+      $('#boHead').innerHTML = [['Titles in library', h.titles], ['Watched in period', h.percent_watched + '%'],
+        ['Never watched', h.never_watched], ['Active viewers', h.active_viewers]].map(x => `<div class="stat"><b>${esc(x[1])}</b><span class="muted">${x[0]}</span></div>`).join('');
+      $('#boMost').innerHTML = r.most_watched.length ? '<table><tr><th>Title</th><th>Plays</th><th>Episodes</th><th>Last watched</th></tr>' + r.most_watched.map(m =>
+        `<tr><td>${esc(m.title)}${m.year ? ' (' + esc(m.year) + ')' : ''} <span class="muted">${esc(m.type)}</span></td><td>${m.plays}</td><td>${m.type === 'show' ? m.episodes_watched + ' / ' + m.episodes_total : ''}</td><td>${esc(m.last_watched || '')}</td></tr>`).join('') + '</table>' : '<span class="muted">No plays in this period.</span>';
+      $('#boViewers').innerHTML = '<table><tr><th>Viewer</th><th>Titles</th><th>Plays</th><th>Movies / shows</th><th>Last active</th></tr>' + r.viewer_activity.map(v =>
+        `<tr><td>${esc(v.name)} <span class="muted">${esc(v.source)}${v.is_main ? ', owner' : ''}</span></td><td>${v.titles}</td><td>${v.plays}</td><td>${v.movies} / ${v.shows}</td><td>${esc(v.last_active || '')}</td></tr>`).join('') + '</table>';
+      lists.n = r.never_watched;
+      $('#boNever').innerHTML = r.never_watched.length ? '<table><tr><th>Title</th><th>In library</th><th></th></tr>' + r.never_watched.map((n, i) =>
+        `<tr><td>${esc(n.title)}${n.year ? ' (' + esc(n.year) + ')' : ''} <span class="muted">${esc(n.type)}</span></td><td>${n.days_in_library == null ? '?' : n.days_in_library + ' days'}</td>` +
+        `<td><button class="btn sec" data-ex="${i}" data-list="n">Exclude</button> <a class="btn sec" href="#leaving" data-preview="1" style="text-decoration:none">Preview</a></td></tr>`).join('') + '</table>' : '<span class="muted">Everything has been watched.</span>';
+      $('#boUsage').innerHTML = ['movie', 'show'].map(t => { const u = r.usage[t], p = u.total ? 100 * u.watched / u.total : 0;
+        return `<div>${t === 'movie' ? 'Movies' : 'Shows'}: ${u.watched} watched, ${u.unwatched} unwatched <span class="muted">of ${u.total}</span></div><div class="bar"><i style="width:${p}%"></i></div>`; }).join('');
+    });
+  }
+  $('#boViewer').onchange = () => loadBox();
+  $('#boDays').onchange = () => loadBox();
+  $('#boRefresh').onclick = () => loadBox(true);
+  document.addEventListener('click', e => { if (e.target.closest('[data-preview]')) setTimeout(() => $('#preview').click(), 50); });
+  showTab();
+})();
+</script>
+{% endblock %}

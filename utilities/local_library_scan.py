@@ -2958,6 +2958,49 @@ def _find_source_file_in_base(item: Dict[str, Any], base_search_path: str, filen
     return None
 # --- End Helper Function ---
 
+SIDECAR_SUBTITLE_EXTS = {'.srt', '.ass', '.sub', '.ssa', '.vtt', '.idx', '.sup'}
+
+
+def move_sidecar_subtitles(old_video: str, new_video: str) -> int:
+    """Move a video's subtitle sidecars ("<stem>.en.srt", "<stem>.srt", ...)
+    next to its new path under the new stem, so the media server still pairs
+    them (a renumbered episode's file name changes). Only that video's own
+    files: other episodes' subtitles in the folder stay. A sidecar whose new
+    name is taken is left where it is (subtitles are never overwritten)."""
+    old_parent, new_parent = os.path.dirname(old_video), os.path.dirname(new_video)
+    old_stem = os.path.splitext(os.path.basename(old_video))[0]
+    new_stem = os.path.splitext(os.path.basename(new_video))[0]
+    if (old_parent, old_stem) == (new_parent, new_stem) or not os.path.isdir(old_parent):
+        return 0
+    moved = 0
+    try:
+        names = os.listdir(old_parent)
+    except OSError as e:
+        logging.warning(f"[RESYNC] Could not list {old_parent} for subtitles: {e}")
+        return 0
+    for fname in names:
+        if not fname.startswith(old_stem + '.') or os.path.splitext(fname)[1].lower() not in SIDECAR_SUBTITLE_EXTS:
+            continue
+        src = os.path.join(old_parent, fname)
+        dst = os.path.join(new_parent, new_stem + fname[len(old_stem):])
+        if os.path.lexists(dst):
+            logging.warning(f"[RESYNC] Subtitle {dst} already exists; left {src} where it is")
+            continue
+        try:
+            os.makedirs(new_parent, exist_ok=True)
+            shutil.move(src, dst)
+            moved += 1
+            logging.info(f"[RESYNC] Moved subtitle sidecar: {src} -> {dst}")
+            try:
+                from database.subtitle_history import move_path
+                move_path(src, dst)
+            except Exception as e:
+                logging.debug(f"[RESYNC] subtitle history for {dst}: {e}")
+        except OSError as e:
+            logging.warning(f"[RESYNC] Error moving subtitle {src} -> {dst}: {e}")
+    return moved
+
+
 def resync_symlinks_with_new_settings(
     old_original_files_path_setting: Optional[str] = None,
     new_original_files_path_setting: Optional[str] = None,
@@ -3144,9 +3187,6 @@ def resync_symlinks_with_new_settings(
             norm_new_symlink = os.path.normpath(new_symlink_destination)
 
             if norm_db_symlink != norm_new_symlink:
-                old_parent = os.path.dirname(db_symlink_location) if db_symlink_location else None
-                new_parent = os.path.dirname(new_symlink_destination)
-
                 if db_symlink_location:
                     if os.path.islink(db_symlink_location):
                         os.unlink(db_symlink_location)
@@ -3157,19 +3197,9 @@ def resync_symlinks_with_new_settings(
                         except Exception as e:
                             logging.debug(f"[RESYNC] NFO cleanup for {db_symlink_location}: {e}")
 
-                # Move any subtitle sidecar files from old folder to new folder
-                subtitle_extensions = {'.srt', '.ass', '.sub', '.ssa', '.vtt', '.idx', '.sup'}
-                if old_parent and old_parent != new_parent and os.path.exists(old_parent):
-                    try:
-                        os.makedirs(new_parent, exist_ok=True)
-                        for fname in os.listdir(old_parent):
-                            if os.path.splitext(fname)[1].lower() in subtitle_extensions:
-                                src = os.path.join(old_parent, fname)
-                                dst = os.path.join(new_parent, fname)
-                                shutil.move(src, dst)
-                                logging.info(f"[RESYNC] Moved subtitle sidecar: {src} -> {dst}")
-                    except Exception as e:
-                        logging.warning(f"[RESYNC] Error moving subtitle files from {old_parent} to {new_parent}: {e}")
+                # The video's own subtitle sidecars follow it under its new name
+                if db_symlink_location:
+                    move_sidecar_subtitles(db_symlink_location, new_symlink_destination)
 
                 symlink_created = create_symlink(actual_source_file_to_use, new_symlink_destination, item_id, skip_verification=True)
                 if symlink_created:
