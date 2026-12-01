@@ -1,6 +1,7 @@
 from flask import Blueprint, jsonify, request, render_template, redirect, url_for
 from datetime import datetime, timedelta
 import threading
+import json
 import time
 import logging
 import asyncio
@@ -492,6 +493,93 @@ def set_compact_preference():
     
     return jsonify({'success': True, 'compactView': compact_view})
 
+def _home_layout_key():
+    """Layout owner: user id, '_shared' when the user system is off, None for token clients."""
+    from flask_login import current_user
+    from utilities import home_layout
+    from .utils import is_user_system_enabled
+    return home_layout.storage_key(is_user_system_enabled(), current_user)
+
+
+def _home_layout_response(sections, customized):
+    from utilities import home_layout
+    return jsonify({'success': True, 'sections': sections, 'customized': customized,
+                    'registry': home_layout.registry_for_client()})
+
+
+@root_bp.route('/home/layout', methods=['GET'])
+@user_required
+@onboarding_required
+def home_layout_get():
+    from utilities import home_layout
+    sections, customized = home_layout.load_layout(_home_layout_key())
+    return _home_layout_response(sections, customized)
+
+
+def _same_origin_json_write():
+    """Layout writes must be JSON from this site (no cross-site form posts)."""
+    if not request.is_json:
+        return False
+    origin = request.headers.get('Origin')
+    if origin:
+        from urllib.parse import urlparse
+        if urlparse(origin).netloc != request.host:
+            return False
+    return True
+
+
+@root_bp.route('/home/layout', methods=['PUT'])
+@user_required
+@onboarding_required
+def home_layout_put():
+    from utilities import home_layout
+    if not _same_origin_json_write():
+        return jsonify({'success': False, 'error': 'JSON from this site required'}), 400
+    key = _home_layout_key()
+    if key is None:
+        return jsonify({'success': False, 'error': 'Log in to save a layout'}), 401
+    if (request.content_length or 0) > home_layout.MAX_PAYLOAD_BYTES:
+        return jsonify({'success': False, 'error': 'Payload too large'}), 413
+    raw = request.get_data(cache=True)
+    if len(raw) > home_layout.MAX_PAYLOAD_BYTES:
+        return jsonify({'success': False, 'error': 'Payload too large'}), 413
+    try:
+        payload = json.loads(raw.decode('utf-8'))
+        sections = home_layout.save_layout(key, payload)
+    except (ValueError, UnicodeDecodeError) as e:  # LayoutError and bad JSON are ValueErrors
+        return jsonify({'success': False, 'error': str(e)}), 400
+    except OSError as e:
+        logging.error(f"Home layout save failed: {e}")
+        return jsonify({'success': False, 'error': 'Could not save layout'}), 500
+    return _home_layout_response(sections, True)
+
+
+@root_bp.route('/home/layout', methods=['DELETE'])
+@user_required
+@onboarding_required
+def home_layout_delete():
+    from utilities import home_layout
+    if not _same_origin_json_write_or_empty():
+        return jsonify({'success': False, 'error': 'Same-site request required'}), 400
+    key = _home_layout_key()
+    if key is None:
+        return jsonify({'success': False, 'error': 'Log in to reset a layout'}), 401
+    try:
+        sections = home_layout.reset_layout(key)
+    except OSError as e:
+        logging.error(f"Home layout reset failed: {e}")
+        return jsonify({'success': False, 'error': 'Could not reset layout'}), 500
+    return _home_layout_response(sections, False)
+
+
+def _same_origin_json_write_or_empty():
+    origin = request.headers.get('Origin')
+    if origin:
+        from urllib.parse import urlparse
+        return urlparse(origin).netloc == request.host
+    return True
+
+
 @root_bp.route('/')
 @user_required
 @onboarding_required
@@ -727,7 +815,13 @@ def root():
 
     # Log total time
     render_start_time = time.perf_counter()
+    from utilities import home_layout
+    home_sections, home_customized = home_layout.load_layout(_home_layout_key())
     template_rendered = render_template('statistics.html',
+                         home_sections=home_sections,
+                         home_customized=home_customized,
+                         home_registry=home_layout.registry_for_client(),
+                         home_width_labels=home_layout.WIDTH_LABELS,
                          stats=stats,
                          recently_aired=recently_aired,
                          airing_soon=airing_soon,

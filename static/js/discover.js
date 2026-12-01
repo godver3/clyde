@@ -88,6 +88,16 @@ window.discoverState = {
     }
 };
 
+// Layout breakpoints (kept in sync with the @media rules in tangerine_discover.css):
+// phone <= 768px, desktop >= 1200px, tablet in between. One page, one code path;
+// CSS does the layout and these two helpers cover the few JS branches.
+const discoverMQ = {
+    phone: window.matchMedia('(max-width: 768px)'),
+    desktop: window.matchMedia('(min-width: 1200px)')
+};
+function isPhoneLayout() { return discoverMQ.phone.matches; }
+function isDesktopLayout() { return discoverMQ.desktop.matches; }
+
 // DOM elements
 let searchInput, searchClearBtn, filterToggleBtn, filterDrawer, filterOverlay, filterCloseBtn;
 let tabButtons, resultsGrid, loadingState, emptyState, errorState, pagination;
@@ -507,11 +517,11 @@ function bindEvents() {
 
     // Filter drawer
     if (filterToggleBtn) {
-        filterToggleBtn.addEventListener('click', openFilters);
+        filterToggleBtn.addEventListener('click', toggleFilters);
     }
 
     if (filterCloseBtn) {
-        filterCloseBtn.addEventListener('click', closeFilters);
+        filterCloseBtn.addEventListener('click', dismissFilters);
     }
 
     if (filterOverlay) {
@@ -707,7 +717,7 @@ function bindEvents() {
     if (includeVideoCheckbox) {
         includeVideoCheckbox.addEventListener('change', (e) => {
             state.filters.includeVideo = e.target.checked;
-            applyAdvancedFilters(false); // Keep sidebar open
+            applyFilterChange();
         });
     }
 
@@ -1087,7 +1097,7 @@ function toggleKeyword(keywordId, keywordName, action, dropdownItem, chipsWrappe
     renderKeywordChips(chipsWrapper);
     updateActiveFilters();
     if (window.discoverState.listModeActive) {
-        applyAdvancedFilters(false);
+        applyFilterChange();
     }
 }
 
@@ -1110,7 +1120,7 @@ function renderKeywordChips(chipsWrapper) {
             if (idx > -1) state.filters.selectedKeywords.splice(idx, 1);
             renderKeywordChips(chipsWrapper);
             updateActiveFilters();
-            applyAdvancedFilters(false);
+            applyFilterChange();
         });
         chipsWrapper.appendChild(chip);
     });
@@ -1127,7 +1137,7 @@ function renderKeywordChips(chipsWrapper) {
             if (idx > -1) state.filters.excludedKeywords.splice(idx, 1);
             renderKeywordChips(chipsWrapper);
             updateActiveFilters();
-            applyAdvancedFilters(false);
+            applyFilterChange();
         });
         chipsWrapper.appendChild(chip);
     });
@@ -2724,13 +2734,7 @@ function bindRecommendationsDropdown() {
         if (isOpen) {
             closeAllDropdowns(btn);
             await loadRecommendationSources();
-            if (window.innerWidth <= 768) {
-                const rect = btn.getBoundingClientRect();
-                menu.style.top = (rect.bottom + 8) + 'px';
-                const menuWidth = menu.offsetWidth || 200;
-                const left = Math.min(rect.left, window.innerWidth - menuWidth - 8);
-                menu.style.left = Math.max(8, left) + 'px';
-            }
+            placeDiscoverDropdown(btn, menu);
         }
     });
 
@@ -3499,8 +3503,8 @@ function triggerLiveFiltering() {
     const state = window.discoverState;
     const listsState = window.sidebarListsState;
 
-    // Skip if live filtering is disabled
-    if (!state.liveFilterEnabled) return;
+    // Skip if live filtering is disabled, and on phones (filters wait for Apply there)
+    if (!state.liveFilterEnabled || isPhoneLayout()) return;
 
     // In adaptive list edit/create mode, skip entirely — applyAdvancedFilters handles list re-filtering directly
     if (window.adaptiveListEditMode) return;
@@ -3558,11 +3562,11 @@ function triggerLiveFiltering() {
 
     // Only apply filters if we have active filters, otherwise don't switch to filter results
     if (hasActiveFilters) {
-        // Debounce the filter application (500ms delay)
+        // Debounce the filter application (400ms on the docked desktop sidebar)
         window.liveFilterTimeout = setTimeout(() => {
             // Pass false to keep the filter drawer open during live filtering
             applyAdvancedFilters(false);
-        }, 500);
+        }, isDesktopLayout() ? 400 : 500);
     }
 }
 
@@ -3601,7 +3605,7 @@ function setMediaType(type) {
         searchContent(window.discoverState.searchTerm);
     } else {
         // Trigger live filter update
-        applyAdvancedFilters(false);
+        applyFilterChange();
     }
 }
 
@@ -3701,18 +3705,28 @@ function updateTabState() {
  * Open filter drawer
  */
 function openFilters() {
+    if (isDesktopLayout()) {
+        setFiltersCollapsed(false);
+        return;
+    }
     filterDrawer.classList.add('open');
     filterOverlay.classList.add('active');
     document.body.style.overflow = 'hidden';
+    document.body.classList.add('discover-filters-open');
+    pushPhoneBackLayer('filters', closeFilters);
 }
 
 /**
  * Close filter drawer
  */
 function closeFilters() {
+    // The desktop sidebar is docked: Apply and Escape leave it where it is
+    if (isDesktopLayout()) return;
+    popPhoneBackLayer('filters');
     filterDrawer.classList.remove('open');
     filterOverlay.classList.remove('active');
     document.body.style.overflow = '';
+    document.body.classList.remove('discover-filters-open');
 }
 
 /**
@@ -4429,6 +4443,10 @@ function createResultItemHTML(item) {
             <div class="result-bottom-bar">
                 <span class="result-info">${infoText}</span>
             </div>
+            <!-- Touch: reveals the action buttons (hidden unless touch / phone) -->
+            <button type="button" class="card-actions-toggle" aria-label="Show actions" title="Actions">
+                <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="19" cy="12" r="2"/></svg>
+            </button>
             <!-- Hover overlay with full details -->
             <div class="result-hover-overlay">
                 <h3 class="result-title">${escapeDiscoverText(title)}</h3>
@@ -4444,7 +4462,7 @@ function createResultItemHTML(item) {
                 ${reasonHtml}
                 <p class="result-overview">${escapeDiscoverText(overview)}</p>
                 <!-- Action buttons row -->
-                <div class="hover-action-bar" style="display:flex!important;flex-direction:row!important;flex-wrap:nowrap!important;gap:6px;align-items:center;justify-content:center;width:100%;position:absolute;bottom:8px;left:0;padding:0 8px;box-sizing:border-box;z-index:10">
+                <div class="hover-action-bar" style="display:flex!important;flex-direction:row!important;flex-wrap:wrap!important;gap:6px;align-items:center;justify-content:center;width:100%;position:absolute;bottom:8px;left:0;padding:0 8px;box-sizing:border-box;z-index:10">
                     <button class="hover-action-btn request-icon" title="Request this content" style="width:32px;height:32px;min-width:32px;min-height:32px;border-radius:8px;border:1px solid rgba(74,222,128,0.35);background:rgba(10,10,10,0.7);color:#4ade80;display:flex;align-items:center;justify-content:center;padding:0;cursor:pointer;flex-shrink:0;box-sizing:border-box;transition:transform 0.15s ease,box-shadow 0.15s ease,background 0.15s ease">
                         <svg width="14" height="14" viewBox="0 0 16 16" fill="none" style="display:block;flex-shrink:0;pointer-events:none"><path d="M10 1H6V6L1 6V10H6V15H10V10H15V6L10 6V1Z" fill="currentColor"></path></svg>
                     </button>
@@ -4554,8 +4572,29 @@ function bindResultEvents() {
                 // Collected items go to library page
                 targetPath = type === 'movie' ? `/library/movie/${id}` : `/library/show/${id}`;
             }
-            window.location.href = targetPath;
+            openDiscoverDetails(targetPath, item);
         });
+
+        // Tap-to-reveal actions (touch has no hover)
+        const actionsToggle = item.querySelector('.card-actions-toggle');
+        if (actionsToggle) {
+            actionsToggle.addEventListener('click', function(e) {
+                e.stopPropagation();
+                e.preventDefault();
+                const open = item.classList.toggle('actions-open');
+                if (open) closeCardActions(item);
+            });
+        }
+        const actionsOverlay = item.querySelector('.result-hover-overlay');
+        if (actionsOverlay) {
+            actionsOverlay.addEventListener('click', function(e) {
+                // A tap on the revealed overlay (not on a button) just hides it again
+                if (item.classList.contains('actions-open') && !e.target.closest('.hover-action-btn')) {
+                    e.stopPropagation();
+                    item.classList.remove('actions-open');
+                }
+            });
+        }
 
         // Hover scale + inset glow effect on action buttons
         const btnGlowColors = {
@@ -7377,6 +7416,29 @@ function showMDBListDropdown() {
     }
 }
 
+/**
+ * Place an open Discover tab dropdown. On phones the tab row is a horizontal
+ * touch-scroller, and iOS Safari clips position:fixed children of a scroller
+ * to the scroller's box (one row tall), so the menu opened but was invisible.
+ * Moving the menu to <body> while on a phone avoids that; on desktop it goes
+ * back into its wrapper so the normal absolute positioning applies.
+ */
+function placeDiscoverDropdown(btn, menu) {
+    if (!menu._homeParent) menu._homeParent = menu.parentNode;
+    if (!isPhoneLayout()) {
+        if (menu.parentNode !== menu._homeParent) menu._homeParent.appendChild(menu);
+        menu.style.top = '';
+        menu.style.left = '';
+        return;
+    }
+    if (menu.parentNode !== document.body) document.body.appendChild(menu);
+    const rect = btn.getBoundingClientRect();
+    menu.style.top = (rect.bottom + 8) + 'px';
+    const menuWidth = menu.offsetWidth || 200;
+    const left = Math.min(rect.left, document.documentElement.clientWidth - menuWidth - 8);
+    menu.style.left = Math.max(8, left) + 'px';
+}
+
 function closeAllDropdowns(except) {
     [
         { btn: 'mdblist-dropdown-btn', menu: 'mdblist-dropdown-menu' },
@@ -7407,13 +7469,7 @@ function bindMDBListEvents() {
             dropdownBtn.classList.toggle('open', isOpen);
             if (isOpen) {
                 closeAllDropdowns(dropdownBtn);
-                if (window.innerWidth <= 768) {
-                    const rect = dropdownBtn.getBoundingClientRect();
-                    dropdownMenu.style.top = (rect.bottom + 8) + 'px';
-                    const menuWidth = dropdownMenu.offsetWidth || 200;
-                    const left = Math.min(rect.left, window.innerWidth - menuWidth - 8);
-                    dropdownMenu.style.left = Math.max(8, left) + 'px';
-                }
+                placeDiscoverDropdown(dropdownBtn, dropdownMenu);
             }
         });
 
@@ -7666,13 +7722,7 @@ function bindFlixPatrolEvents() {
             dropdownBtn.classList.toggle('open', isOpen);
             if (isOpen) {
                 closeAllDropdowns(dropdownBtn);
-                if (window.innerWidth <= 768) {
-                    const rect = dropdownBtn.getBoundingClientRect();
-                    dropdownMenu.style.top = (rect.bottom + 8) + 'px';
-                    const menuWidth = dropdownMenu.offsetWidth || 200;
-                    const left = Math.min(rect.left, window.innerWidth - menuWidth - 8);
-                    dropdownMenu.style.left = Math.max(8, left) + 'px';
-                }
+                placeDiscoverDropdown(dropdownBtn, dropdownMenu);
             }
         });
 
@@ -9920,13 +9970,7 @@ function bindPersonalEvents() {
         if (!isOpen) {
             menu.classList.add('open');
             btn.classList.add('open');
-            if (window.innerWidth <= 768) {
-                const rect = btn.getBoundingClientRect();
-                menu.style.top = (rect.bottom + 8) + 'px';
-                const menuWidth = menu.offsetWidth || 200;
-                const left = Math.min(rect.left, window.innerWidth - menuWidth - 8);
-                menu.style.left = Math.max(8, left) + 'px';
-            }
+            placeDiscoverDropdown(btn, menu);
             await loadPersonalMyLists();
         }
     });
@@ -10231,3 +10275,407 @@ async function createPersonPlexCollection() {
         showPopup({ type: 'error', title: 'Plex collection', message: 'Could not create the collection' });
     }
 }
+
+// =============================================================================
+// RESPONSIVE LAYOUTS (phone / tablet / desktop, see discoverMQ near the top)
+// =============================================================================
+
+const FILTERS_COLLAPSED_KEY = 'discoverFiltersCollapsed';
+
+/**
+ * Filters edits apply live on tablet and desktop; on phones they wait for the
+ * Apply button in the full-screen panel.
+ */
+function applyFilterChange() {
+    if (!isPhoneLayout()) applyAdvancedFilters(false);
+}
+
+// ---- Docked filter sidebar (desktop) ----------------------------------------
+
+function setFiltersCollapsed(collapsed) {
+    document.body.classList.toggle('discover-filters-collapsed', collapsed);
+    try { localStorage.setItem(FILTERS_COLLAPSED_KEY, collapsed ? '1' : '0'); } catch (e) { /* storage unavailable */ }
+    syncFilterToggle();
+}
+
+function syncFilterToggle() {
+    const btn = document.getElementById('filter-toggle-btn');
+    if (!btn) return;
+    const docked = isDesktopLayout();
+    const collapsed = document.body.classList.contains('discover-filters-collapsed');
+    btn.title = docked ? (collapsed ? 'Show filters' : 'Hide filters') : 'Open filters';
+    btn.setAttribute('aria-expanded', String(docked ? !collapsed : !!(filterDrawer && filterDrawer.classList.contains('open'))));
+}
+
+/** Filter button: collapse/expand the docked sidebar, or open the drawer / full-screen panel. */
+function toggleFilters() {
+    if (isDesktopLayout()) {
+        setFiltersCollapsed(!document.body.classList.contains('discover-filters-collapsed'));
+    } else {
+        openFilters();
+    }
+}
+
+/** The panel's own close button: collapse the sidebar on desktop, close the drawer elsewhere. */
+function dismissFilters() {
+    if (isDesktopLayout()) setFiltersCollapsed(true);
+    else closeFilters();
+}
+
+// ---- Source picker: chips (desktop) and bottom sheet (phone) -----------------
+// Both are built from the existing dropdown menus, so a chip or sheet row just
+// clicks the dropdown item and every existing handler runs unchanged.
+
+const SOURCE_GROUPS = [
+    { id: 'recommendations', name: 'Recommendations', btn: 'recommendations-tab-btn', menu: 'recommendations-dropdown-menu', prepare: () => loadRecommendationSources() },
+    { id: 'flixpatrol', name: 'Top 10', btn: 'flixpatrol-dropdown-btn', menu: 'flixpatrol-dropdown-menu' },
+    { id: 'mdblist', name: 'Lists', btn: 'mdblist-dropdown-btn', menu: 'mdblist-dropdown-menu', container: 'mdblist-tabs' },
+    { id: 'personal', name: 'Personal', btn: 'personal-dropdown-btn', menu: 'personal-dropdown-menu', prepare: () => loadPersonalMyLists() }
+];
+
+let browsedSourceGroup = null;   // group whose chips are shown before anything from it is picked
+let lastActiveSourceGroup = null;
+
+function sourceGroupAvailable(group) {
+    const container = group.container && document.getElementById(group.container);
+    return !container || container.style.display !== 'none';
+}
+
+/** Which tab group is selected right now: 'trending', a SOURCE_GROUPS id, or null. */
+function activeSourceGroup() {
+    const btn = document.querySelector('.discover-tabs .tab-btn.active');
+    if (!btn) return null;
+    if (btn.dataset.tab === 'trending') return 'trending';
+    const group = SOURCE_GROUPS.find(g => g.btn === btn.id);
+    return group ? group.id : null;
+}
+
+/** The group menu's children as [{header}|{item, text}] (items keep their click handlers). */
+function sourceMenuEntries(group) {
+    const menu = document.getElementById(group.menu);
+    if (!menu) return [];
+    return Array.from(menu.children).map(el => el.className.includes('dropdown-header')
+        ? { header: el.textContent.trim() }
+        : { item: el, text: el.textContent.trim() });
+}
+
+function sourceItemSelected(group, el) {
+    if (activeSourceGroup() !== group.id) return false;
+    const d = el.dataset;
+    if (group.id === 'recommendations') return el.classList.contains('selected');
+    if (group.id === 'flixpatrol') {
+        const s = window.flixpatrolState;
+        return !!(s && s.currentPlatform) && d.platformId === s.currentPlatform.id && d.period === (s.currentPeriod || 'today');
+    }
+    if (group.id === 'mdblist') {
+        const list = window.mdblistState && window.mdblistState.currentList;
+        return !!list && d.listKey === list.key;
+    }
+    const sel = window.personalState && window.personalState.currentSelection;
+    if (!sel) return false;
+    const key = { 'special': d.key, 'scrob-special': d.scrobSpecialKey, 'mylist': d.slug, 'mdblist-personal': d.mdblistId, 'scrob-mylist': d.scrobListId }[sel.type];
+    return key !== undefined && key === sel.key;
+}
+
+/** "Top 10 · Netflix" style summary for the phone source button. */
+function sourceSummary() {
+    const id = activeSourceGroup();
+    const group = SOURCE_GROUPS.find(g => g.id === id);
+    if (!group) return 'Trending';
+    const picked = sourceMenuEntries(group).find(e => e.item && sourceItemSelected(group, e.item));
+    if (!picked) return group.name;
+    const weekly = id === 'flixpatrol' && window.flixpatrolState.currentPeriod === 'weekly' ? ' (weekly)' : '';
+    return `${group.name} · ${picked.text}${weekly}`;
+}
+
+function sourceEl(tag, className, text) {
+    const el = document.createElement(tag);
+    el.className = className;
+    if (text !== undefined) el.textContent = text;
+    return el;
+}
+
+function renderSourceChips() {
+    const wrap = document.getElementById('discover-source-chips');
+    if (!wrap) return;
+    wrap.replaceChildren();
+    const group = SOURCE_GROUPS.find(g => g.id === (browsedSourceGroup || activeSourceGroup()));
+    const tabs = document.querySelector('.discover-tabs');
+    if (tabs) tabs.dataset.browsing = group ? group.id : '';
+    wrap.hidden = !group || !isDesktopLayout();
+    if (wrap.hidden) return;
+    sourceMenuEntries(group).forEach(entry => {
+        if (entry.header) {
+            wrap.appendChild(sourceEl('span', 'discover-chip-label', entry.header));
+            return;
+        }
+        const chip = sourceEl('button', 'discover-chip' + (sourceItemSelected(group, entry.item) ? ' active' : ''), entry.text);
+        chip.type = 'button';
+        chip.addEventListener('click', () => entry.item.click());
+        wrap.appendChild(chip);
+    });
+}
+
+function refreshSourceUI() {
+    const active = activeSourceGroup();
+    if (active !== lastActiveSourceGroup) {
+        lastActiveSourceGroup = active;
+        browsedSourceGroup = null;
+    }
+    const label = document.getElementById('discover-source-label');
+    if (label) label.textContent = sourceSummary();
+    renderSourceChips();
+}
+
+/** Desktop: clicking a group tab shows its chips instead of opening the dropdown. */
+async function browseSourceGroup(group) {
+    browsedSourceGroup = group.id;
+    if (group.prepare) await group.prepare();
+    renderSourceChips();
+}
+
+function initSourcePicker() {
+    const tabs = document.querySelector('.discover-tabs');
+    if (!tabs) return;
+
+    // Capture phase: on desktop the group tabs browse chips and never reach the dropdown handlers
+    tabs.addEventListener('click', e => {
+        if (!isDesktopLayout()) return;
+        const group = SOURCE_GROUPS.find(g => { const b = document.getElementById(g.btn); return b && b.contains(e.target); });
+        if (!group) return;
+        e.stopPropagation();
+        browseSourceGroup(group);
+    }, true);
+
+    let scheduled = false;
+    const schedule = () => {
+        if (scheduled) return;
+        scheduled = true;
+        requestAnimationFrame(() => { scheduled = false; refreshSourceUI(); });
+    };
+    new MutationObserver(schedule).observe(tabs, {
+        subtree: true, childList: true, characterData: true,
+        attributes: true, attributeFilter: ['class', 'style']
+    });
+    refreshSourceUI();
+
+    // Phone sheet (lives on <body> so its backdrop also covers the app nav)
+    const btn = document.getElementById('discover-source-btn');
+    const sheet = document.getElementById('discover-source-sheet');
+    if (btn && sheet) {
+        document.body.appendChild(sheet);
+        btn.addEventListener('click', openSourceSheet);
+        document.getElementById('discover-sheet-backdrop').addEventListener('click', () => closeSourceSheet());
+        bindSheetDrag(sheet.querySelector('.discover-sheet-panel'), sheet.querySelector('.discover-sheet-grab'));
+    }
+}
+
+function renderSourceSheet() {
+    const list = document.getElementById('discover-sheet-list');
+    if (!list) return;
+    list.replaceChildren();
+    const row = (parent, text, selected, onPick) => {
+        const b = sourceEl('button', 'discover-sheet-item' + (selected ? ' active' : ''), text);
+        b.type = 'button';
+        b.addEventListener('click', () => { closeSourceSheet(); onPick(); });
+        parent.appendChild(b);
+    };
+    row(list, 'Trending', activeSourceGroup() === 'trending',
+        () => document.querySelector('.tab-btn[data-tab="trending"]').click());
+    SOURCE_GROUPS.filter(sourceGroupAvailable).forEach(group => {
+        const section = sourceEl('div', 'discover-sheet-group');
+        section.appendChild(sourceEl('div', 'discover-sheet-group-title', group.name));
+        sourceMenuEntries(group).forEach(entry => {
+            if (entry.header) section.appendChild(sourceEl('div', 'discover-sheet-subtitle', entry.header));
+            else row(section, entry.text, sourceItemSelected(group, entry.item), () => entry.item.click());
+        });
+        list.appendChild(section);
+    });
+}
+
+async function openSourceSheet() {
+    const sheet = document.getElementById('discover-source-sheet');
+    if (!sheet || !isPhoneLayout()) return;
+    renderSourceSheet();
+    sheet.hidden = false;
+    requestAnimationFrame(() => sheet.classList.add('open'));
+    document.body.classList.add('discover-sheet-open');
+    document.getElementById('discover-source-btn').setAttribute('aria-expanded', 'true');
+    // Recommendation users and personal lists load lazily; fill them in once they arrive
+    await Promise.all(SOURCE_GROUPS.filter(g => g.prepare).map(g => g.prepare()));
+    if (sheet.classList.contains('open')) renderSourceSheet();
+}
+
+function closeSourceSheet(immediate = false) {
+    const sheet = document.getElementById('discover-source-sheet');
+    if (!sheet || sheet.hidden) return;
+    sheet.classList.remove('open');
+    document.body.classList.remove('discover-sheet-open');
+    document.getElementById('discover-source-btn').setAttribute('aria-expanded', 'false');
+    const hide = () => { if (!sheet.classList.contains('open')) sheet.hidden = true; };
+    if (immediate) hide(); else setTimeout(hide, 250);
+}
+
+/** Drag the handle area downwards to dismiss the sheet. */
+function bindSheetDrag(panel, grab) {
+    let startY = null, dy = 0;
+    grab.addEventListener('touchstart', e => {
+        startY = e.touches[0].clientY;
+        panel.style.transition = 'none';
+    }, { passive: true });
+    grab.addEventListener('touchmove', e => {
+        if (startY === null) return;
+        dy = Math.max(0, e.touches[0].clientY - startY);
+        panel.style.transform = `translateY(${dy}px)`;
+    }, { passive: true });
+    grab.addEventListener('touchend', () => {
+        panel.style.transition = '';
+        panel.style.transform = '';
+        if (dy > 80) closeSourceSheet();
+        startY = null;
+        dy = 0;
+    });
+}
+
+// ---- Phone back button ------------------------------------------------------
+// Full-screen views on phones (details, filters) add a history entry, so the
+// system back button/gesture closes the view instead of leaving Discover.
+
+const phoneBackLayers = {};   // name -> close function
+
+function pushPhoneBackLayer(name, close) {
+    phoneBackLayers[name] = close;
+    if (!isPhoneLayout() || (history.state && history.state.discoverLayer === name)) return;
+    history.pushState({ discoverLayer: name }, '');
+}
+
+/** Close from the UI: pop our history entry if it's on top, else just forget it. */
+function popPhoneBackLayer(name) {
+    delete phoneBackLayers[name];
+    if (history.state && history.state.discoverLayer === name) history.back();
+}
+
+window.addEventListener('popstate', () => {
+    const top = history.state && history.state.discoverLayer;
+    Object.keys(phoneBackLayers).forEach(name => {
+        if (name !== top) {
+            const close = phoneBackLayers[name];
+            delete phoneBackLayers[name];
+            close();
+        }
+    });
+});
+
+// ---- Details: docked panel (desktop) / full screen (phone) -------------------
+// Reuses the existing details pages (/discover/details/... and /library/...)
+// in a same-origin iframe; tablets keep navigating to the page as before.
+
+// Hides the app chrome and the page's own "back to Discover" link inside the embedded page
+const DETAILS_EMBED_CSS = `
+    .st-nav, .st-nav-drawer, header, .nav-overlay, #stFabGroup, a[href="/discover"] { display: none !important; }
+    body.tangerine-theme, body { padding-top: 0 !important; }
+    body.tangerine-theme main, main { padding-top: 0 !important; }
+`;
+
+/** Load a URL in the details frame without adding a browser-history entry. */
+function setDetailsFrameUrl(frame, url) {
+    try { frame.contentWindow.location.replace(url); } catch (e) { frame.src = url; }
+}
+
+function openDiscoverDetails(url, card) {
+    if (!isPhoneLayout() && !isDesktopLayout()) {
+        window.location.href = url;
+        return;
+    }
+    const panel = document.getElementById('discover-details-panel');
+    const frame = document.getElementById('discover-details-frame');
+    if (!panel || !frame) {
+        window.location.href = url;
+        return;
+    }
+    if (frame.dataset.url !== url) {
+        frame.dataset.url = url;
+        frame.classList.add('loading');
+        setDetailsFrameUrl(frame, url);
+        document.getElementById('discover-details-open').href = url;
+    }
+    panel.hidden = false;
+    document.body.classList.add('discover-details-open');
+    pushPhoneBackLayer('details', closeDiscoverDetails);
+    document.querySelectorAll('.result-item.is-selected').forEach(el => el.classList.remove('is-selected'));
+    if (card) card.classList.add('is-selected');
+}
+
+function closeDiscoverDetails() {
+    const panel = document.getElementById('discover-details-panel');
+    const frame = document.getElementById('discover-details-frame');
+    if (!panel || panel.hidden) return;
+    popPhoneBackLayer('details');
+    panel.hidden = true;
+    document.body.classList.remove('discover-details-open');
+    document.querySelectorAll('.result-item.is-selected').forEach(el => el.classList.remove('is-selected'));
+    delete frame.dataset.url;
+    setDetailsFrameUrl(frame, 'about:blank');
+}
+
+function initDetailsPanel() {
+    const frame = document.getElementById('discover-details-frame');
+    if (!frame) return;
+    frame.addEventListener('load', () => {
+        try {
+            const doc = frame.contentDocument;
+            if (!doc || doc.location.href === 'about:blank') return;
+            const style = doc.createElement('style');
+            style.textContent = DETAILS_EMBED_CSS;
+            doc.head.appendChild(style);
+            doc.documentElement.classList.add('discover-embedded');
+        } catch (e) { /* cross-origin navigation: leave the page as is */ }
+        frame.classList.remove('loading');
+    });
+    document.getElementById('discover-details-close').addEventListener('click', closeDiscoverDetails);
+}
+
+// ---- Touch: tap-revealed card actions ---------------------------------------
+
+function closeCardActions(except) {
+    document.querySelectorAll('.result-item.actions-open').forEach(el => {
+        if (el !== except) el.classList.remove('actions-open');
+    });
+}
+
+// ---- Breakpoint changes ------------------------------------------------------
+
+function onDiscoverLayoutChange() {
+    // Drawer / overlay states from the previous layout must not linger
+    if (filterDrawer) filterDrawer.classList.remove('open');
+    if (filterOverlay) filterOverlay.classList.remove('active');
+    document.body.style.overflow = '';
+    document.body.classList.remove('discover-filters-open');
+    syncFilterToggle();
+
+    if (!isPhoneLayout()) closeSourceSheet(true);
+    // Tablets navigate to the details page instead of docking it
+    if (!isPhoneLayout() && !isDesktopLayout()) closeDiscoverDetails();
+    closeCardActions();
+    refreshSourceUI();
+}
+
+document.addEventListener('DOMContentLoaded', function() {
+    try {
+        if (localStorage.getItem(FILTERS_COLLAPSED_KEY) === '1') document.body.classList.add('discover-filters-collapsed');
+    } catch (e) { /* storage unavailable */ }
+    syncFilterToggle();
+    initSourcePicker();
+    initDetailsPanel();
+
+    // Tapping anywhere outside a card hides revealed actions; Escape closes sheet and panel
+    document.addEventListener('click', e => { if (!e.target.closest('.result-item.actions-open')) closeCardActions(); });
+    document.addEventListener('keydown', e => {
+        if (e.key !== 'Escape') return;
+        closeSourceSheet();
+        closeDiscoverDetails();
+    });
+
+    discoverMQ.phone.addEventListener('change', onDiscoverLayoutChange);
+    discoverMQ.desktop.addEventListener('change', onDiscoverLayoutChange);
+});
