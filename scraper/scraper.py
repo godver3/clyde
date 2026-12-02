@@ -148,7 +148,9 @@ def scrape(imdb_id: str, tmdb_id: str, title: str, year: int, content_type: str,
                 movie_metadata, _ = direct_api.get_movie_metadata(imdb_id)
                 movie_metadata = movie_metadata or {}
                 media_country_code = (movie_metadata.get('country') or '').lower() or None
+                # Numeric titles (1408, 1917, 2012) can come back as ints.
                 battery_title = movie_metadata.get('title')
+                battery_title = str(battery_title) if battery_title is not None else None
             else:
                 media_country_code = get_media_country_code(imdb_id, 'movie' if content_type.lower() == 'movie' else 'tv')
             logging.info(f"Media country code: {media_country_code}")
@@ -164,6 +166,7 @@ def scrape(imdb_id: str, tmdb_id: str, title: str, year: int, content_type: str,
         if content_type.lower() == 'movie' and tmdb_id and (not aliases_disabled or battery_title):
             tmdb_metadata = get_tmdb_metadata(str(tmdb_id), 'movie') or {}
             tmdb_title = tmdb_metadata.get('title')
+            tmdb_title = str(tmdb_title) if tmdb_title is not None else None
             conflicting_id = conflicting_tmdb_movie_id(tmdb_id, tmdb_title, battery_title,
                                                        tmdb_metadata.get('year') or year)
             if conflicting_id:

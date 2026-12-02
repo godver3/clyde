@@ -225,3 +225,17 @@ def test_cosmetic_provider_title_alias_is_used_for_filtering_but_searched_once(
     assert searched_titles == [title]
     assert filter_spy.call_count == 1
     assert alias in filter_spy.call_args.kwargs['matching_aliases']
+
+
+def test_numeric_movie_title_from_battery_does_not_crash_scrape(
+    monkeypatch, run_movie_scrape, provider_metadata,
+):
+    # Battery JSON can store an all-digit title such as 1408 as an int.
+    provider_metadata.update(title=1408)
+    monkeypatch.setattr(metadata, 'get_tmdb_metadata', lambda *_: {'title': '1408'})
+    release = '1408.2026.1080p.BluRay.x264-GRP'
+
+    searched_titles, kept, _ = run_movie_scrape('1408', {'1408': [_release(release, 'a')]})
+
+    assert searched_titles == ['1408']
+    assert [result['original_title'] for result in kept] == [release]
