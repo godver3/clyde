@@ -61,30 +61,6 @@ def _request_is_https():
     return request.headers.get('X-Forwarded-Scheme', proto) == 'https'
 
 
-def _apply_remember_cookie_attrs(app, response):
-    """Give Flask-Login's remember cookie the same per-request Secure/SameSite
-    as the session cookie. Flask-Login reads them from app.config, which stays
-    at the HTTP defaults (shared config must not change per request), so on
-    HTTPS its Set-Cookie is rewritten here: Secure and SameSite=None, as the
-    session cookie (and, before 1.0, the remember cookie too) get."""
-    if not _request_is_https():
-        return
-    name = app.config.get('REMEMBER_COOKIE_NAME', 'remember_token')
-    headers = response.headers.getlist('Set-Cookie')
-    if not any(h.startswith(name + '=') for h in headers):
-        return
-    rewritten = []
-    for header in headers:
-        if header.startswith(name + '='):
-            parts = [p for p in header.split('; ')
-                     if p.lower() != 'secure' and not p.lower().startswith('samesite=')]
-            header = '; '.join(parts + ['Secure', 'SameSite=None'])
-        rewritten.append(header)
-    response.headers.remove('Set-Cookie')
-    for header in rewritten:
-        response.headers.add('Set-Cookie', header)
-
-
 def rotate_session_id():
     """Issue a new session id for the current session (call right after login)."""
     from flask import session as _session
@@ -132,8 +108,6 @@ class InMemorySessionInterface(SessionInterface):
         return 'None' if _request_is_https() else 'Lax'
 
     def save_session(self, app, session, response):
-        # Runs after every after_request hook, Flask-Login's included.
-        _apply_remember_cookie_attrs(app, response)
         domain = self.get_cookie_domain(app)
         path = self.get_cookie_path(app)
 

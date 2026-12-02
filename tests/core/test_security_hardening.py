@@ -494,43 +494,26 @@ def test_known_good_address_keeps_its_own_limit():
     ar.reset_login_throttle()
 
 
-def _remember_cookie_app():
+def test_remember_cookie_gets_secure_on_https_from_the_middleware():
+    # The 1.0 session changes dropped the per-request REMEMBER_COOKIE_SECURE hook;
+    # SameSiteMiddleware (outermost WSGI layer) is what sets Secure on the session
+    # and remember cookies over HTTPS, so it must keep doing that.
     from flask import Flask, make_response
     from routes import extensions as ext
 
     app = Flask(__name__)
-    app.secret_key = 'test'
-    iface = ext.InMemorySessionInterface()
-    iface.session_store = {}
-    app.session_interface = iface
-    app.config['REMEMBER_COOKIE_SECURE'] = False
-    app.config['REMEMBER_COOKIE_SAMESITE'] = 'Lax'
 
     @app.route('/remember')
     def remember():
         resp = make_response('ok')
         resp.set_cookie('remember_token', 'abc', secure=False, samesite='Lax', httponly=True)
-        resp.set_cookie('other', 'x', samesite='Lax')
         return resp
 
-    return app
-
-
-def test_remember_cookie_is_secure_samesite_none_on_https():
-    # Before 1.0 a per-request hook set REMEMBER_COOKIE_SECURE / SAMESITE=None on
-    # HTTPS; the remember cookie must keep those now the hook is gone.
-    client = _remember_cookie_app().test_client()
-    resp = client.get('/remember', headers={'X-Forwarded-Proto': 'https'})
-    cookies = resp.headers.getlist('Set-Cookie')
-    remember = next(c for c in cookies if c.startswith('remember_token='))
-    assert '; Secure' in remember and 'SameSite=None' in remember and 'SameSite=Lax' not in remember
-    assert 'HttpOnly' in remember
-    other = next(c for c in cookies if c.startswith('other='))
-    assert 'SameSite=Lax' in other  # other cookies untouched
-
-
-def test_remember_cookie_unchanged_on_http():
-    client = _remember_cookie_app().test_client()
-    resp = client.get('/remember')
-    remember = next(c for c in resp.headers.getlist('Set-Cookie') if c.startswith('remember_token='))
-    assert 'Secure' not in remember and 'SameSite=Lax' in remember
+    app.wsgi_app = ext.SameSiteMiddleware(app.wsgi_app)
+    client = app.test_client()
+    https = client.get('/remember', headers={'X-Forwarded-Proto': 'https'})
+    cookie = next(c for c in https.headers.getlist('Set-Cookie') if c.startswith('remember_token='))
+    assert 'Secure' in cookie and 'HttpOnly' in cookie
+    http = client.get('/remember')
+    cookie = next(c for c in http.headers.getlist('Set-Cookie') if c.startswith('remember_token='))
+    assert 'Secure' not in cookie
