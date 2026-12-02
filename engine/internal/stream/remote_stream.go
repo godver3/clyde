@@ -78,6 +78,10 @@ func (r *RemoteFile) readStream(ctx context.Context, p []byte, off int64) (int, 
 			n += copy(p[n:], data[cur-int64(i)*r.chunkSize:])
 			continue
 		}
+		if data, ok := r.tail(cur); ok {
+			n += copy(p[n:], data)
+			continue
+		}
 		if r.cache.Started(r.key(i)) { // a pre-cache/prewarm fetch is on the wire: join it
 			data, err := r.chunk(ctx, nntp.Live, i)
 			if err != nil {
@@ -113,6 +117,36 @@ func (r *RemoteFile) cached(i int) ([]byte, bool) {
 	return nil, false
 }
 
+// The end of a file read from mid-chunk (a player's or scanner's probe of
+// the last bytes) never makes a whole chunk, so it was never cached: the
+// stream's buffers are dropped when it ends, and a read that missed them
+// started the same download again (found live 2026-11-30: one 64 KB tail
+// read made dozens of requests, Plex's scan hung ~2 min per file). The
+// tail is kept in the cache instead, under its own key; its data always
+// runs to EOF, so it starts at size-len.
+func (r *RemoteFile) tailKey() string { return r.key(-1) + ":tail" }
+
+// putTail keeps data that runs to EOF unless a longer tail is kept already.
+func (r *RemoteFile) putTail(data []byte) {
+	if old, ok := r.cache.Get(r.tailKey()); ok && len(old) >= len(data) {
+		return
+	}
+	r.cache.Put(r.tailKey(), data)
+}
+
+// tail returns the kept bytes from off to EOF, if the kept tail covers off.
+func (r *RemoteFile) tail(off int64) ([]byte, bool) {
+	d, ok := r.cache.Get(r.tailKey())
+	if !ok || int64(len(d)) > r.size {
+		return nil, false
+	}
+	from := r.size - int64(len(d))
+	if off < from || off >= r.size {
+		return nil, false
+	}
+	return d[off-from:], true
+}
+
 // waitStream copies bytes [from, to) into dst once a downloader has them,
 // starting or extending one as needed.
 func (r *RemoteFile) waitStream(ctx context.Context, from, to int64, dst []byte) (int, error) {
@@ -144,6 +178,9 @@ func (r *RemoteFile) waitStream(ctx context.Context, from, to int64, dst []byte)
 			r.smu.Lock()
 			if ok {
 				return copy(dst, data[from-int64(i)*r.chunkSize:to-int64(i)*r.chunkSize]), nil
+			}
+			if data, ok := r.tail(from); ok && to-from <= int64(len(data)) {
+				return copy(dst, data[:to-from]), nil
 			}
 			if d.done && d.err != nil {
 				return 0, d.err
@@ -452,6 +489,8 @@ func (d *downloader) pump(parent context.Context, start int64) (int, error) {
 			if d.pos == chunkEnd { // chunk complete: cache it (whole chunks only), move on
 				if d.bufFrom == int64(d.chunk)*r.chunkSize {
 					r.cache.Put(r.key(d.chunk), d.buf)
+				} else if chunkEnd == r.size {
+					r.putTail(d.buf) // the end of the file from mid-chunk: see tailKey
 				}
 				d.prevChunk, d.prevFrom, d.prevBuf = d.chunk, d.bufFrom, d.buf
 				d.chunk++

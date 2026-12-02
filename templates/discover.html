@@ -903,12 +903,15 @@
                 </svg>
                 Preset
             </button>
+            {# Adaptive lists are content sources (global config): admin only, like the API. #}
+            {% if has_admin_permissions %}
             <button type="button" id="save-adaptive-list-btn" class="action-btn action-btn-secondary" title="Save current filters as an Adaptive List content source">
                 <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor" style="width: 1rem; height: 1rem; margin-right: 0.25rem;">
                     <path stroke-linecap="round" stroke-linejoin="round" d="M12 4.5v15m7.5-7.5h-15" />
                 </svg>
                 Adaptive List
             </button>
+            {% endif %}
             <button type="button" id="apply-filters-btn" class="action-btn action-btn-primary">Apply</button>
         </div>
     </div>

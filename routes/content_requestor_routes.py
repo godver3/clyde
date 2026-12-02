@@ -208,6 +208,7 @@ def request_content():
             'tmdb_id': tmdb_id,
             'media_type': media_type,
             'title': data.get('title'),  # Title from frontend
+            'prefer_tmdb_title': True,
             'year': data.get('year'),  # Year from frontend
             'release_date': data.get('releaseDate'),  # Release date from frontend
             'overview': data.get('overview'),  # Overview/description if available

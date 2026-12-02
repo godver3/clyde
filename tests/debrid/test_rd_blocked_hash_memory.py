@@ -3,6 +3,8 @@
 A 451 hash stays off the install-wide not-wanted list (another provider may
 serve it), but each Adding attempt re-sent every blocked magnet to RD, about
 40 addMagnet calls per attempt, until RD answered 429 (By Any Means, 2026-10-27).
+RD's 451 is permanent (it removed the content), so the block never expires
+and the cache check skips the hash without calling RD.
 """
 import os
 import sys
@@ -49,12 +51,33 @@ class RdBlockedHashMemoryTests(unittest.TestCase):
         self.assertEqual(req.call_count, 1)
         self.assertIn('451', str(ctx.exception))  # callers still see a 451 provider fault
 
-    def test_memory_survives_restart_and_expires(self):
+    def test_memory_survives_restart_and_never_expires(self):
         blocked_hashes.mark_blocked(HASH.upper())
         blocked_hashes._reset_for_tests()  # restart: reload from disk
         self.assertTrue(blocked_hashes.is_blocked(HASH))
-        with mock.patch('time.time', return_value=time.time() + blocked_hashes.TTL_SECONDS + 1):
-            self.assertFalse(blocked_hashes.is_blocked(HASH))
+        with mock.patch('time.time', return_value=time.time() + 365 * 24 * 3600):
+            self.assertTrue(blocked_hashes.is_blocked(HASH))
+
+    def test_cache_check_skips_blocked_hash_without_calling_rd(self):
+        blocked_hashes.mark_blocked(HASH)
+        self.provider.phalanx_enabled = False
+        self.provider.phalanx_cache = None
+        with mock.patch('debrid.real_debrid.client.make_request') as req, \
+                mock.patch('debrid.real_debrid.client.add_to_not_wanted') as not_wanted:
+            result = self.provider.is_cached_sync(MAGNET)
+        self.assertIsNone(result)          # "this provider can't serve it"
+        req.assert_not_called()            # no addMagnet / API call at all
+        not_wanted.assert_not_called()     # other providers may still serve it
+
+    def test_451_is_not_added_to_install_wide_not_wanted(self):
+        err = ProviderUnavailableError('Request failed: 451 Client Error: Unavailable For Legal Reasons')
+        self.provider.phalanx_enabled = False
+        self.provider.phalanx_cache = None
+        with mock.patch('debrid.real_debrid.client.make_request', side_effect=err), \
+                mock.patch('debrid.real_debrid.client.add_to_not_wanted') as not_wanted:
+            self.assertIsNone(self.provider.is_cached_sync(MAGNET))
+        self.assertTrue(blocked_hashes.is_blocked(HASH))
+        not_wanted.assert_not_called()
 
     def test_other_errors_are_not_remembered(self):
         with mock.patch('debrid.real_debrid.client.make_request',

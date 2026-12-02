@@ -187,6 +187,14 @@ def is_unwanted_file(filename: str) -> bool:
 
     stem = name.rsplit(".", 1)[0] if "." in name else name
     segments = _split_release_segments(stem)
+    # Scene samples are often the release name with a "sample-" prefix
+    # ("sample-the.league.s03e01.1080p.bluray.x264-deimos.mkv"). The word after it
+    # looks like a title, so the segment rule below lets it through. The hyphen
+    # straight after "sample" plus a later episode/quality tag marks it as a sample;
+    # a show titled "Sample ..." is written with a dot or space, not "Sample-".
+    if (stem[:7].lower() == "sample-" and len(segments) > 2
+            and any(_EPISODE_RE.search(seg) or _is_quality_segment(seg) for seg in segments[1:])):
+        return True
     for index, segment in enumerate(segments):
         if segment.lower() in _JUNK_WORDS and _junk_word_segment_is_metadata(segments, index):
             return True

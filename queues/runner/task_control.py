@@ -23,6 +23,7 @@ try:
 except ImportError:
     resource = None
 from queues.runner import task_registry
+from usenet.repair_window import REPAIR_TASKS
 
 
 class TaskControlMixin:
@@ -454,7 +455,14 @@ class TaskControlMixin:
             # survives restarts. Only for regular scheduled tasks (not manual runs).
             _task_interval = self.task_intervals.get(task_name_for_logging, 0)
             if _task_interval >= 1200 and actual_job_id_from_scheduler == task_name_for_logging:
-                self._save_task_schedule(task_name_for_logging, time.time() + _task_interval)
+                if task_name_for_logging in REPAIR_TASKS:
+                    # A closed repair window may have moved the job to an earlier date.
+                    with self.scheduler_lock:
+                        job = self.scheduler.get_job(task_name_for_logging)
+                        if job is not None and job.next_run_time is not None:
+                            self._save_task_schedule(task_name_for_logging, job.next_run_time.timestamp())
+                else:
+                    self._save_task_schedule(task_name_for_logging, time.time() + _task_interval)
 
             # Get memory usage after and log delta if sampling this execution
             # Check available again just before use

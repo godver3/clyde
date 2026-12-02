@@ -3193,3 +3193,19 @@ tr.filtered-out-item {
 .cp-na         { background: rgba(100,116,139,0.15); color: #94a3b8; border-color: rgba(100,116,139,0.4); }
 .cp-not-checked{ background: rgba(156,163,175,0.1);  color: #6b7280; border-color: rgba(156,163,175,0.3); }
 .cache-providers-wrap { display: flex; gap: 3px; align-items: center; }
+
+/* Version modal fits the screen: long lists (Specific Seasons, many versions) scroll inside the body
+   and the Request/Cancel footer stays visible on phones. */
+.version-modal-content {
+    max-height: calc(100vh - 32px);
+    max-height: calc(100dvh - 32px);
+    display: flex;
+    flex-direction: column;
+}
+.version-modal-content > .dialog-body {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+}
+.version-modal-content > .dialog-footer { flex-shrink: 0; }

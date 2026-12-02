@@ -74,6 +74,7 @@
     });
 
     // Update the table every second
-    setInterval(updateTable, 1000);
+    // (skipped while the tab is hidden)
+    setInterval(function() { if (!document.hidden) updateTable(); }, 1000);
 </script>
 {% endblock %}

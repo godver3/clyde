@@ -5,10 +5,13 @@ import sqlite3
 import string
 import logging
 import json
+import threading
 from ..models import admin_required
 import time
 from queues.config_manager import get_content_source_display_names
-from ._common import PER_PAGE, STATS_CACHE_DURATION_SECONDS, database_bp, get_basic_collection_counts, item_source_label, source_filter_clause
+from ._common import (PER_PAGE, STATS_CACHE_DURATION_SECONDS, ORDER_COLUMNS, database_bp, ensure_order_tables,
+                      episode_order_sql, get_basic_collection_counts, item_source_label, order_filter_clause,
+                      plex_ordering_by_imdb, source_filter_clause)
 
 def unique_key_count_sql(columns):
     """SQL for the number of distinct items, matching consolidate_items' key.
@@ -33,6 +36,50 @@ MAX_PER_PAGE = max(VALID_PER_PAGE)
 cached_stats_data = None
 
 stats_cache_timestamp = 0
+
+# The "N matching" totals (COUNT + COUNT(DISTINCT ...)) scan the whole filtered set and run on
+# every filter change; cache them per filter signature for a short time.
+COUNT_CACHE_TTL_SECONDS = 30
+_COUNT_CACHE_MAX = 64
+_count_cache = {}  # signature -> (monotonic ts, total_count, unique_total_count)
+_count_cache_lock = threading.Lock()
+
+
+def clear_filter_count_cache():
+    with _count_cache_lock:
+        _count_cache.clear()
+
+
+@database_bp.after_request
+def _drop_filter_counts_after_writes(response):
+    """Bulk actions, deletes and rescrapes from the Database page change the rows
+    the cached 'N matching' totals count; drop them so the next page load is
+    accurate instead of up to COUNT_CACHE_TTL_SECONDS stale."""
+    # The page itself posts its filter form to index(); that only reads.
+    if (request.method in ('POST', 'PUT', 'DELETE') and response.status_code < 400
+            and request.endpoint != f'{database_bp.name}.index'):
+        clear_filter_count_cache()
+    return response
+
+
+def _cached_filter_counts(cursor, where_clause, params, columns):
+    """(COUNT(*), unique-key count) for a filter, cached by filter signature for 30 s."""
+    db_file = next((row[2] for row in cursor.execute("PRAGMA database_list").fetchall() if row[1] == 'main'), '')
+    sig = (db_file, where_clause, tuple(params), tuple(columns))
+    now = time.monotonic()
+    with _count_cache_lock:
+        hit = _count_cache.get(sig)
+    if hit and now - hit[0] < COUNT_CACHE_TTL_SECONDS:
+        return hit[1], hit[2]
+    cursor.execute(f"SELECT COUNT(*), {unique_key_count_sql(columns)} "
+                   f"FROM media_items {where_clause}", params)
+    total_count, unique_total_count = cursor.fetchone()
+    with _count_cache_lock:
+        if len(_count_cache) >= _COUNT_CACHE_MAX:
+            for k in [k for k, v in _count_cache.items() if now - v[0] >= COUNT_CACHE_TTL_SECONDS] or [next(iter(_count_cache))]:
+                _count_cache.pop(k, None)
+        _count_cache[sig] = (now, total_count, unique_total_count)
+    return total_count, unique_total_count
 
 @database_bp.route('/', methods=['GET', 'POST'])
 @admin_required
@@ -123,6 +170,11 @@ def index():
         # 'source' is computed per row: Usenet or Debrid (from filled_by_torrent_id).
         if 'source' not in all_columns_for_ui:
             all_columns_for_ui.append('source')
+        # A show's episode order in Clyde and its ordering in Plex (computed)
+        for _col in ORDER_COLUMNS:
+            if _col not in all_columns_for_ui:
+                all_columns_for_ui.append(_col)
+        ensure_order_tables(conn)
         data['all_columns'] = all_columns_for_ui
 
         default_display_columns = ['id', 'title', 'year', 'type', 'state', 'version', 'source']
@@ -241,6 +293,15 @@ def index():
                         filter_params.extend(_src[1])
                     continue
 
+                if column in ORDER_COLUMNS:
+                    if operator not in [op['value'] for op in data['operators']]:
+                        continue
+                    _ord = order_filter_clause(column, db_actual_columns, operator, raw_value)
+                    if _ord:
+                        filter_where_clauses.append(_ord[0])
+                        filter_params.extend(_ord[1])
+                    continue
+
                 if column == 'size' and 'size' not in db_actual_columns:
                     logging.warning(f"Ignoring filter on 'size' column: '{column}' as it doesn't exist in database.")
                     continue
@@ -311,15 +372,10 @@ def index():
                         clause_added_in_this_iteration = True
                     # Special handling for all_blacklisted state filter
                     elif column == 'state' and value == 'all_blacklisted':
-                        from database.database_reading import get_items_with_all_blacklisted_versions
-                        all_blacklisted_ids = get_items_with_all_blacklisted_versions()
-                        if all_blacklisted_ids:
-                            placeholders = ','.join('?' * len(all_blacklisted_ids))
-                            filter_where_clauses.append(f'id IN ({placeholders})')
-                            filter_params.extend(all_blacklisted_ids)
-                        else:
-                            # If no items have all versions blacklisted, return no results
-                            filter_where_clauses.append('1 = 0')
+                        # One subquery in the page query (a NOT EXISTS over the item's other
+                        # versions) instead of fetching every matching id and re-sending it as IN (...)
+                        from database.database_reading import ALL_BLACKLISTED_VERSIONS_SQL
+                        filter_where_clauses.append(ALL_BLACKLISTED_VERSIONS_SQL)
                         clause_added_in_this_iteration = True
                     elif operator == 'contains': filter_where_clauses.append(f'"{column}" LIKE ?'); filter_params.append(f"%{value}%")
                     elif operator == 'not_contains': filter_where_clauses.append(f'("{column}" IS NULL OR "{column}" NOT LIKE ?)'); filter_params.append(f"%{value}%")
@@ -401,7 +457,7 @@ def index():
         # Add ghostlisted filter unless user is specifically looking for ghostlisted items
         if not show_ghostlisted:
             if final_where_clause:
-                final_where_clause = final_where_clause.replace("WHERE ", "WHERE (ghostlisted = FALSE OR ghostlisted IS NULL) AND (")
+                final_where_clause = final_where_clause.replace("WHERE ", "WHERE (ghostlisted = FALSE OR ghostlisted IS NULL) AND (", 1)
                 final_where_clause = final_where_clause + ")"
             else:
                 final_where_clause = "WHERE (ghostlisted = FALSE OR ghostlisted IS NULL)"
@@ -416,6 +472,8 @@ def index():
             # Usenet, then debrid, then none (or reversed)
             order_clause = (f"ORDER BY CASE WHEN filled_by_torrent_id LIKE 'nzb:%' THEN 0 "
                             f"WHEN COALESCE(filled_by_torrent_id, '') != '' THEN 1 ELSE 2 END {sort_order_req}, rowid ASC")
+        elif sort_column_req == 'episode_order' and episode_order_sql(db_actual_columns):
+            order_clause = f"ORDER BY {episode_order_sql(db_actual_columns)} {sort_order_req}, rowid ASC"
         elif sort_column_req in db_actual_columns:
             order_clause = f'ORDER BY "{sort_column_req}" {sort_order_req}'
 
@@ -448,9 +506,8 @@ def index():
             total_pages = None
             page = max(1, page)
         else:
-            cursor.execute(f"SELECT COUNT(*), {unique_key_count_sql(db_actual_columns)} "
-                           f"FROM media_items {final_where_clause}", final_params)
-            total_count, unique_total_count = cursor.fetchone()
+            total_count, unique_total_count = _cached_filter_counts(
+                cursor, final_where_clause, final_params, db_actual_columns)
             total_pages = max(1, (total_count + per_page - 1) // per_page)
             page = max(1, min(page, total_pages))  # Clamp to valid range
         start_idx = (page - 1) * per_page
@@ -465,6 +522,20 @@ def index():
         items_dict_list = [dict(zip(final_columns_for_sql_query_list, item_row)) for item_row in items_from_db]
         for item_dict in items_dict_list:
             item_dict['source'] = item_source_label(item_dict)
+        if any(c in current_selected_columns_for_display for c in ORDER_COLUMNS):
+            _show_types = ('episode', 'show', 'season')
+            _imdbs = sorted({i.get('imdb_id') for i in items_dict_list
+                             if i.get('imdb_id') and i.get('type') in _show_types})
+            _orders = {}
+            if _imdbs:
+                cursor.execute(f"SELECT imdb_id, episode_order FROM show_overrides WHERE imdb_id IN "
+                               f"({','.join('?' * len(_imdbs))})", _imdbs)
+                _orders = {r[0]: r[1] for r in cursor.fetchall() if r[1]}
+            _plex = plex_ordering_by_imdb() if 'plex_ordering' in current_selected_columns_for_display else {}
+            for item_dict in items_dict_list:
+                is_show = item_dict.get('type') in _show_types
+                item_dict['episode_order'] = (_orders.get(item_dict.get('imdb_id')) or 'default') if is_show else ''
+                item_dict['plex_ordering'] = _plex.get(item_dict.get('imdb_id'), '') if is_show else ''
 
         if needs_size_data:
             # PERFORMANCE FIX: Only use database size values, skip slow disk I/O

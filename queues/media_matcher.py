@@ -1356,12 +1356,14 @@ class MediaMatcher:
         """Check if year mismatch is acceptable (within 1 year)"""
         item_year = item.get('year')
         parsed_year = parsed.get('year')
+        # A missing year on either side is acceptable (the title match still has
+        # to hold); only compare when both exist.
         if not item_year or not parsed_year:
-            return False # Changed to False if either year is missing for stricter check maybe? Or True? Let's keep original logic: True if one is missing.
-        # Revert to original logic: If one year is missing, it's acceptable. Only compare if both exist.
-        if item_year and parsed_year:
-             return abs(int(item_year) - int(parsed_year)) <= 1
-        return True # Acceptable if one or both years are missing
+            return True
+        try:
+            return abs(int(item_year) - int(parsed_year)) <= 1
+        except (TypeError, ValueError):
+            return True  # unparseable year: don't veto a title match
 
     def find_related_items(self, parsed_torrent_files: List[Dict[str, Any]], scraping_items: List[Dict[str, Any]], wanted_items: List[Dict[str, Any]], original_item: Dict[str, Any], xem_mapping: Optional[Dict[str, int]] = None, torrent_title: Optional[str] = None) -> List[Tuple[Dict[str, Any], str]]:
         """

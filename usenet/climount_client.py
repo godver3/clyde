@@ -113,6 +113,7 @@ class CliMountClient:
         self.enabled = cfg.get('enabled', False)
         self.last_missing_segments = False  # set True by add_nzb_content on ARTICLE_NOT_FOUND
         self.last_failed_job_id = ''
+        self.last_health_status: Optional[int] = None
 
     def _headers(self) -> Dict[str, str]:
         h = {'Accept': 'application/json'}
@@ -831,7 +832,15 @@ class CliMountClient:
     # repair_engine delegate instead of issuing raw HTTP itself.
 
     def _parse_health_entries(self, data) -> list:
-        return data if isinstance(data, list) else data.get('entries', data.get('items', []))
+        if isinstance(data, list):
+            return data
+        if not isinstance(data, dict):
+            return []
+        if 'entries' in data or 'items' in data:
+            return data.get('entries', data.get('items', []))
+        if 'entry_name' in data or 'name' in data or 'status' in data:
+            return [data]
+        return []
 
     def _debrid_naming_enabled(self) -> bool:
         try:
@@ -871,6 +880,7 @@ class CliMountClient:
                     item['info_hash'] = broken_file.get('info_hash') or health.get('info_hash') or ''
                     item['cli_debrid_id'] = broken_file.get('cli_debrid_id')
                     item['failure_reason'] = broken_file.get('reason') or health.get('failure_reason') or ''
+                    item['via'] = broken_file.get('via') or ''
                     item['hash_is_authoritative'] = bool(item['info_hash'])
                     broken.append(item)
             if self._debrid_naming_enabled():
@@ -958,8 +968,8 @@ class CliMountClient:
         return r.status_code, body
 
     def list_repair_health(self, timeout: int = 60, status: str = '') -> Optional[list]:
-        """Health records (both protocols; optionally only ``status``), or None when the call fails."""
-        params = {'status': status} if status else None
+        """Health records for both protocols. The rolling inventory uses status='all'."""
+        params = {'status': status} if status and status != 'all' else None
         status, body = self._call('get', '/api/repair/health', params=params, timeout=timeout)
         if status != 200 or body is None:
             if status is not None:
@@ -967,11 +977,28 @@ class CliMountClient:
             return None
         return self._parse_health_entries(body)
 
+    def get_entry_health(self, entry_name: str, timeout: int = 10, job_id: str = '') -> Optional[dict]:
+        """Single health record from GET /api/repair/health/{name}, or None."""
+        self.last_health_status = None
+        if not entry_name:
+            self.last_health_status = 404
+            return None
+        encoded = urllib.parse.quote(entry_name, safe='')
+        status, body = self._call('get', f'/api/repair/health/{encoded}', timeout=timeout)
+        self.last_health_status = status
+        if status != 200 or body is None:
+            if status not in (None, 404):
+                logging.warning(f'[cli_mount] /api/repair/health/{encoded} HTTP {status}')
+            return None
+        entries = self._parse_health_entries(body)
+        return entries[0] if entries and isinstance(entries[0], dict) else None
+
     def delete_repair_health(self, entry_name: str) -> Optional[int]:
         encoded = urllib.parse.quote(entry_name, safe='')
         return self._call('delete', f'/api/repair/health/{encoded}', timeout=15)[0]
 
-    def recheck_entry_health(self, entry_name: str, timeout: int = 30) -> Optional[int]:
+    def recheck_entry_health(self, entry_name: str, timeout: int = 30, job_id: str = '') -> Optional[int]:
+        # cli_mount health is keyed by entry name; job_id is accepted for parity.
         encoded = urllib.parse.quote(entry_name, safe='')
         return self._call('post', f'/api/repair/health/{encoded}/check', timeout=timeout)[0]
 

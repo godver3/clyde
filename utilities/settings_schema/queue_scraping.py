@@ -26,9 +26,9 @@ SECTIONS = {
         },
         "sleep_duration_minutes": {
              "type": "integer",
-             "description": "Duration in minutes an item sleeps before the next wake attempt",
+             "description": "Duration in minutes an item sleeps before the next wake attempt (minimum 10; it grows after repeated wakes)",
              "default": 30,
-             "min": 1
+             "min": 10
          },
         "blacklist_final_scrape_delay_hours": {
             "type": "integer",
@@ -43,7 +43,7 @@ SECTIONS = {
         },
         "episode_airtime_offset": {
             "type": "string",
-            "description": "Offset from the show's airtime to start scraping for new episodes. Positive values are to delay scraping, negative values are to scrape early. Requires Trakt login for accurate airtime, otherwise default of 19:00 will be used.",
+            "description": "Hours from an episode's airtime to start scraping for it. Positive values delay scraping, negative values scrape early. The airtime comes from the metadata provider (the episode's air date and time, or the show's usual air time in its network's timezone, converted to your local time); 19:00 is only used when neither is known.",
             "default": "0"
         },
         "blacklist_duration": {
@@ -108,6 +108,12 @@ SECTIONS = {
             "description": "DEBRID ONLY (no effect on usenet/NZB results). Uncached content management for debrid torrent results in the program queue. None: only take the best Cached result. Full: take the best result, cached or uncached. (A third 'Hybrid' mode is exposed in the UI and stored via the separate hybrid_mode toggle: try cached first, then fall back to uncached.)",
             "default": "None",
             "choices": ["None", "Full"]
+        },
+        "stalled_download_timeout_minutes": {
+            "type": "integer",
+            "description": "DEBRID ONLY. How long a downloading torrent can go without its progress % changing before Clyde removes it from your debrid service and tries the next result. Raise this if slow uncached downloads get dropped while still moving. Default: 5.",
+            "default": 5,
+            "min": 5
         },
         "filter_trash_releases": {
             "type": "boolean",

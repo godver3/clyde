@@ -62,7 +62,9 @@ def env(monkeypatch, tmp_path):
     _stub("queues.upgrading_queue", UpgradingQueue=_Any)
     _stub("routes.notifications", send_upgrade_failed_notification=noop)
     _stub("debrid.status", TorrentFetchStatus=_Any)
-    _stub("debrid.base", ProviderUnavailableError=Exception)
+    import re as _re
+    _stub("debrid.base", ProviderUnavailableError=Exception,
+          has_status=lambda err, code: _re.search(rf'(?<!\d){int(code)}(?!\d)', str(err or '')) is not None)
     _stub("database.database_reading", get_media_item_by_id=noop)
     _stub("database.core", get_db_connection=lambda: sqlite3.connect(db_path))
     _stub("database", get_db_connection=lambda: sqlite3.connect(db_path))

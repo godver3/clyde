@@ -309,7 +309,7 @@
         <svg class="info-icon" fill="none" stroke="currentColor" viewBox="0 0 24 24">
             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"></path>
         </svg>
-        <p><strong>Scraper Priority:</strong> Drag and drop scrapers using the ⋮⋮ handle to set their priority order. Scrapers at the top of the list receive higher priority scores, making their results rank better in search results. The last enabled scraper receives a score of 0, with each scraper above it getting +10 points. This helps you prioritize trusted or faster scrapers without changing other settings.</p>
+        <p><strong>Scraper order:</strong> Drag scrapers using the ⋮⋮ handle to arrange this list. The order doesn't affect ranking: to prefer one scraper's results, set its priority on each version under Settings → Scraping → Versions (Enable Scraper Priorities).</p>
     </div>
 {% for scraper_id, config in settings.Scrapers.items() %}
 <div class="settings-section scraper-card scraper-item" data-scraper-id="{{ scraper_id }}">

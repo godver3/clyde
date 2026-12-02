@@ -395,6 +395,10 @@ def apply_order_change(imdb_id: str, new_order: Optional[str], sync_plex: bool =
     # NFO files carry the order's details for the renumbered files; written
     # before Plex is asked to re-read the show below
     from utilities.nfo_writer import refresh_show as _refresh_nfos
+    from utilities.plex_order_metadata import is_pinned
+    # A show numbered by TMDB for its NFO files: when the new order drops
+    # them, the refresh below puts back the ordering it had before in Plex
+    was_pinned = is_pinned(imdb_id)
     nfo_note = _refresh_nfos(imdb_id)
     if nfo_note:
         symlink_note = f"{symlink_note}; {nfo_note}" if symlink_note else nfo_note
@@ -413,7 +417,11 @@ def apply_order_change(imdb_id: str, new_order: Optional[str], sync_plex: bool =
     nfo_show = _nfo_mode(imdb_id)
     # NFO files carry the order: plex_order_metadata.sync_show below numbers
     # the show by TMDB in Plex (what the NFOs are written against)
-    if sync_plex and preview['plex_ordering'] and not nfo_show:
+    # ...and that ordering stays: it's the one the show had before Clyde
+    # changed it (often the library's default; a TheTVDB ordering set here
+    # would be one Plex drops after 2026-12-03)
+    restored = was_pinned and not is_pinned(imdb_id)
+    if sync_plex and preview['plex_ordering'] and not nfo_show and not restored:
         rating_keys = [str(r['ms_item_id']) for r in _show_rows(imdb_id) if r.get('ms_item_id')]
         plex_note = sync_plex_ordering(imdb_id, preview['plex_ordering'], rating_keys)
     if sync_plex:

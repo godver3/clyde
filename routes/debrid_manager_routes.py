@@ -297,6 +297,7 @@ def climount_page():
 
 def render_debrid_manager(dm_mode):
     from routes.debrid_manager.torrent_audits import _get_bad_folder_path  # imported when called
+    from utilities.mount_debrid import engine_holds_debrid
     from utilities.settings import get_setting
     file_mgmt = get_setting('File Management', 'file_collection_management', default='Plex')
     media_server = get_setting('File Management', 'media_server_type', default='plex')
@@ -333,6 +334,7 @@ def render_debrid_manager(dm_mode):
         show_climount_tab = _dc.is_enabled()
     except Exception:
         show_climount_tab = False
+    builtin_mount_holds_debrid = engine_holds_debrid(get_setting)
     # Build provider list for reinsert target selector
     try:
         all_providers = [{'index': i, 'name': p.PROVIDER_NAME} for i, p in enumerate(get_debrid_providers())]
@@ -343,6 +345,8 @@ def render_debrid_manager(dm_mode):
     if dm_mode == 'climount':
         default_tab = ''
     else:
+        # The scan-only Health & Repair tab (built-in mount holding debrid, no usenet) is
+        # available but doesn't replace Active as the landing tab.
         default_tab = 'debrid-repair' if show_climount_tab else 'active'
     return render_template(
         'debrid_manager.html',
@@ -352,6 +356,7 @@ def render_debrid_manager(dm_mode):
         symlink_mode=symlink_mode,
         climount_mode=climount_mode,
         show_climount_tab=show_climount_tab,
+        builtin_mount_holds_debrid=builtin_mount_holds_debrid,
         media_server_type=media_server,
         debrid_provider_name=provider_name,
         debrid_provider_abbrev=provider_abbrev,

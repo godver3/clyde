@@ -122,7 +122,11 @@ class FinalCheckQueue(BaseQueue):
             try:
                 # Parse DB timestamp string as naive datetime (assuming local)
                 # Include microseconds in the format string
-                last_change_dt_naive = datetime.strptime(last_change_str, '%Y-%m-%d %H:%M:%S.%f')
+                # With or without microseconds ('...%S' or '...%S.%f', ' ' or 'T'): a strict
+                # '%S.%f' parse left items without microseconds stuck here for good.
+                last_change_dt_naive = datetime.fromisoformat(str(last_change_str).strip())
+                if last_change_dt_naive.tzinfo is not None:
+                    last_change_dt_naive = last_change_dt_naive.astimezone().replace(tzinfo=None)
                 time_elapsed = now_local - last_change_dt_naive # Compare naive local times
 
                 if time_elapsed >= delay_delta:

@@ -17,6 +17,7 @@ import logging
 import os
 import re
 from collections import deque
+from datetime import datetime
 from typing import Any, Dict, List, Optional
 
 PROTOCOL_VERSIONS = ('2025-06-18', '2025-03-26', '2024-11-05')
@@ -28,7 +29,12 @@ INSTRUCTIONS = (
     "To help report a bug, use prepare_issue_report; for how a feature works, get_help. "
     "get_overview's debrid_chain shows which debrid accounts get new releases and which are 'streaming only' "
     "(kept for playing their files). external_scan_status explains imports of files added outside Clyde. "
-    "NFO, Upgrade Hub and Plex Preset Collections settings live on their own pages; list_settings shows them too. "
+    "NFO, Upgrade Hub, Plex Preset Collections, Curtain Call ('Library Cleanup') and Clyde Recommends settings live "
+    "on their own pages or cards; list_settings shows them too. "
+    "curtain_call_status explains what Curtain Call (Tools -> Curtain Call, a beta that deletes unwatched titles) "
+    "has flagged, deleted and blocked from coming back; clyde_recommends_status shows each person's Clyde Recommends "
+    "row; preset_collections_status shows preset collections and what is rotated onto Plex Home; repair_scan_status "
+    "shows the repair window and what each night's repair scan did. "
     "Secrets are always masked. Nothing can be changed through this server: tell the user which setting to change "
     "and where (Settings page section/key, or the Mount page for 'Built-in Mount')."
 )
@@ -115,7 +121,48 @@ def _setting_row(section: str, key: str, spec: dict, current: dict) -> dict:
 EXTRA_SECTIONS = {
     'NFO': 'Tools -> NFO Files (mode: off / changed = only shows whose episode order was changed / all)',
     'Upgrade Hub': 'Upgrade Hub page -> Settings',
-    'Plex Preset Collections': 'Settings -> Media Server -> Plex Collections card (preset collections)',
+    'Plex Preset Collections': 'Settings -> Media Server -> Plex Collections card (preset collections, '
+                               'including "Rotate preset collections on the Plex Home screen")',
+    'Library Cleanup': 'Tools -> Curtain Call (Leaving Soon tab)',
+    'Clyde Recommends': 'Settings -> Media Server -> Clyde Recommends card (hidden on Silo)',
+}
+# What the keys of those sections mean (they have no schema descriptions).
+_CC_RULES = {
+    'movie_watched_long_ago': ('Movies: watched long ago', 'last watched more than N days ago', 365),
+    'movie_never_watched': ('Movies: never watched', 'in the library more than N days and nobody has played it', 180),
+    'show_watched_long_ago': ('Shows: watched long ago', 'last watched more than N days ago', 365),
+    'show_never_watched': ('Shows: never watched', 'in the library more than N days and nobody has played it', 180),
+    'show_fully_watched': ('Shows: fully watched', 'every episode watched and the last play more than N days ago '
+                           '(0 = no wait)', 0),
+}
+EXTRA_SECTION_KEYS = {
+    'Library Cleanup': dict(
+        {
+            'enabled': 'Curtain Call on/off (default off). Off removes the Leaving Soon collection and clears all flags.',
+            'viewer_mode': 'Whose plays count: "owner" (main account only), "any" (most recent play by anyone) or '
+                           '"all" (default: every known viewer must have watched it). For the never-watched rules '
+                           'any and all both mean nobody has played it.',
+            'grace_days': 'Days a title stays in Leaving Soon before it can be deleted (default 14).',
+            'max_deletes_per_run': 'Most titles deleted per run (default 25); the rest wait for the next run.',
+        },
+        **{f'{r}_enabled': f'Rule "{label}" on/off (default off): {what}.' for r, (label, what, _) in _CC_RULES.items()},
+        **{f'{r}_days': f'N for rule "{label}" (default {d}).' for r, (label, _, d) in _CC_RULES.items()},
+    ),
+    'Clyde Recommends': {
+        'clyde_recommends_enabled': 'Make Clyde Recommends rows (default off). Refreshed daily by the Clyde '
+                                    'Recommends task and on save.',
+        'rec_user_<viewer id>': 'One per person (e.g. rec_user_plex:3); true = that person gets a row. Default: '
+                                'nobody ticked.',
+    },
+    'Plex Preset Collections': {
+        'home_rotation_enabled': 'Rotate preset collections onto Plex Home/Recommended (default off). Only '
+                                 'collections Clyde made are rotated; off puts back everything Clyde promoted.',
+        'home_owner': "Show rotated collections on the owner's Home (default on).",
+        'home_shared': "Show them on shared users' Home (default on).",
+        'home_recommended': "Show them on each library's Recommended tab (default on).",
+        'home_slots': 'Collections shown per library at a time (default 3, 1-6).',
+        'rotation_days': 'Days between swaps (default 7). Seasonal presets go first while in season.',
+    },
 }
 # Keys inside a schema section that the schema doesn't list.
 EXTRA_KEYS = {
@@ -143,10 +190,19 @@ def tool_list_settings(section: str = '') -> dict:
     current = _get_setting(match) or {}
     current = current if isinstance(current, dict) else {}
     if match not in schema:
+        known = EXTRA_SECTION_KEYS.get(match, {})
+        rows = []
+        for k, v in sorted(current.items()):
+            row = {'setting': k, 'value': (MASK_SET if v not in (None, '') else MASK_UNSET) if _sensitive(k) else redact(v)}
+            desc = known.get(k) or (known.get('rec_user_<viewer id>') if k.startswith('rec_user_') else None)
+            if desc:
+                row['description'] = desc
+            rows.append(row)
+        rows += [{'setting': k, 'value': '(not saved; default applies)', 'description': d}
+                 for k, d in known.items() if k not in current and '<' not in k]
         return {'section': match, 'edited_on': EXTRA_SECTIONS[match],
-                'note': 'Saved values only (no descriptions); unset keys use built-in defaults.',
-                'settings': [{'setting': k, 'value': (MASK_SET if v not in (None, '') else MASK_UNSET)
-                              if _sensitive(k) else redact(v)} for k, v in sorted(current.items())]}
+                'note': 'Saved values, plus the documented keys that are not saved yet (built-in defaults apply).',
+                'settings': rows}
     rows = [_setting_row(match, k, spec, current) for k, spec in _section_items(schema[match]).items()]
     for k, desc in EXTRA_KEYS.get(match, {}).items():
         rows.append({'setting': k, 'value': redact(current.get(k)), 'description': desc})
@@ -277,6 +333,115 @@ def tool_external_scan_status(limit: int = 30) -> dict:
     return out
 
 
+def _feature_flags() -> dict:
+    """On/off state of the optional features that change the library or the media server."""
+    def section(name):
+        v = _get_setting(name)
+        return v if isinstance(v, dict) else {}
+    repairs = section('Repairs')
+    window = (repairs.get('window_start') or '', repairs.get('window_end') or '')
+    return {
+        'curtain_call': bool(section('Library Cleanup').get('enabled')),
+        'clyde_recommends': bool(section('Clyde Recommends').get('clyde_recommends_enabled')),
+        'preset_home_rotation': bool(section('Plex Preset Collections').get('home_rotation_enabled')),
+        'repair_window': f'{window[0]}-{window[1]}' if all(window) else 'not set (repairs run at any hour)',
+    }
+
+
+# ---- feature status ------------------------------------------------------------
+
+def tool_curtain_call_status(limit: int = 50) -> dict:
+    """Curtain Call (Tools -> Curtain Call): settings, Leaving Soon, deleted/blocked titles, exclusions."""
+    try:
+        from database import library_cleanup as lc
+    except Exception as e:
+        return {'error': f'Curtain Call unavailable: {e}'}
+    limit = max(1, min(int(limit or 50), 300))
+    st = lc.get_status()
+    cfg = lc.load_config()
+    try:
+        stale = lc._history_stale(datetime.now())
+    except Exception as e:
+        stale = f'could not check watch history: {e}'
+    flagged, deleted = st.get('flagged') or [], st.get('deleted') or []
+    return {
+        'enabled': st.get('enabled'), 'media_server': st.get('server'), 'settings': redact(cfg),
+        'watch_history_problem': stale,
+        'last_run': st.get('last_run'), 'last_summary': st.get('last_summary'),
+        'leaving_soon_count': len(flagged), 'leaving_soon': flagged[:limit],
+        'deleted_count': len(deleted), 'deleted': deleted[-limit:],
+        'exclusions': (st.get('exclusions') or [])[:limit],
+        'how_it_works': (
+            'Only titles Clyde added (Collected in its database) are considered. A title matching an enabled rule goes '
+            'into a "Leaving Soon" collection (Plex collection, Jellyfin/Emby box set; Silo: listed on the page) and '
+            'is deleted once flagged for grace_days if it still matches: media server entry, files/symlinks, and the '
+            'debrid torrent or mount NZB (kept if another title uses it). Deleted titles go on the manual blacklist '
+            '(added_by "Curtain Call", every season for a show); a Seerr request newer than the deletion, or '
+            '"Allow again" on the page, lifts that. Being on a content source does NOT protect a title; exclusions do. '
+            'Nothing is deleted when watch history is more than 2 days old, and at most max_deletes_per_run go per run. '
+            'Plays recorded before Plex recreated a title are matched back by name (and year for movies). Watch '
+            'history comes from the "Viewer history for recommendations" task (every 6 h, needs a TMDB key). Logs: '
+            'search_logs query "[LibraryCleanup]".'),
+    }
+
+
+def tool_clyde_recommends_status() -> dict:
+    """Clyde Recommends: who gets a row, how many titles each got, and why a run made no rows."""
+    try:
+        from utilities import clyde_recommends as cr
+    except Exception as e:
+        return {'error': f'Clyde Recommends unavailable: {e}'}
+    out = cr.get_status()
+    out['how_it_works'] = (
+        "Each ticked person gets up to 20 titles already in the library that they haven't watched: TMDB "
+        "recommendations seeded by their own watch history, then what's popular on the server (people with no history "
+        "get only the popular fill). A show counts as watched at about 90% of its library episodes. Plex: one "
+        "collection per person on each library's Recommended tab below Recently Added, hidden from other users with "
+        "exclude-label sharing restrictions Clyde adds (existing restrictions are kept; the owner sees every row). If "
+        "any user can't take that restriction (a managed user on a kids' preset, or restrictions using OR), no Plex "
+        "rows are made at all; 'messages' says so. Jellyfin/Emby: a playlist \"Clyde Recommends\" in each person's "
+        "account. Silo: not supported. Daily task 'Clyde Recommends'. Logs: search_logs query \"[ClydeRecommends]\".")
+    return out
+
+
+def tool_preset_collections_status() -> dict:
+    """Plex preset collections and the Home screen rotation."""
+    try:
+        from database import plex_preset_collections as ppc
+    except Exception as e:
+        return {'error': f'preset collections unavailable: {e}'}
+    out = ppc.get_status()
+    out['how_it_works'] = (
+        'Presets only group titles already in Plex (nothing is downloaded). Daily task "Preset collections", also on '
+        'save and Run Now. Home rotation: a few Clyde-made preset collections per library (home_slots) are promoted '
+        "to the owner's Home, shared users' Home and/or the library's Recommended tab and swapped every rotation_days; "
+        "seasonal presets go first in season (Valentine's 2/1-14, Halloween October, Thanksgiving 11/15-30, "
+        "Christmas 12/1-26, New Year's 12/27-1/2). Collections the user made, adopted (add-only) ones and hubs the "
+        'user promoted are never touched.')
+    return out
+
+
+def tool_repair_scan_status(limit: int = 7) -> dict:
+    """The repair window and the nightly repair scan history (built-in mount and cli_mount)."""
+    limit = max(1, min(int(limit or 7), 50))
+    try:
+        from routes.debrid_manager.repair import _repair_scan_history
+        runs, total, status = _repair_scan_history(limit, 0, started_only=True)
+    except Exception as e:
+        return {'error': f'repair scan status unavailable: {e}'}
+    return {
+        'window': status, 'nights_recorded': total, 'recent_nights': runs,
+        'how_it_works': (
+            'Settings -> Library & Files -> Repairs sets a daily window (blank = repairs at any hour). Inside it Clyde '
+            're-checks mount files one at a time (never-checked first, then oldest) and repairs broken ones, carrying '
+            'on the next night where it stopped. A window switches off the Automation tasks "Scheduled repair scan" '
+            'and "Repair broken debrid files" (clearing it restores them). Manual repairs and usenet files that break '
+            'during playback still run any time; broken debrid files wait for the window. The window uses the '
+            'home-screen timezone (Timezone Override, then TZ). Pause/Resume/Skip are on the Debrid Manager repair '
+            'tabs (Nightly Repair Scan). Times are Unix seconds.'),
+    }
+
+
 def tool_get_overview() -> dict:
     fm = _get_setting('File Management') or {}
     version = ''
@@ -295,6 +460,7 @@ def tool_get_overview() -> dict:
         'usenet_provider': (_get_setting('Usenet Provider') or {}).get('provider'),
         'nfo_mode': _nfo_mode(),
         'scan_mount_for_external_adds': bool(fm.get('scan_mount_for_external_adds')),
+        'features': _feature_flags(),
         'connections': tool_connection_health(),
         'queues': tool_queue_status().get('items_by_state'),
     }
@@ -414,12 +580,15 @@ def tool_get_help(topic: str = '') -> dict:
     if not topic:
         return {'topics': topics, 'docs': DOCS_URL,
                 'hint': 'Call again with topic=<name>. The online docs cover setup and every setting in more depth.'}
-    name = re.sub(r'[^a-z0-9_]', '', str(topic).lower().replace('-', '_').replace(' ', '_'))
-    if name not in topics:
-        close = [t for t in topics if name and (name in t or t in name)]
+    def norm(t):
+        return re.sub(r'[^a-z0-9_]', '', str(t).lower().replace('-', '_').replace(' ', '_'))
+    name = norm(topic)
+    match = next((t for t in topics if norm(t) == name), None)
+    if match is None:
+        close = [t for t in topics if name and (name in norm(t) or norm(t) in name)]
         return {'error': f'no help topic {topic!r}', 'did_you_mean': close or sorted(topics)}
-    with open(os.path.join(_HELP_DIR, name + '.md'), encoding='utf-8') as f:
-        return {'topic': name, 'text': f.read()[:60000], 'docs': DOCS_URL}
+    with open(os.path.join(_HELP_DIR, match + '.md'), encoding='utf-8') as f:
+        return {'topic': match, 'text': f.read()[:60000], 'docs': DOCS_URL}
 
 
 REPORT_TIPS = [
@@ -524,6 +693,27 @@ TOOLS: Dict[str, Dict[str, Any]] = {
                        "debrid site): whether it's on, last run, and what happened to each folder it found "
                        "(imported, already in library, pending, waiting for media, given up, Clyde's own leftover, blacklisted).",
         'schema': _obj({'limit': {'type': 'integer', 'minimum': 1, 'maximum': 200}})},
+    'curtain_call_status': {
+        'fn': tool_curtain_call_status,
+        'description': 'Curtain Call (Tools -> Curtain Call, beta; deletes titles nobody watches): its settings, '
+                       'the Leaving Soon list with reasons and days left, deleted titles and whether they are still '
+                       'blocked from being re-added, exclusions, last run, and whether watch history is too old to run.',
+        'schema': _obj({'limit': {'type': 'integer', 'minimum': 1, 'maximum': 300}})},
+    'clyde_recommends_status': {
+        'fn': tool_clyde_recommends_status,
+        'description': "Clyde Recommends (a private row per person of unwatched library titles): whether it's on, "
+                       'each person and how many titles they got, last run, and messages explaining skipped rows.',
+        'schema': _obj({})},
+    'preset_collections_status': {
+        'fn': tool_preset_collections_status,
+        'description': 'Plex preset collections: enabled presets, collections managed, last run and errors, and '
+                       'the Home screen rotation (what is on Home now and the next swap).',
+        'schema': _obj({})},
+    'repair_scan_status': {
+        'fn': tool_repair_scan_status,
+        'description': 'The repair window and the nightly repair scan: whether a scan is running, paused or '
+                       'skipped, library coverage, and per night files checked, broken, left and how it ended.',
+        'schema': _obj({'limit': {'type': 'integer', 'minimum': 1, 'maximum': 50}})},
     'lookup_item': {
         'fn': tool_lookup_item,
         'description': 'Find movies/episodes by title or IMDb id: state, version, the release and file it was '

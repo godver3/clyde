@@ -1,0 +1,68 @@
+<!-- Repairs: daily window for automatic usenet + debrid repairs -->
+<div class="settings-section settings-card">
+    <div class="settings-section-header">
+        <svg class="expand-icon settings-toggle-icon" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7"/>
+        </svg>
+        <div class="settings-header-left">
+            <h4>Repairs</h4>
+        </div>
+    </div>
+    <div class="settings-section-content">
+        {% for key, label in [('window_start', 'Repair Window Start'), ('window_end', 'Repair Window End')] %}
+        {% set field = settings_schema['Repairs'][key] %}
+        <div class="settings-form-group">
+            <label for="repairs-{{ key }}" class="settings-title">{{ label }}</label>
+            <input type="time" id="repairs-{{ key }}" name="Repairs.{{ key }}"
+                   value="{{ settings.get('Repairs', {}).get(key) or field.default }}"
+                   class="settings-input" data-section="Repairs" data-key="{{ key }}">
+            <p class="settings-description">{{ field.description }}</p>
+        </div>
+        {% endfor %}
+        <p id="repairs-last-scan-summary" class="settings-description" style="margin-top:8px;display:none"></p>
+        <script>
+        (function () {
+            var el = document.getElementById('repairs-last-scan-summary');
+            if (!el) return;
+            function toDate(sec) {
+                if (sec == null || sec === '') return null;
+                var n = Number(sec);
+                if (!Number.isFinite(n) || n <= 0) return null;
+                var d = new Date(n * 1000);
+                return Number.isNaN(d.getTime()) ? null : d;
+            }
+            function fmtHm(d) {
+                return String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
+            }
+            fetch('/debrid_manager/api/repair/scan/runs?limit=1&started_only=1')
+                .then(function (r) { return r.ok ? r.json() : null; })
+                .then(function (d) {
+                    if (!d || !d.success) return;
+                    var runs = Array.isArray(d.runs) ? d.runs : [];
+                    var status = d.status;
+                    var nextSkip = status && !status.window_open && status.control?.action === 'skipped'
+                        ? ' \u00b7 Next window skipped' : '';
+                    if (!runs.length) {
+                        el.textContent = 'No nightly scan has run yet' + nextSkip;
+                        el.style.display = '';
+                        return;
+                    }
+                    var run = runs[0];
+                    var start = toDate(run.started_at);
+                    var end = toDate(run.ended_at);
+                    var when = '—';
+                    if (start) {
+                        var day = start.toLocaleDateString(undefined, { month: 'numeric', day: 'numeric' });
+                        when = day + ' ' + fmtHm(start) + (end ? '\u2013' + fmtHm(end) : (run.status === 'running' ? '\u2013running' : ''));
+                    }
+                    var checked = Number(run.checked || 0).toLocaleString();
+                    var broken = Number(run.broken || 0).toLocaleString();
+                    var left = Number(run.remaining != null ? run.remaining : 0).toLocaleString();
+                    el.textContent = 'Last run: ' + when + ' \u00b7 ' + checked + ' checked \u00b7 ' + broken + ' broken \u00b7 ' + left + ' left' + nextSkip;
+                    el.style.display = '';
+                })
+                .catch(function () {});
+        })();
+        </script>
+    </div>
+</div>

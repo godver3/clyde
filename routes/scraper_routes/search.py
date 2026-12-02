@@ -573,6 +573,8 @@ def select_media():
                             _version_settings = _scraping_versions.get(_ver, {}) or {
                                 'enable_hdr': True, 'max_resolution': '2160p', 'resolution_wanted': '<=',
                             }
+                            from queues.config_manager import apply_version_defaults
+                            _version_settings = apply_version_defaults(_version_settings)
                             _year_int = int(year) if year else 0
                             # Filter — title similarity, resolution, filter_in/out
                             _filtered, _filtered_out = _filter_results(

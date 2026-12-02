@@ -459,54 +459,75 @@ def save_version_settings(version, settings):
     config['Scraping']['versions'][version] = settings
     save_config(config)
 
-def get_version_settings(version):
+def version_schema_defaults() -> dict:
+    """Schema default for every version setting (what the settings page shows for an unset key)."""
+    import copy
+    schema = SETTINGS_SCHEMA.get('Scraping', {}).get('versions', {}).get('schema', {})
+    return {k: copy.deepcopy(v['default']) for k, v in schema.items() if 'default' in v}
+
+
+def apply_version_defaults(settings: dict) -> dict:
+    """Copy of a version's settings with every missing schema key set to its schema default.
+
+    Code reading version settings has its own fallbacks (e.g. weights 3.0) that don't
+    match the defaults the settings page shows (1.0); filling the gaps here means an
+    older version missing a newer key behaves as the page says.
+    """
+    out = version_schema_defaults()
+    out.update(settings or {})
+    return out
+
+
+def configured_scraper_ids(config: dict) -> set:
+    """Every scraper instance in the config, enabled or not."""
+    return {k for k, v in (config.get('Scrapers') or {}).items() if isinstance(v, dict)}
+
+
+def get_version_settings(version, for_display=False):
+    """A version's settings with missing schema keys filled in.
+
+    for_display=True turns an unlimited max size / bitrate into '' for the settings
+    form; logic callers get float('inf') (never '', which breaks float()).
+    """
     config = load_config()
     scraping_config = config.get('Scraping', {})
     versions = scraping_config.get('versions', {})
-    settings = versions.get(version, {})
+    settings = dict(versions.get(version, {}))
 
-    # Convert infinity values back to empty string for both fields
     for field in ['max_size_gb', 'max_bitrate_mbps']:
-        if field in settings and settings[field] == float('inf'):
-            settings[field] = ''
+        value = settings.get(field)
+        if for_display:
+            if value == float('inf'):
+                settings[field] = ''
+        elif value in ('', None) or (isinstance(value, str) and value.strip().lower() in ('inf', 'infinity')):
+            settings[field] = float('inf')
 
-    # Build the set of currently enabled scraper IDs, used for filtering below.
-    active_scrapers = {
-        k for k, v in config.get('Scrapers', {}).items()
-        if isinstance(v, dict) and v.get('enabled', False)
-    }
-
-    # Valid version config keys = schema keys + display_name + active scraper IDs.
-    # Anything else is a stale scraper key from a disabled or fully removed scraper.
+    # Priority keys of every configured scraper are kept, enabled or not: disabling
+    # a scraper for a while must not lose its per-version priorities. Only keys of
+    # scrapers that no longer exist are stale.
+    configured = configured_scraper_ids(config)
     valid_version_keys = (
         set(SETTINGS_SCHEMA.get('Scraping', {}).get('versions', {}).get('schema', {}).keys())
         | {'display_name'}
-        | active_scrapers
+        | configured
     )
-
-    # Filter scraper_priorities nested dict to only include currently enabled scrapers.
-    if 'scraper_priorities' in settings and isinstance(settings['scraper_priorities'], dict):
+    if isinstance(settings.get('scraper_priorities'), dict):
         settings['scraper_priorities'] = {
-            k: v for k, v in settings['scraper_priorities'].items()
-            if k in active_scrapers
+            k: v for k, v in settings['scraper_priorities'].items() if k in configured
         }
-
-    # Strip any key not in the valid set (covers disabled AND fully removed scrapers).
-    stale_keys = [k for k in settings if k not in valid_version_keys]
-    for k in stale_keys:
+    for k in [k for k in settings if k not in valid_version_keys]:
         del settings[k]
-
-    # Backfill any schema keys that are missing from this version config (new settings added after version was created).
-    version_schema = SETTINGS_SCHEMA.get('Scraping', {}).get('versions', {}).get('schema', {})
-    for k, v in version_schema.items():
-        if k not in settings and 'default' in v:
-            settings[k] = v['default']
-
-    logging.debug(f"Fetched settings for version '{version}': {settings}")
 
     if not settings:
         logging.warning(f"No settings found for version: {version}")
+        return settings
 
+    settings = apply_version_defaults(settings)
+    if for_display:
+        for field in ['max_size_gb', 'max_bitrate_mbps']:
+            if settings.get(field) == float('inf'):
+                settings[field] = ''
+    logging.debug(f"Fetched settings for version '{version}': {settings}")
     return settings
 
 def get_content_source_settings():

@@ -356,3 +356,68 @@ func TestThrottledDropDoesNotChainDials(t *testing.T) {
 		t.Fatal("released connection kept from a waiter while throttled")
 	}
 }
+
+// Balanced weighs speed: an idle fast server is always asked first; the
+// slow one only once the fast one is busy enough that it would deliver
+// later (busy+1 x its time per MB / connections).
+func TestBalancedPrefersFastServerUntilBusy(t *testing.T) {
+	c, _ := NewClient([]Provider{{Name: "slow", MaxConns: 10}, {Name: "fast", MaxConns: 10}})
+	c.SetLoadMode(Balanced)
+	slow, fast := c.pools[0], c.pools[1]
+	for range 20 {
+		slow.recordSpeed(1<<20, 500*time.Millisecond)
+		fast.recordSpeed(1<<20, 100*time.Millisecond)
+	}
+	first := func() string { return c.pools[c.order(context.Background(), c.pools, []int{0, 1}, Live)[0]].p.Name }
+	for range 6 {
+		if got := first(); got != "fast" {
+			t.Fatalf("idle: asked %s first", got)
+		}
+	}
+	fast.open = 5 // 5 busy: (5+1) x 100 = 600 > slow (0+1) x 500
+	if got := first(); got != "slow" {
+		t.Fatalf("fast busy: asked %s first", got)
+	}
+}
+
+// A server with no measured speed counts as the fastest measured one, so a
+// new server is tried; articles under speedMinBytes don't move the average.
+func TestBalancedTriesUnmeasuredServer(t *testing.T) {
+	c, _ := NewClient([]Provider{{Name: "known", MaxConns: 10}, {Name: "fresh", MaxConns: 10}})
+	c.SetLoadMode(Balanced)
+	known := c.pools[0]
+	known.recordSpeed(1<<20, 100*time.Millisecond)
+	known.recordSpeed(1000, time.Second)
+	if v := known.speed(); v < 99 || v > 101 {
+		t.Fatalf("speed %v, want 100", v)
+	}
+	known.open = 1
+	if got := c.pools[c.order(context.Background(), c.pools, []int{0, 1}, Live)[0]].p.Name; got != "fresh" {
+		t.Fatalf("asked %s first", got)
+	}
+}
+
+// One slow sample doesn't sideline a server for good: the verdict fades,
+// and once the fast server has some work the slow one is asked (and
+// measured) again.
+func TestBalancedSlowVerdictFades(t *testing.T) {
+	now := time.Now()
+	old := nowFunc
+	nowFunc = func() time.Time { return now }
+	defer func() { nowFunc = old }()
+	c, _ := NewClient([]Provider{{Name: "a", MaxConns: 10}, {Name: "b", MaxConns: 10}})
+	c.SetLoadMode(Balanced)
+	a, b := c.pools[0], c.pools[1]
+	a.recordSpeed(1<<20, 100*time.Millisecond)
+	b.recordSpeed(1<<20, 3*time.Second) // one slow fetch
+	a.open = 2                          // (2+1) x 100 = 300 vs b 3000
+	first := func() string { return c.pools[c.order(context.Background(), c.pools, []int{0, 1}, Live)[0]].p.Name }
+	if got := first(); got != "a" {
+		t.Fatalf("fresh: %s first", got)
+	}
+	now = now.Add(4 * time.Minute)
+	a.recordSpeed(1<<20, 100*time.Millisecond) // a keeps delivering
+	if got := first(); got != "b" {
+		t.Fatalf("after 4 min: %s first, b never re-measured", got)
+	}
+}

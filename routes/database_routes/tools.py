@@ -559,6 +559,18 @@ def get_column_values(column_name):
                 values.append('None')
             return jsonify({'success': True, 'column': column_name, 'values': values})
 
+        if column_name == 'episode_order':
+            from ._common import ensure_order_tables
+            ensure_order_tables(conn)
+            found = {row[0] for row in cursor.execute(
+                "SELECT DISTINCT episode_order FROM show_overrides WHERE COALESCE(episode_order, '') != ''")}
+            return jsonify({'success': True, 'column': column_name, 'values': ['default'] + sorted(found - {'default'})})
+
+        if column_name == 'plex_ordering':
+            from ._common import plex_ordering_by_imdb
+            return jsonify({'success': True, 'column': column_name,
+                            'values': sorted(set(plex_ordering_by_imdb().values()))})
+
         if column_name not in valid_columns:
             return jsonify({'success': False, 'error': f'Invalid column name: "{column_name}". Please select a valid column from the available options.'}), 400
 

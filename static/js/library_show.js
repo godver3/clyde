@@ -102,15 +102,19 @@ async function loadShowData() {
 
     try {
 
+        const hasUserPermissions = document.getElementById('has_user_permissions')?.value === 'True';
+
         // Fetch show data, broken files, and settings in parallel
         const [showResponse, brokenResponse, configResponse] = await Promise.all([
             fetch(`/library/show/${mediaId}/data`),
-            fetch('/library/check_broken_files', { method: 'POST' }),
+            hasUserPermissions ? fetch('/library/check_broken_files', { method: 'POST' }) : Promise.resolve(null),
             fetch('/settings/api/config')
         ]);
 
         const data = await showResponse.json();
-        const brokenData = await brokenResponse.json();
+        const brokenData = (brokenResponse && brokenResponse.ok && !brokenResponse.redirected)
+            ? await brokenResponse.json()
+            : {};
         const configData = configResponse.ok ? await configResponse.json() : {};
         const lm = configData['Library Manager'] || {};
         window._hideSeasonZero = lm.hide_season_zero !== undefined ? lm.hide_season_zero : true;

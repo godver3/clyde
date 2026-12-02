@@ -1,5 +1,5 @@
 from flask import Blueprint, render_template, jsonify, request, Response, current_app
-from .models import user_required, onboarding_required
+from .models import admin_required, user_required, onboarding_required
 from datetime import datetime, timedelta
 from queues.queue_manager import QueueManager
 import logging
@@ -394,6 +394,7 @@ queue_manager = QueueManager()
 
 
 @queues_bp.route('/api/queue_workers', methods=['POST'])
+@admin_required
 @onboarding_required
 def save_queue_workers():
     """Save queue_pool_workers setting and reinitialize only the APScheduler — no full restart."""
@@ -1015,6 +1016,199 @@ def rate_limiting_stats():
     """Get rate limiting statistics for monitoring"""
     return jsonify(get_rate_limiting_stats())
 
+# The queue page streams the same data to every connected tab. Building it (QueueManager
+# contents, count queries, per-item processing) is the expensive part, so one snapshot per
+# items-limit is built per tick and shared by all clients' generators.
+QUEUE_STREAM_SNAPSHOT_TTL = 1.5  # seconds a built snapshot is reused
+QUEUE_STREAM_CHECKING_LIMIT = 20  # Checking queue shows few items regardless of page size
+QUEUE_STREAM_DB_FETCH_QUEUES = {"Wanted", "Final_Check"}  # Removed Blacklisted and Unreleased
+QUEUE_STREAM_COUNT_ONLY_QUEUES = {"Blacklisted", "Unreleased", "Collected"}  # count-only queues
+_queue_stream_snapshots = {}  # items_limit -> (monotonic ts, payload dict, payload json str)
+_queue_stream_snapshot_lock = threading.Lock()
+
+
+def _build_queue_stream_payload(items_limit):
+    """Build the Running-state payload of the queue stream (needs an app context)."""
+    ITEMS_LIMIT = items_limit
+    CHECKING_QUEUE_LIMIT = QUEUE_STREAM_CHECKING_LIMIT
+    DB_FETCH_QUEUES = QUEUE_STREAM_DB_FETCH_QUEUES
+    COUNT_ONLY_QUEUES = QUEUE_STREAM_COUNT_ONLY_QUEUES
+
+    # If program is running, proceed to send queue data
+    fetch_start = time.time()
+    queue_manager_start = time.time()
+    queue_manager = QueueManager()
+    queue_manager_time = time.time() - queue_manager_start
+    if queue_manager_time > 0.1:
+        logging.debug(f"[QUEUE_STREAM] QueueManager() instantiation took {queue_manager_time:.3f}s")
+    
+    currently_processing_upgrade_id = None
+    if 'Upgrading' in queue_manager.queues:
+        upgrade_id_start = time.time()
+        currently_processing_upgrade_id = queue_manager.queues['Upgrading'].get_currently_processing_item_id()
+        upgrade_id_time = time.time() - upgrade_id_start
+        if upgrade_id_time > 0.1:
+            logging.debug(f"[QUEUE_STREAM] get_currently_processing_item_id() took {upgrade_id_time:.3f}s")
+
+    mem_start = time.time()
+    in_memory_queue_contents = queue_manager.get_queue_contents()
+    mem_time = time.time() - mem_start
+    logging.debug(f"[QUEUE_STREAM] get_queue_contents() took {mem_time:.3f}s")
+
+    final_contents = {}
+    queue_counts = {}
+    hidden_counts = {}
+
+    # Process in-memory queues first
+    in_memory_start = time.time()
+    for queue_name, items in in_memory_queue_contents.items():
+        if queue_name not in DB_FETCH_QUEUES and queue_name not in COUNT_ONLY_QUEUES:
+            queue_process_start = time.time()
+            total_count = len(items)
+            queue_counts[queue_name] = total_count
+            
+            # Use special limit for Checking queue to improve performance
+            # Checking queue is limited to 20 items regardless of general page size
+            if queue_name == 'Checking':
+                limit_for_queue = CHECKING_QUEUE_LIMIT
+                # Don't show hidden counts for Checking queue
+                hidden_count = 0
+            else:
+                limit_for_queue = ITEMS_LIMIT
+                hidden_count = max(0, total_count - ITEMS_LIMIT)
+                if hidden_count > 0:
+                    hidden_counts[queue_name] = hidden_count
+
+            limited_items = [_stream_item_copy(item, queue_name) for item in items[:limit_for_queue]]
+
+            # Process items in batches for better performance
+            processed_items = []
+            batch_start = time.time()
+            for i in range(0, len(limited_items), 25):  # Process 25 items at a time
+                batch = limited_items[i:i+25]
+                batch_processed = [process_item_for_response(item, queue_name, currently_processing_upgrade_id) for item in batch]
+                processed_items.extend(batch_processed)
+            
+            batch_time = time.time() - batch_start
+            if batch_time > 0.1:
+                logging.debug(f"[QUEUE_STREAM] Processing {len(limited_items)} items for queue '{queue_name}' took {batch_time:.3f}s")
+            
+            final_contents[queue_name] = processed_items
+    
+    in_memory_time = time.time() - in_memory_start
+    logging.debug(f"[QUEUE_STREAM] In-memory queue processing took {in_memory_time:.3f}s")
+
+    # Batch all state COUNT queries into a single DB connection
+    count_batch_start = time.time()
+    all_db_states = list(COUNT_ONLY_QUEUES) + list(DB_FETCH_QUEUES)
+    try:
+        db_counts = get_item_counts_by_states(all_db_states)
+    except Exception as count_err:
+        logging.error(f"[QUEUE_STREAM] Batch count query failed: {count_err}")
+        db_counts = {s: 0 for s in all_db_states}
+    count_batch_time = time.time() - count_batch_start
+    logging.debug(f"[QUEUE_STREAM] Batch count query took {count_batch_time:.3f}s")
+
+    # Process count-only queues (Blacklisted, Unreleased, Collected)
+    count_only_start = time.time()
+    for queue_name in COUNT_ONLY_QUEUES:
+        queue_counts[queue_name] = db_counts.get(queue_name, 0)
+        final_contents[queue_name] = []
+
+    count_only_time = time.time() - count_only_start
+    logging.debug(f"[QUEUE_STREAM] Count-only queue processing took {count_only_time:.3f}s")
+
+    # Process database-backed queues (only Wanted and Final_Check now)
+    db_start = time.time()
+    for queue_name in DB_FETCH_QUEUES:
+        qp_start = time.time()
+        try:
+            total_count = db_counts.get(queue_name, 0)
+            queue_counts[queue_name] = total_count
+            hidden_count = max(0, total_count - ITEMS_LIMIT)
+            if hidden_count > 0:
+                hidden_counts[queue_name] = hidden_count
+
+            # We use page=1 because the stream always shows the top of the queue.
+            query_start = time.time()
+            limited_items_raw = get_all_media_items(state=queue_name, limit=ITEMS_LIMIT, columns=QUEUE_DISPLAY_COLUMNS)
+            limited_items = [dict(item) for item in limited_items_raw]
+            query_time = time.time() - query_start
+            if query_time > 0.1:
+                logging.debug(f"[QUEUE_STREAM] get_all_media_items for '{queue_name}' took {query_time:.3f}s")
+
+            # Process items in batches for better performance
+            processed_items = []
+            batch_start = time.time()
+            for i in range(0, len(limited_items), 25):  # Process 25 items at a time
+                batch = limited_items[i:i+25]
+                batch_processed = [process_item_for_response(item, queue_name, currently_processing_upgrade_id) for item in batch]
+                processed_items.extend(batch_processed)
+
+            batch_time = time.time() - batch_start
+            if batch_time > 0.1:
+                logging.debug(f"[QUEUE_STREAM] Processing {len(limited_items)} items for DB queue '{queue_name}' took {batch_time:.3f}s")
+
+            final_contents[queue_name] = processed_items
+
+            qp_time = time.time() - qp_start
+            if qp_time > 0.5:
+                logging.debug(f"[QUEUE_STREAM] Total processing for DB queue '{queue_name}' took {qp_time:.3f}s")
+
+        except Exception as db_err:
+             logging.error(f"Error fetching data for DB queue '{queue_name}': {db_err}")
+             final_contents[queue_name] = []
+             queue_counts[queue_name] = 0
+             hidden_counts[queue_name] = 0
+    
+    db_time = time.time() - db_start
+    logging.debug(f"[QUEUE_STREAM] Database queue processing took {db_time:.3f}s")
+    
+    # Calculate processing rate statistics
+    stats_start = time.time()
+    items_per_hour = get_items_processed_per_hour()
+    # Only include Wanted items that have reached their scheduled scrape_time.
+    ready_wanted_count = get_ready_wanted_items_count()
+    items_remaining = queue_counts.get('Scraping', 0) + ready_wanted_count
+    remaining_hours = (items_remaining / items_per_hour) if items_per_hour else None
+    remaining_scrape_time = _format_remaining_time(remaining_hours) if remaining_hours is not None else "Unknown"
+    stats_time = time.time() - stats_start
+    if stats_time > 0.1:
+        logging.debug(f"[QUEUE_STREAM] Statistics calculation took {stats_time:.3f}s")
+
+    data_to_send = {
+        "program_status": "Running",
+        "contents": final_contents,
+        "queue_counts": queue_counts,
+        "hidden_counts": hidden_counts,
+        "currently_processing_upgrade_id": currently_processing_upgrade_id,
+        "items_per_hour": items_per_hour,
+        "remaining_scrape_time": remaining_scrape_time,
+        "items_remaining": items_remaining,
+        # The startup sync runs in the background while Running
+        "initialization_status": _initialization_status_payload() if is_initial_sync_running() else None,
+    }
+    return data_to_send
+
+
+def get_queue_stream_snapshot(items_limit):
+    """Return (payload dict, payload json) for items_limit, built at most once per
+    QUEUE_STREAM_SNAPSHOT_TTL however many clients are streaming. Do not mutate the payload."""
+    with _queue_stream_snapshot_lock:
+        now = time.monotonic()
+        entry = _queue_stream_snapshots.get(items_limit)
+        if entry and now - entry[0] < QUEUE_STREAM_SNAPSHOT_TTL:
+            return entry[1], entry[2]
+        # Built under the lock so clients arriving together wait for one build, not N.
+        payload = _build_queue_stream_payload(items_limit)
+        payload_str = json.dumps(payload, default=str)
+        built = time.monotonic()
+        for k in [k for k, v in _queue_stream_snapshots.items() if built - v[0] > 60]:
+            del _queue_stream_snapshots[k]
+        _queue_stream_snapshots[items_limit] = (built, payload, payload_str)
+        return payload, payload_str
+
+
 @queues_bp.route('/api/queue-stream')
 @user_required
 def queue_stream():
@@ -1035,11 +1229,7 @@ def queue_stream():
 
     # Apply a hard maximum limit to prevent abuse.
     ITEMS_LIMIT = min(limit, 500)
-    # Special limit for Checking queue to improve performance
-    CHECKING_QUEUE_LIMIT = 20
-    DB_FETCH_QUEUES = {"Wanted", "Final_Check"}  # Removed Blacklisted and Unreleased
-    COUNT_ONLY_QUEUES = {"Blacklisted", "Unreleased", "Collected"}  # New set for count-only queues
-    
+
     # Performance optimization: Track last sent data to avoid redundant updates
     last_sent_hash = None
     consecutive_identical_sends = 0
@@ -1050,6 +1240,7 @@ def queue_stream():
         last_heartbeat = time.time()
         HEARTBEAT_INTERVAL = 30  # Send heartbeat every 30 seconds
         cycle_count = 0
+        queue_counts = {}
         
         while True:
             cycle_start = time.time()
@@ -1087,164 +1278,11 @@ def queue_stream():
                         time.sleep(0.5)
                         continue
 
-                    # If program is running, proceed to send queue data
-                    fetch_start = time.time()
-                    queue_manager_start = time.time()
-                    queue_manager = QueueManager()
-                    queue_manager_time = time.time() - queue_manager_start
-                    if queue_manager_time > 0.1:
-                        logging.debug(f"[QUEUE_STREAM] QueueManager() instantiation took {queue_manager_time:.3f}s")
-                    
-                    currently_processing_upgrade_id = None
-                    if 'Upgrading' in queue_manager.queues:
-                        upgrade_id_start = time.time()
-                        currently_processing_upgrade_id = queue_manager.queues['Upgrading'].get_currently_processing_item_id()
-                        upgrade_id_time = time.time() - upgrade_id_start
-                        if upgrade_id_time > 0.1:
-                            logging.debug(f"[QUEUE_STREAM] get_currently_processing_item_id() took {upgrade_id_time:.3f}s")
-
-                    mem_start = time.time()
-                    in_memory_queue_contents = queue_manager.get_queue_contents()
-                    mem_time = time.time() - mem_start
-                    logging.debug(f"[QUEUE_STREAM] get_queue_contents() took {mem_time:.3f}s")
-
-                    final_contents = {}
-                    queue_counts = {}
-                    hidden_counts = {}
-
-                    # Process in-memory queues first
-                    in_memory_start = time.time()
-                    for queue_name, items in in_memory_queue_contents.items():
-                        if queue_name not in DB_FETCH_QUEUES and queue_name not in COUNT_ONLY_QUEUES:
-                            queue_process_start = time.time()
-                            total_count = len(items)
-                            queue_counts[queue_name] = total_count
-                            
-                            # Use special limit for Checking queue to improve performance
-                            # Checking queue is limited to 20 items regardless of general page size
-                            if queue_name == 'Checking':
-                                limit_for_queue = CHECKING_QUEUE_LIMIT
-                                # Don't show hidden counts for Checking queue
-                                hidden_count = 0
-                            else:
-                                limit_for_queue = ITEMS_LIMIT
-                                hidden_count = max(0, total_count - ITEMS_LIMIT)
-                                if hidden_count > 0:
-                                    hidden_counts[queue_name] = hidden_count
-
-                            limited_items = [_stream_item_copy(item, queue_name) for item in items[:limit_for_queue]]
-
-                            # Process items in batches for better performance
-                            processed_items = []
-                            batch_start = time.time()
-                            for i in range(0, len(limited_items), 25):  # Process 25 items at a time
-                                batch = limited_items[i:i+25]
-                                batch_processed = [process_item_for_response(item, queue_name, currently_processing_upgrade_id) for item in batch]
-                                processed_items.extend(batch_processed)
-                            
-                            batch_time = time.time() - batch_start
-                            if batch_time > 0.1:
-                                logging.debug(f"[QUEUE_STREAM] Processing {len(limited_items)} items for queue '{queue_name}' took {batch_time:.3f}s")
-                            
-                            final_contents[queue_name] = processed_items
-                    
-                    in_memory_time = time.time() - in_memory_start
-                    logging.debug(f"[QUEUE_STREAM] In-memory queue processing took {in_memory_time:.3f}s")
-
-                    # Batch all state COUNT queries into a single DB connection
-                    count_batch_start = time.time()
-                    all_db_states = list(COUNT_ONLY_QUEUES) + list(DB_FETCH_QUEUES)
-                    try:
-                        db_counts = get_item_counts_by_states(all_db_states)
-                    except Exception as count_err:
-                        logging.error(f"[QUEUE_STREAM] Batch count query failed: {count_err}")
-                        db_counts = {s: 0 for s in all_db_states}
-                    count_batch_time = time.time() - count_batch_start
-                    logging.debug(f"[QUEUE_STREAM] Batch count query took {count_batch_time:.3f}s")
-
-                    # Process count-only queues (Blacklisted, Unreleased, Collected)
-                    count_only_start = time.time()
-                    for queue_name in COUNT_ONLY_QUEUES:
-                        queue_counts[queue_name] = db_counts.get(queue_name, 0)
-                        final_contents[queue_name] = []
-
-                    count_only_time = time.time() - count_only_start
-                    logging.debug(f"[QUEUE_STREAM] Count-only queue processing took {count_only_time:.3f}s")
-
-                    # Process database-backed queues (only Wanted and Final_Check now)
-                    db_start = time.time()
-                    for queue_name in DB_FETCH_QUEUES:
-                        qp_start = time.time()
-                        try:
-                            total_count = db_counts.get(queue_name, 0)
-                            queue_counts[queue_name] = total_count
-                            hidden_count = max(0, total_count - ITEMS_LIMIT)
-                            if hidden_count > 0:
-                                hidden_counts[queue_name] = hidden_count
-
-                            # We use page=1 because the stream always shows the top of the queue.
-                            query_start = time.time()
-                            limited_items_raw = get_all_media_items(state=queue_name, limit=ITEMS_LIMIT, columns=QUEUE_DISPLAY_COLUMNS)
-                            limited_items = [dict(item) for item in limited_items_raw]
-                            query_time = time.time() - query_start
-                            if query_time > 0.1:
-                                logging.debug(f"[QUEUE_STREAM] get_all_media_items for '{queue_name}' took {query_time:.3f}s")
-
-                            # Process items in batches for better performance
-                            processed_items = []
-                            batch_start = time.time()
-                            for i in range(0, len(limited_items), 25):  # Process 25 items at a time
-                                batch = limited_items[i:i+25]
-                                batch_processed = [process_item_for_response(item, queue_name, currently_processing_upgrade_id) for item in batch]
-                                processed_items.extend(batch_processed)
-
-                            batch_time = time.time() - batch_start
-                            if batch_time > 0.1:
-                                logging.debug(f"[QUEUE_STREAM] Processing {len(limited_items)} items for DB queue '{queue_name}' took {batch_time:.3f}s")
-
-                            final_contents[queue_name] = processed_items
-
-                            qp_time = time.time() - qp_start
-                            if qp_time > 0.5:
-                                logging.debug(f"[QUEUE_STREAM] Total processing for DB queue '{queue_name}' took {qp_time:.3f}s")
-
-                        except Exception as db_err:
-                             logging.error(f"Error fetching data for DB queue '{queue_name}': {db_err}")
-                             final_contents[queue_name] = []
-                             queue_counts[queue_name] = 0
-                             hidden_counts[queue_name] = 0
-                    
-                    db_time = time.time() - db_start
-                    logging.debug(f"[QUEUE_STREAM] Database queue processing took {db_time:.3f}s")
-                    
-                    # Calculate processing rate statistics
-                    stats_start = time.time()
-                    items_per_hour = get_items_processed_per_hour()
-                    # Only include Wanted items that have reached their scheduled scrape_time.
-                    ready_wanted_count = get_ready_wanted_items_count()
-                    items_remaining = queue_counts.get('Scraping', 0) + ready_wanted_count
-                    remaining_hours = (items_remaining / items_per_hour) if items_per_hour else None
-                    remaining_scrape_time = _format_remaining_time(remaining_hours) if remaining_hours is not None else "Unknown"
-                    stats_time = time.time() - stats_start
-                    if stats_time > 0.1:
-                        logging.debug(f"[QUEUE_STREAM] Statistics calculation took {stats_time:.3f}s")
-
-                    data_to_send = {
-                        "program_status": "Running",
-                        "contents": final_contents,
-                        "queue_counts": queue_counts,
-                        "hidden_counts": hidden_counts,
-                        "currently_processing_upgrade_id": currently_processing_upgrade_id,
-                        "items_per_hour": items_per_hour,
-                        "remaining_scrape_time": remaining_scrape_time,
-                        "items_remaining": items_remaining,
-                        # The startup sync runs in the background while Running
-                        "initialization_status": _initialization_status_payload() if is_initial_sync_running() else None,
-                    }
+                    data_to_send, payload_str = get_queue_stream_snapshot(ITEMS_LIMIT)
+                    queue_counts = data_to_send.get("queue_counts", {})
 
                     # Performance optimization: Only send if data has changed
                     ser_start = time.time()
-                    payload_str = json.dumps(data_to_send, default=str)
                     current_hash = hash(payload_str)
                     if current_hash == last_sent_hash:
                         consecutive_identical_sends += 1
@@ -1273,7 +1311,7 @@ def queue_stream():
                     yield f"data: {json.dumps({'error': str(e), 'program_status': 'Error'})}\n\n"
                 
                 # Dynamic refresh interval based on queue sizes
-                total_items = sum(queue_counts.values()) if 'queue_counts' in locals() else 0
+                total_items = sum(queue_counts.values())
                 if total_items > 500:
                     refresh_interval = 5.0  # Slower updates for very large queues
                 elif total_items > 200:
@@ -1390,14 +1428,32 @@ def get_ready_wanted_items_count() -> int:
 
     try:
         count_start = time.time()
-        from database.database_reading import get_all_media_items  # Lazy import
+        from database.core import get_db_connection  # Lazy import
         now = datetime.now()
         ready_count = 0
 
-        # Wanted queue tends to be small; fetching all rows is acceptable here.
+        # The scrape time depends only on these five columns (it is also the cache key of
+        # compute_scrape_time_cached), so count the rows per distinct combination in SQL and
+        # evaluate each combination once instead of loading every Wanted row.
         query_start = time.time()
-        for raw in get_all_media_items(state="Wanted", limit=None, columns=QUEUE_DISPLAY_COLUMNS):
-            item = dict(raw)
+        conn = get_db_connection()
+        try:
+            groups = conn.execute(
+                "SELECT release_date, airtime, version, type, physical_release_date, COUNT(*) "
+                "FROM media_items WHERE state = 'Wanted' "
+                "GROUP BY release_date, airtime, version, type, physical_release_date"
+            ).fetchall()
+        finally:
+            conn.close()
+
+        for release_date, airtime, version, item_type, physical_release_date, group_count in groups:
+            item = {
+                'release_date': release_date,
+                'airtime': airtime,
+                'version': version,
+                'type': item_type,
+                'physical_release_date': physical_release_date,
+            }
 
             scrape_str = compute_scrape_time_cached(item)
 
@@ -1418,7 +1474,7 @@ def get_ready_wanted_items_count() -> int:
                     continue
 
             if parsed_dt and parsed_dt <= now:
-                ready_count += 1
+                ready_count += group_count
 
         query_time = time.time() - query_start
         total_time = time.time() - count_start

@@ -9,7 +9,6 @@ SECTIONS = {
         "schema": {
             "Zilean": {
                 "enabled": {"type": "boolean", "default": False},
-                "priority": {"type": "integer", "default": 0, "description": "Scraper priority score (higher = better priority)"},
                 "url": {"type": "string", "default": "", "validate": "url"},
                 "db_enabled": {"type": "boolean", "default": False, "description": "Connect directly to Zilean PostgreSQL DB for Upgrade Hub scanning"},
                 "db_port": {"type": "integer", "default": 5432},
@@ -19,14 +18,12 @@ SECTIONS = {
             },
             "Jackett": {
                 "enabled": {"type": "boolean", "default": False},
-                "priority": {"type": "integer", "default": 0, "description": "Scraper priority score (higher = better priority)"},
                 "url": {"type": "string", "default": "", "validate": "url"},
                 "api": {"type": "string", "default": "", "sensitive": True},
                 "enabled_indexers": {"type": "string", "default": ""}
             },
             "Prowlarr": {
                 "enabled": {"type": "boolean", "default": False},
-                "priority": {"type": "integer", "default": 0, "description": "Scraper priority score (higher = better priority)"},
                 "url": {"type": "string", "default": "", "validate": "url"},
                 "api": {"type": "string", "default": "", "sensitive": True},
                 "tags": {
@@ -37,43 +34,35 @@ SECTIONS = {
             },
             "Torrentio": {
                 "enabled": {"type": "boolean", "default": False},
-                "priority": {"type": "integer", "default": 0, "description": "Scraper priority score (higher = better priority)"},
                 "opts": {"type": "string", "default": ""}
             },
             "Nyaa": {
                 "enabled": {"type": "boolean", "default": False},
-                "priority": {"type": "integer", "default": 0, "description": "Scraper priority score (higher = better priority)"}
             },
             "OldNyaa": {
                 "enabled": {"type": "boolean", "default": False},
-                "priority": {"type": "integer", "default": 0, "description": "Scraper priority score (higher = better priority)"}
             },
             "MediaFusion": {
                 "enabled": {"type": "boolean", "default": False},
-                "priority": {"type": "integer", "default": 0, "description": "Scraper priority score (higher = better priority)"},
                 "url": {"type": "string", "default": "", "validate": "url"},
             },
             "Comet": {
                 "enabled": {"type": "boolean", "default": False},
-                "priority": {"type": "integer", "default": 0, "description": "Scraper priority score (higher = better priority)"},
                 "url": {"type": "string", "default": "", "validate": "url"},
                 "config": {"type": "string", "default": "", "sensitive": True}
             },
             "AIOStreams": {
                 "enabled": {"type": "boolean", "default": False},
-                "priority": {"type": "integer", "default": 0, "description": "Scraper priority score (higher = better priority)"},
                 "url": {"type": "string", "default": "", "validate": "url"}
             },
             "AIOStreams-API": {
                 "enabled": {"type": "boolean", "default": False},
-                "priority": {"type": "integer", "default": 0, "description": "Scraper priority score (higher = better priority)"},
                 "base_url": {"type": "string", "default": "", "validate": "url"},
                 "uuid": {"type": "string", "default": ""},
                 "password": {"type": "string", "default": "", "sensitive": True}
             },
             "Newznab": {
                 "enabled": {"type": "boolean", "default": False},
-                "priority": {"type": "integer", "default": 0, "description": "Scraper priority score (higher = better priority)"},
                 "url": {"type": "string", "default": "", "validate": "url"},
                 "api_key": {"type": "string", "default": "", "sensitive": True},
                 "subscription_expiry_date": {

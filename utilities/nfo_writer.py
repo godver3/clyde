@@ -150,6 +150,26 @@ def wants_show(imdb_id: Optional[str]) -> bool:
         return False
 
 
+def keeps_snapshot(imdb_id: Optional[str]) -> bool:
+    """Do the show's NFOs made from the Plex snapshot stay? ('All shows' on a
+    show with its default order.) Those files hold the numbers, titles and
+    details Plex showed when the snapshot was taken, so the library keeps
+    looking exactly like that after Plex's metadata changes (TheTVDB dropped
+    2026-12-03). Clyde writes NFOs only for files the snapshot has none for:
+    episodes and shows added later. A chosen order or the per-show 'full'
+    override: Clyde's own NFOs for every file."""
+    if not imdb_id or show_override(imdb_id) == 'full':
+        return False
+    try:
+        from utilities import plex_snapshot
+        if not plex_snapshot.in_use():
+            return False
+        from cli_battery.app.episode_order import show_episode_order
+        return show_episode_order(imdb_id) is None
+    except Exception:
+        return False
+
+
 def library_root() -> str:
     return (get_setting('File Management', 'symlinked_files_path', '') or '').rstrip('/\\')
 
@@ -549,7 +569,15 @@ def _plans(episodes: List[Dict], show: Dict) -> List[Dict]:
 # ─── writing ─────────────────────────────────────────────────────────────────
 
 def _empty_counts() -> Dict[str, int]:
-    return {'written': 0, 'unchanged': 0, 'foreign': 0, 'error': 0, 'removed': 0, 'skipped_folders': 0}
+    return {'written': 0, 'unchanged': 0, 'foreign': 0, 'error': 0, 'removed': 0, 'skipped_folders': 0,
+            'snapshot_kept': 0}
+
+
+def _result(path: str, result: str, keep: bool) -> str:
+    """A snapshot NFO left in place on purpose isn't 'not ours'."""
+    if result == 'foreign' and keep and nfo_kind(path) == SNAPSHOT:
+        return 'snapshot_kept'
+    return result
 
 
 def write_show(imdb_id: str, rows: Optional[List[Dict]] = None, prune: bool = True,
@@ -579,6 +607,12 @@ def write_show(imdb_id: str, rows: Optional[List[Dict]] = None, prune: bool = Tr
     rows = [r for r in rows if r.get('location_on_disk') and os.path.lexists(r['location_on_disk'])]
     if not rows or not root:
         return counts
+    keep = keeps_snapshot(imdb_id)
+    if keep and only_paths is None:
+        # NFOs of Clyde's that replaced the snapshot's (an earlier 'All shows'
+        # run, or a chosen order set back to default) give way to them again
+        _restore_snapshot(imdb_id)
+    replace = (WRITER,) if keep else (WRITER, SNAPSHOT)
     meta, seasons = _battery(imdb_id)
     lookup = _season_lookup(seasons)
     show = _show_info(meta, rows[0], seasons)
@@ -616,7 +650,9 @@ def write_show(imdb_id: str, rows: Optional[List[Dict]] = None, prune: bool = Tr
         if wanted is not None and os.path.normpath(path) not in wanted:
             continue
         eps = infos[path]
-        counts[_write(episode_nfo_path(path), build_episode_nfo(eps, title, [plan_of[id(e)] for e in eps]))] += 1
+        target = episode_nfo_path(path)
+        result = _write(target, build_episode_nfo(eps, title, [plan_of[id(e)] for e in eps]), replace)
+        counts[_result(target, result, keep)] += 1
 
     show_xml = build_tvshow_nfo(show)
     for folder in folders:
@@ -628,7 +664,7 @@ def write_show(imdb_id: str, rows: Optional[List[Dict]] = None, prune: bool = Tr
         if _show_imdb_ids_in(folder) - {imdb_id}:
             counts['skipped_folders'] += 1
             continue
-        counts[_write(target, show_xml)] += 1
+        counts[_result(target, _write(target, show_xml, replace), keep)] += 1
         if prune and wanted is None:
             counts['removed'] += prune_orphans(folder)
     return counts

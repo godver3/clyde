@@ -319,7 +319,7 @@ def scan_nzb_movie(item: Dict, pool_movie: List[Dict],
                    not_wanted_hashes: Optional[frozenset] = None) -> Optional[Dict]:
     from database.zilean_upgrade import (
         _get_version_settings, _score_results_with_current,
-        _item_size_gb, _item_filename, _is_upgrade,
+        _item_size_gb, _item_filename, _is_upgrade, _item_runtime,
     )
     current_filename = _item_filename(item)
     if not current_filename:
@@ -338,6 +338,7 @@ def scan_nzb_movie(item: Dict, pool_movie: List[Dict],
         item['title'], item.get('year'), None, None, 'movie', False, vs,
         size_bytes=_item_size_gb(item),
         genres_raw=item.get('genres') or '',
+        runtime_minutes=_item_runtime(item),
     )
     if not candidate_scored:
         return None
@@ -385,7 +386,7 @@ def scan_nzb_episode(item: Dict, pool_tv: List[Dict],
                      not_wanted_hashes: Optional[frozenset] = None) -> Optional[Dict]:
     from database.zilean_upgrade import (
         _get_version_settings, _score_results_with_current,
-        _item_size_gb, _item_filename, _is_upgrade,
+        _item_size_gb, _item_filename, _is_upgrade, _item_runtime,
     )
     current_filename = _item_filename(item)
     if not current_filename:
@@ -408,6 +409,7 @@ def scan_nzb_episode(item: Dict, pool_tv: List[Dict],
         item['title'], item.get('year'), season, episode, 'episode', False, vs,
         size_bytes=_item_size_gb(item),
         genres_raw=item.get('genres') or '',
+        runtime_minutes=_item_runtime(item),
     )
     if not candidate_scored:
         return None
@@ -467,6 +469,7 @@ def scan_nzb_season_pack(imdb_id: str, season_num: int, season_eps: List[Dict],
         _get_version_settings,
         _score_results_with_current,
         _item_size_gb,
+        _item_runtime,
         _item_filename,
         _is_single_season_pack,
     )
@@ -507,6 +510,8 @@ def scan_nzb_season_pack(imdb_id: str, season_num: int, season_eps: List[Dict],
         season_num, None, 'episode', True, vs,
         size_bytes=_item_size_gb(sample),
         genres_raw=sample.get('genres') or '',
+        runtime_minutes=_item_runtime(sample),
+        pack_episodes=total_in_db,
     )
     if not scored_candidates:
         return None

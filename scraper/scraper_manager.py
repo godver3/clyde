@@ -73,6 +73,16 @@ class ScraperManager:
             'Newznab': scrape_newznab_instance,
         }
 
+    def get_scraper_instance_name(self, scraper_type):
+        """Configured instance name for a scraper type ('Nyaa' -> 'Nyaa_1'), or the type itself."""
+        all_scrapers = get_setting('Scrapers') or {}
+        if scraper_type in all_scrapers:
+            return scraper_type
+        for instance, settings in all_scrapers.items():
+            if isinstance(settings, dict) and settings.get('type') == scraper_type:
+                return instance
+        return scraper_type
+
     def get_scraper_settings(self, scraper_type):
         # Fetch all scraper settings
         all_scrapers = get_setting('Scrapers')
@@ -203,6 +213,11 @@ class ScraperManager:
                     if isinstance(r, dict):
                         r.setdefault('scraper_type', scraper_type)
                         r.setdefault('scraper_instance', instance)
+                        # Nyaa scrapers label results with their type ('Nyaa'), not the
+                        # instance ('Nyaa_1'), so the global and per-version scraper
+                        # priorities (looked up by the source's instance name) never applied.
+                        if scraper_type in ('Nyaa', 'OldNyaa') and str(r.get('source', '')).lower() in ('nyaa', 'oldnyaa'):
+                            r['source'] = instance
                 return instance, scraper_type, results
             except Exception as e:
                 if scraper_call_start_time > 0: # Check if timing started
@@ -225,11 +240,12 @@ class ScraperManager:
 
                     if nyaa_enabled:
                         logging.info(f"Trying Nyaa for anime episode without IMDB/TMDB ID: {title}")
-                        instance, scraper_type, results = run_scraper('Nyaa', 'Nyaa', nyaa_settings, is_translated_search)
+                        instance, scraper_type, results = run_scraper(self.get_scraper_instance_name('Nyaa'), 'Nyaa', nyaa_settings, is_translated_search)
                         if results:
                             all_results.extend(results)
                             instance_summary[instance] = {'type': scraper_type, 'count': len(results)}
-                            return all_results
+                            # Enriched like the main path, so scraper priorities apply.
+                            return self._enrich_results(all_results, instance_summary)
 
                 # Try title-based scrapers: Jackett and Zilean
                 for instance, settings in self.config.get('Scrapers', {}).items():
@@ -249,7 +265,7 @@ class ScraperManager:
                         instance_summary[instance] = {'type': scraper_type, 'count': len(results)}
 
                 self._log_scraper_report(title, year, instance_summary)
-                return all_results
+                return self._enrich_results(all_results, instance_summary)
             else:
                 # We have TMDB ID - allow TMDB-capable scrapers (Jackett, Prowlarr, AIOStreams) + title-based (Zilean)
                 logging.info(f"No IMDB ID but TMDB ID available ({tmdb_id}) - allowing TMDB-capable and title-based scrapers")
@@ -273,11 +289,11 @@ class ScraperManager:
                 future_instance_map = {}
                 try:
                     if old_nyaa_enabled:
-                        fut = executor.submit(run_scraper, 'OldNyaa', 'OldNyaa', old_nyaa_settings, is_translated_search)
+                        fut = executor.submit(run_scraper, self.get_scraper_instance_name('OldNyaa'), 'OldNyaa', old_nyaa_settings, is_translated_search)
                         anime_scraper_tasks.append(fut)
                         future_instance_map[fut] = ('OldNyaa', 'OldNyaa')
                     if nyaa_enabled:
-                        fut = executor.submit(run_scraper, 'Nyaa', 'Nyaa', nyaa_settings, is_translated_search)
+                        fut = executor.submit(run_scraper, self.get_scraper_instance_name('Nyaa'), 'Nyaa', nyaa_settings, is_translated_search)
                         anime_scraper_tasks.append(fut)
                         future_instance_map[fut] = ('Nyaa', 'Nyaa')
 
@@ -450,10 +466,8 @@ class ScraperManager:
             scraper_type = instance_to_type.get(instance_name)
             parsed_info = result.get('parsed_info', {}) # Get parsed_info once
 
-            # Add scraper priority to result (using instance_name to get the settings)
-            scraper_settings = self.config.get('Scrapers', {}).get(instance_name, {})
-            scraper_priority = scraper_settings.get('priority', 0)
-            result['scraper_priority'] = scraper_priority
+            # Scraper priority is set per version only (rank_results / dedup read
+            # it from version settings); the Scrapers page no longer sets one.
 
             if scraper_type == 'MediaFusion':
                 filename = parsed_info.get('filename')

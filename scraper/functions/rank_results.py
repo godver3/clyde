@@ -3,6 +3,7 @@ import re
 from typing import List, Dict, Any, Tuple, Optional
 from scraper.functions.similarity_checks import normalize_title
 from scraper.functions.other_functions import smart_search
+from scraper.functions.common import version_scraper_priority as _version_scraper_priority
 from fuzzywuzzy import fuzz
 
 # Function to normalize filter patterns for tracking duplicates
@@ -120,15 +121,20 @@ def rank_result_key(
     except (TypeError, ValueError):
         audio_description_penalty_setting = 10000.0
 
-    # Upgrade Hub mode: size, bitrate, country and language are irrelevant when
-    # comparing quality upgrades — they cause REMUX files to be mis-scored and
-    # produce wildly inconsistent improvement percentages across items.
+    # The foreign-language penalty and extra-audio bonus are the version's language
+    # settings, so they keep their normal strength in upgrade mode: a release without
+    # the preferred audio must not count as an upgrade over one that has it.
+    audio_language_weight = language_weight
+
+    # Upgrade Hub mode: size, bitrate, country and title-language scores are
+    # irrelevant when comparing quality upgrades — they cause REMUX files to be
+    # mis-scored and produce wildly inconsistent improvement percentages across items.
+    # (Size and bitrate limits are still enforced as hard gates by the hub.)
     if upgrade_mode:
         size_weight = 0.0
         bitrate_weight = 0.0
         country_weight = 0.0
         language_weight = 0.0
-        foreign_language_penalty_setting = 0.0
 
     # Calculate base scores
     normalized_query = normalize_title(query).lower()
@@ -470,7 +476,7 @@ def rank_result_key(
             # track as an untagged Parasite release), not a dub.
             is_original_audio = bool(original_language) and original_language.lower() in audio_languages
             if not is_multi_audio and not is_original_audio:
-                foreign_language_penalty = -foreign_language_penalty_setting * language_weight
+                foreign_language_penalty = -foreign_language_penalty_setting * audio_language_weight
                 language_reason += f" - Penalty {foreign_language_penalty:.0f} for missing preferred language '{preferred_language_lower}' (audio {audio_languages})"
         # For a title whose original language isn't the preferred one (Squid Game is 'ko'),
         # an untagged release usually has only the original audio. Untagged releases stay
@@ -486,7 +492,7 @@ def rank_result_key(
         if original_language and original_language.lower() != preferred_language_lower:
             original_lower = original_language.lower()
             other_dubs = [l for l in audio_languages if l not in (preferred_language_lower, original_lower, 'multi')]
-            full_bonus = min(_EXTRA_AUDIO_BONUS_CAP, foreign_language_penalty_setting * language_weight)
+            full_bonus = min(_EXTRA_AUDIO_BONUS_CAP, foreign_language_penalty_setting * audio_language_weight)
             if preferred_language_lower in audio_languages or (_DUAL_AUDIO_RE.search(release_tags) and not other_dubs):
                 extra_audio_bonus = full_bonus
                 language_reason += f" + Bonus {extra_audio_bonus:.0f} for extra audio on a '{original_lower}' title (audio {audio_languages})"
@@ -594,35 +600,11 @@ def rank_result_key(
         logging.info(f"Applied language code unexpected penalty: {result['language_code_unexpected_penalty']} for '{torrent_title}'")
     # --- End Language Code Penalties ---
 
-    # Get scraper priority (global)
-    scraper_priority = result.get('scraper_priority', 0)
-
-    # Get per-version scraper priority
-    version_scraper_priority = 0
-    enable_priorities = version_settings.get('enable_scraper_priorities', False)
-    if enable_priorities:
-        # Get the scraper instance name from the source field (format: "instance_name - scraper_type")
-        source_parts = result.get('source', '').split(' - ')
-        instance_name = source_parts[0] if source_parts else None
-
-        if instance_name:
-            # Try nested dict first (proper structure), then flat structure (current implementation)
-            scraper_priorities = version_settings.get('scraper_priorities', {})
-            if scraper_priorities and isinstance(scraper_priorities, dict):
-                # Nested structure: {'scraper_priorities': {'Zilean_1': 1000}}
-                version_scraper_priority = scraper_priorities.get(instance_name, 0)
-            else:
-                # Flat structure: {'Zilean_1': '1000'} - stored directly in version_settings
-                priority_value = version_settings.get(instance_name, 0)
-                # Convert string to int if needed, ignore if it's not a valid number
-                try:
-                    version_scraper_priority = int(priority_value) if priority_value else 0
-                except (ValueError, TypeError):
-                    # Not a valid number, ignore
-                    version_scraper_priority = 0
-
-            if version_scraper_priority != 0:
-                logging.info(f"Applied version scraper priority: {version_scraper_priority} for scraper '{instance_name}' to '{torrent_title}'")
+    # Get per-version scraper priority (shared with deduplicate_results)
+    version_scraper_priority = _version_scraper_priority(result, version_settings)
+    if version_scraper_priority != 0:
+        instance_name = result.get('source', '').split(' - ')[0]
+        logging.info(f"Applied version scraper priority: {version_scraper_priority} for scraper '{instance_name}' to '{torrent_title}'")
 
     # Combine scores
     total_score = (
@@ -644,7 +626,6 @@ def rank_result_key(
         extra_audio_bonus +
         audio_description_penalty +
         indexer_bonus +
-        scraper_priority +
         version_scraper_priority
     )
 
@@ -667,7 +648,13 @@ def rank_result_key(
         
         if not is_anime:
             # Regular TV show pattern matching
-            tv_indicators = re.search(r'(s\d{2}|e\d{2}|season|episode)', torrent_title, re.IGNORECASE)
+            # The parsed season/episode counts too: "1x05", "Temporada 2 Capitulo 5",
+            # "Saison 2" and Spanish "Cap.205" (converted before parsing) all parse
+            # fine but have no SxxExx in the title, and got -500 below.
+            parsed_sei = parsed_info.get('season_episode_info') or {}
+            tv_indicators = (re.search(r'(s\d{2}|e\d{2}|season|episode)', torrent_title, re.IGNORECASE)
+                             or parsed_info.get('seasons') or parsed_info.get('episodes')
+                             or parsed_sei.get('seasons') or parsed_sei.get('episodes'))
             year_range = re.search(r'\[(\d{4}).*?(\d{4})\]', torrent_title)
             
             if not tv_indicators:
@@ -821,7 +808,6 @@ def rank_result_key(
         'extra_audio_bonus': extra_audio_bonus,
         'audio_description_penalty': audio_description_penalty,
         'version_scraper_priority_score': version_scraper_priority, # Add per-version scraper priority score
-        'scraper_priority_score': scraper_priority, # Add global scraper priority score
         'total_score': round(total_score, 2)
     }
     # Add multi-pack information to the score breakdown
