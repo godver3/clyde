@@ -235,6 +235,14 @@ function _buildOutcomeTooltip(r) {
         case 'reinserted':
             lines.push('cli_mount link resolver re-triggered for this entry.');
             break;
+        case 'unused_file':
+            lines.push('This broken file is not played by any library item: its episode was already replaced.');
+            lines.push('The file was hidden on the mount; the other files of the same NZB were left alone.');
+            break;
+        case 'ambiguous':
+            lines.push('Several library items use this NZB and the broken file could not be tied to one of them.');
+            lines.push('Nothing was deleted or replaced.');
+            break;
         case 'cancelled':
             lines.push('Playback repair was cancelled manually.');
             lines.push('The item was left on its current source unless you chose Send to Wanted.');
@@ -304,9 +312,13 @@ function _usenetRenderActivity(rows, container, pagination) {
         const isCancelled = r.outcome === 'cancelled';
         const outcomeColor = isJunk ? '#888'
             : isCancelled ? '#888'
+            : r.outcome === 'unused_file' ? '#888'
+            : r.outcome === 'ambiguous' ? '#ffaa44'
             : r.outcome === 'replaced' ? '#00d4aa' : r.outcome === 'replacement_pending' ? '#ffaa44' : r.outcome === 'not_found' ? '#ffaa44' : r.outcome === 'plex_deleted' ? '#4488ff' : r.outcome === 'reinserted' ? '#a78bfa' : resolvedElsewhere ? '#00d4aa' : r.outcome === 'manual_retry' ? '#4488ff' : '#ff4444';
         const outcomeLabel = isJunk ? 'Junk'
             : isCancelled ? 'Cancelled'
+            : r.outcome === 'unused_file' ? 'Unused file'
+            : r.outcome === 'ambiguous' ? 'Skipped'
             : r.outcome === 'replaced' ? 'Replaced' : r.outcome === 'replacement_pending' ? 'Pending verification' : r.outcome === 'not_found' ? 'Not Found' : r.outcome === 'plex_deleted' ? 'Plex Deleted' : r.outcome === 'reinserted' ? 'Re-inserted' : manualRetryResolved ? 'Re-collected' : (resolvedElsewhere && r.outcome === 'manual_retry') ? 'Retry Succeeded' : (resolvedElsewhere && r.outcome === 'skipped_max_attempts') ? 'Resolved' : r.outcome === 'manual_retry' ? 'Retrying…' : r.outcome === 'skipped_max_attempts' ? 'Max Attempts' : (r.outcome || '—');
         const outcomeTooltip = _buildOutcomeTooltip(r);
         const epSub = r.season_number ? `<br><span style="font-size:11px;color:#888">S${String(r.season_number).padStart(2,'0')}E${String(r.episode_number||0).padStart(2,'0')}</span>` : '';

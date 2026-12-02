@@ -702,6 +702,76 @@ def _count_live_items_for_hash(info_hash: str) -> int:
         conn.close()
 
 
+# (job, file) pairs already logged as unused this run of the app, so a mount that
+# won't clear the record (cli_mount refuses some reasons) doesn't log every sweep.
+_unused_reported = set()
+
+
+def _same_file(stored: str, file_name: str) -> bool:
+    """filled_by_file vs the provider's broken file name (basename, no case)."""
+    if not stored or not file_name:
+        return False
+    return os.path.basename(stored).strip().lower() == os.path.basename(file_name).strip().lower()
+
+
+def _resolve_broken_file(entry: dict, info_hash: str):
+    """Pin a per-file broken report to the live row that plays that file.
+
+    Returns ('item', row) when exactly one live row of this job plays the
+    broken file, ('unused', rows) when every live row of this job has its file
+    recorded and none of them is the broken one (a leftover of a pack whose
+    episode was already replaced), or None when it can't tell (no file name,
+    no live rows, a row without filled_by_file, several rows on one file):
+    callers then keep the job-level behaviour.
+    """
+    file_name = (entry.get('file_name') or '').strip()
+    if not file_name or not info_hash:
+        return None
+    conn = get_db_connection()
+    try:
+        rows = [dict(r) for r in conn.execute(
+            "SELECT * FROM media_items WHERE filled_by_torrent_id = ? "
+            "AND state IN ('Collected','Checking','Upgrading','Adding')",
+            (f'nzb:{info_hash}',),
+        ).fetchall()]
+    except Exception as e:
+        logger.debug(f'[NZBRepair] broken-file lookup error for {info_hash}: {e}')
+        return None
+    finally:
+        conn.close()
+    if not rows:
+        return None
+    owners = [r for r in rows if _same_file(r.get('filled_by_file'), file_name)]
+    cli_id = entry.get('cli_debrid_id')
+    if cli_id:
+        exact = [r for r in owners if str(r.get('id')) == str(cli_id)]
+        if len(exact) == 1:
+            return ('item', exact[0])
+    if len(owners) == 1:
+        return ('item', owners[0])
+    if not owners and all((r.get('filled_by_file') or '').strip() for r in rows):
+        return ('unused', rows)
+    return None
+
+
+def _clear_unused_broken_file(entry: dict, entry_name: str, info_hash: str, rows: list) -> bool:
+    """Ask the mount to hide one broken file no live item plays; the job and
+    its other files stay. The id only guards against a changed registration:
+    the file's own registration when it has one, else a live row of the job."""
+    target = {
+        'entry_name': entry_name,
+        'file_name': entry.get('file_name') or '',
+        'info_hash': info_hash,
+        'cli_debrid_id': entry.get('cli_debrid_id') or rows[0].get('id'),
+        'reason': entry.get('failure_reason') or entry.get('reason') or '',
+    }
+    try:
+        return bool(acknowledge_stale_target(target))
+    except Exception as e:
+        logger.debug(f'[NZBRepair] unused-file ack error for {entry_name!r}: {e}')
+        return False
+
+
 def _find_db_item_by_info_hash(info_hash: str) -> Optional[dict]:
     """
     Look up a media_items row whose filled_by_torrent_id == 'nzb:{info_hash}'.
@@ -2385,9 +2455,35 @@ def _run_repair_inner(triggered_by: str = 'scheduled', version_override: str = N
                             playback_target['cli_debrid_id'], info_hash,
                         )
             elif info_hash:
-                single = _find_db_item_by_info_hash(info_hash)
-                if single:
-                    db_items = [single]
+                # Per-file reports (health check) name the broken file: pin it to the
+                # row that plays it, so a pack or a duplicate row isn't "ambiguous" and
+                # a lone remaining row isn't repaired for another episode's file.
+                pinned = _resolve_broken_file(entry, info_hash)
+                if pinned and pinned[0] == 'unused':
+                    _file = entry.get('file_name') or ''
+                    cleared = _clear_unused_broken_file(entry, entry_name, info_hash, pinned[1])
+                    logger.info(
+                        f'[NZBRepair] {entry_name!r} — broken file {_file!r} is not played by any of the '
+                        f'{len(pinned[1])} live item(s) on this job; '
+                        + ('hid it on the mount' if cleared else 'leaving it (mount did not accept the clear)')
+                    )
+                    _key = (info_hash, _file)
+                    if _key not in _unused_reported:
+                        _unused_reported.add(_key)
+                        log_repair_activity(
+                            broken_nzb_id=info_hash,
+                            broken_nzb_title=f'{entry_name} — {_file}' if _file else entry_name,
+                            outcome='unused_file',
+                            triggered_by=triggered_by,
+                        )
+                    summary['unused_files'] = summary.get('unused_files', 0) + 1
+                    continue
+                if pinned:
+                    db_items = [pinned[1]]
+                else:
+                    single = _find_db_item_by_info_hash(info_hash)
+                    if single:
+                        db_items = [single]
 
             # Fuzzy fallback only when hash is not authoritative (nzbdav sets hash_is_authoritative)
             if not playback_target and not db_items and entry_name and not entry.get('hash_is_authoritative'):
