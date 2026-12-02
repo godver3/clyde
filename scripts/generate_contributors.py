@@ -4,6 +4,7 @@
 Usage:
     python scripts/generate_contributors.py --ref origin/dev
     python scripts/generate_contributors.py --ref origin/dev --out static/data/contributors.json
+    python scripts/generate_contributors.py --ref HEAD --include-pr 619   # release PR not merged yet
 
 The released app has no .git directory, so the result is committed and shipped
 as a snapshot. Re-run this before a release to refresh it. The output is
@@ -20,6 +21,7 @@ import json
 import re
 import subprocess
 import sys
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -359,6 +361,22 @@ def fetch_github_prs(repo):
     return prs
 
 
+def fetch_open_pr(repo, number):
+    """One PR that isn't merged yet (the release PR the snapshot ships in),
+    counted as merged now by the repo owner, who merges releases. None when it
+    is already merged (fetch_github_prs counts it) or closed."""
+    out = subprocess.run(
+        ["gh", "pr", "view", str(number), "--repo", repo, "--json", "state,author"],
+        check=True, capture_output=True, text=True,
+    ).stdout
+    pr = json.loads(out)
+    if pr.get("state") != "OPEN":
+        return None
+    now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    return {"merged_at": now, "author": (pr.get("author") or {}).get("login") or None,
+            "merged_by": repo.split("/", 1)[0]}
+
+
 def build(ref, commits=None, prs=None):
     """Build the full document. `commits` (iterable of read_log dicts) is injectable for tests.
 
@@ -450,8 +468,16 @@ def main(argv=None):
     ap.add_argument("--out", default=str(DEFAULT_OUT), help="output JSON path")
     ap.add_argument("--github", default="godver3/clyde",
                     help="owner/repo to read merged PRs from with the gh CLI; '' to count local merge commits instead")
+    ap.add_argument("--include-pr", type=int, action="append", default=[], metavar="N",
+                    help="also count this open PR as merged now (the release PR, e.g. 619); repeatable")
     args = ap.parse_args(argv)
     prs = fetch_github_prs(args.github) if args.github else None
+    if prs is not None:
+        for n in args.include_pr:
+            extra = fetch_open_pr(args.github, n)
+            if extra:
+                prs.append(extra)
+                print("Counting open PR #%d (by %s) as merged" % (n, extra["author"]))
     data = build(args.ref, prs=prs)
     if prs is not None:
         print("Merged PRs from GitHub %s: %d" % (args.github, len(prs)))
