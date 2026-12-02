@@ -13,6 +13,7 @@ import uuid
 import ntplib
 from utilities.log_redaction import RedactingFormatter
 from utilities.settings import get_setting
+from debrid.base import has_status
 
 
 class MaintenanceTasks:
@@ -36,47 +37,189 @@ class MaintenanceTasks:
         from utilities.trakt_auth_cleanup import reset_trakt_auth
         reset_trakt_auth()
 
+    # Un-sent notifications are retried on later runs, but not forever: after this
+    # many failed runs or this many hours a notification is dropped with an error
+    # log. Tracked per notification, so one appended after earlier failures is not
+    # dropped with the old batch.
+    NOTIFICATION_MAX_FAILED_RUNS = 5
+    NOTIFICATION_MAX_AGE_HOURS = 24
+
+    @staticmethod
+    def _notification_attempt_key(note):
+        """Stable id for one notification's retry bookkeeping: a hash of its
+        content, so a restored entry keeps its count across runs while a
+        notification appended later starts fresh."""
+        import hashlib
+        import json
+        try:
+            blob = json.dumps(note, sort_keys=True, default=str)
+        except Exception:
+            blob = repr(note)
+        return hashlib.sha1(blob.encode('utf-8', 'replace')).hexdigest()
+
     def task_send_notifications(self):
+        import json
+        from database import database_writing
+
         db_content_dir = os.environ.get('USER_DB_CONTENT', '/user/db_content/')
         notifications_file = Path(db_content_dir) / "collected_notifications.pkl"
-        
+        attempts_file = notifications_file.with_name("collected_notifications.attempts.json")
+        # Producers (add_to_collected_notifications) read-append-write the live file
+        # under this lock; every rename/overwrite of it here must hold it too.
+        lock = database_writing._collected_notifications_lock
+
+        def _read_notifications(path):
+            with open(path, "rb") as f:
+                data = pickle.load(f)
+            return data if isinstance(data, list) else []
+
+        def _restore(notifications_to_restore, write_path):
+            """Fold un-sent notifications back into the live file without
+            clobbering anything appended since the file was claimed."""
+            with lock:
+                merged = list(notifications_to_restore)
+                try:
+                    if notifications_file.exists():
+                        merged += _read_notifications(notifications_file)
+                except Exception as e_existing:
+                    logging.warning(f"Could not read live notifications file while restoring; overwriting it: {e_existing}")
+                with open(write_path, "wb") as f:
+                    pickle.dump(merged, f)
+                write_path.replace(notifications_file)
+
+        def _load_attempts():
+            """Per-notification send-failure bookkeeping: {entry key: {count, first_failed}}."""
+            try:
+                with open(attempts_file, "r") as f:
+                    data = json.load(f)
+                return data if isinstance(data, dict) else {}
+            except Exception:
+                return {}
+
+        def _clear_attempts():
+            try:
+                attempts_file.unlink()
+            except FileNotFoundError:
+                pass
+            except OSError as e_attempts:
+                logging.debug(f"Could not remove notification attempts file: {e_attempts}")
+
+        # Recover processing files orphaned by a crash between the atomic claim
+        # and the send, so those notifications are not stranded.
+        for orphan in sorted(notifications_file.parent.glob(f"{notifications_file.stem}.*.tmp")):
+            # Only files left by a crash: a run still sending its batch (e.g. an old
+            # executor finishing during a reinitialize) has a fresh claim file, and
+            # restoring that one would send the batch twice.
+            try:
+                if time.time() - orphan.stat().st_mtime < 600:
+                    continue
+            except OSError:
+                continue
+            try:
+                orphan_notifications = _read_notifications(orphan)
+            except Exception as e_orphan:
+                logging.error(f"Error reading orphaned notifications file ({orphan}): {e_orphan}. Discarding file.")
+                try:
+                    orphan.unlink()
+                except OSError as e_unlink:
+                    logging.error(f"Failed to remove orphaned notifications file {orphan}: {e_unlink}")
+                continue
+            try:
+                _restore(orphan_notifications, orphan)
+                logging.info(f"Restored {len(orphan_notifications)} notification(s) orphaned by an earlier run ({orphan.name}).")
+            except Exception as e_restore_orphan:
+                logging.error(f"Failed to restore orphaned notifications file {orphan}: {e_restore_orphan}")
+
         if not notifications_file.exists():
             return
 
-        # Generate a unique temporary filename in the same directory
+        # Claim the file atomically (under the producers' lock, so an in-flight
+        # append is not split across the rename). It is only deleted after a
+        # successful send, so a failure or crash never loses notifications.
         unique_suffix = f".{uuid.uuid4()}.tmp"
         temp_notifications_file = notifications_file.with_suffix(unique_suffix)
-
         try:
-            # Atomically move the file for processing
-            notifications_file.rename(temp_notifications_file)
+            with lock:
+                notifications_file.rename(temp_notifications_file)
         except FileNotFoundError:
             logging.debug("Notifications file disappeared before processing, another worker likely picked it up.")
             return
 
-        notifications = []
         try:
-            with open(temp_notifications_file, "rb") as f:
-                notifications = pickle.load(f)
+            notifications = _read_notifications(temp_notifications_file)
         except (pickle.UnpicklingError, EOFError, FileNotFoundError) as pe:
             logging.error(f"Error reading notifications pickle file ({temp_notifications_file}): {pe}. Discarding file.")
         except Exception as e_read:
             logging.error(f"Error processing unique temp file read ({temp_notifications_file}): {e_read}", exc_info=True)
-        finally:
-            # Always attempt to clean up the temporary file
-            try:
-                temp_notifications_file.unlink()
-            except OSError as e_unlink:
-                logging.error(f"Failed to remove processed temp notification file {temp_notifications_file}: {e_unlink}")
+        else:
+            sent = True
+            if notifications:
+                try:
+                    from routes.notifications import get_enabled_notifications
+                    send_notifications(notifications, get_enabled_notifications())
+                    logging.info(f"Sent {len(notifications)} notifications.")
+                except Exception as e_send:
+                    logging.error(f"Error sending notifications: {str(e_send)}", exc_info=True)
+                    sent = False
+            if sent:
+                _clear_attempts()
+                try:
+                    temp_notifications_file.unlink()
+                except OSError as e_unlink:
+                    logging.error(f"Failed to remove processed temp notification file {temp_notifications_file}: {e_unlink}")
+            else:
+                # Attempts are tracked per notification: only entries that
+                # individually reach the limit are dropped, so a notification
+                # appended after earlier failures is not dropped with the old batch.
+                attempts = _load_attempts()
+                now = time.time()
+                kept = []
+                kept_attempts = {}
+                dropped = 0
+                for note in notifications:
+                    key = self._notification_attempt_key(note)
+                    previous = attempts.get(key) or {}
+                    try:
+                        count = int(previous.get('count', 0)) + 1
+                        first_failed = float(previous.get('first_failed', now))
+                    except (TypeError, ValueError):
+                        count, first_failed = 1, now
+                    age_hours = (now - first_failed) / 3600.0
+                    if count >= self.NOTIFICATION_MAX_FAILED_RUNS or age_hours >= self.NOTIFICATION_MAX_AGE_HOURS:
+                        dropped += 1
+                        continue
+                    kept_attempts[key] = {'count': count, 'first_failed': first_failed}
+                    kept.append(note)
+                if dropped:
+                    logging.error(
+                        f"Dropping {dropped} notification(s) after {self.NOTIFICATION_MAX_FAILED_RUNS} failed send run(s) "
+                        f"or {self.NOTIFICATION_MAX_AGE_HOURS}h; they will not be retried."
+                    )
+                if not kept:
+                    _clear_attempts()
+                    try:
+                        temp_notifications_file.unlink()
+                    except OSError as e_unlink:
+                        logging.error(f"Failed to remove dropped notification file {temp_notifications_file}: {e_unlink}")
+                else:
+                    try:
+                        with open(attempts_file, "w") as f:
+                            json.dump(kept_attempts, f)
+                    except Exception as e_attempts:
+                        logging.warning(f"Could not record notification send attempts: {e_attempts}")
+                    # Put the un-sent notifications back so the next run retries them.
+                    try:
+                        _restore(kept, temp_notifications_file)
+                        logging.info(f"Restored {len(kept)} un-sent notification(s) for the next run.")
+                    except Exception as e_restore:
+                        logging.error(f"Failed to restore un-sent notifications to {notifications_file}: {e_restore}")
+            return
 
-        if notifications:
-            try:
-                from routes.notifications import get_enabled_notifications
-                send_notifications(notifications, get_enabled_notifications())
-                logging.info(f"Sent {len(notifications)} notifications.")
-
-            except Exception as e_send:
-                logging.error(f"Error sending notifications: {str(e_send)}", exc_info=True)
+        # Unreadable claimed file: discard it rather than blocking future runs.
+        try:
+            temp_notifications_file.unlink()
+        except OSError as e_unlink:
+            logging.error(f"Failed to remove unreadable temp notification file {temp_notifications_file}: {e_unlink}")
 
     def task_sync_time(self):
         """Check system clock against NTP and log any significant offset.
@@ -236,6 +379,11 @@ class MaintenanceTasks:
         conn = get_db_connection()
         cursor = conn.cursor()
         reconciled_count = 0
+        # Debrid/Plex/filesystem side effects found while the transaction is open are
+        # collected here and run only after conn.commit(): they can take many seconds
+        # (debrid retries, Plex calls) and must not hold the sqlite write lock, and a
+        # rollback must not leave them already done.
+        _recon_effects = []
         deleted_count_filepath = 0 # Renamed for clarity
         deleted_count_semantic = 0 # For the new deduplication step
         now_str = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
@@ -250,7 +398,13 @@ class MaintenanceTasks:
             cursor.execute("""
                 SELECT
                     c.id as checking_id, c.title as checking_title, c.type as checking_type, c.filled_by_file,
-                    m.id as matching_id, m.title as matching_title, m.state as matching_state, m.type as matching_type
+                    c.season_number as checking_season_number, c.episode_number as checking_episode_number,
+                    c.location_on_disk as checking_location_on_disk, c.collected_at as checking_collected_at,
+                    c.content_source as checking_content_source, c.manual_replace as checking_manual_replace,
+                    m.manual_replace as matching_manual_replace,
+                    m.id as matching_id, m.title as matching_title, m.state as matching_state, m.type as matching_type,
+                    m.season_number as matching_season_number, m.episode_number as matching_episode_number,
+                    m.location_on_disk as matching_location_on_disk, m.collected_at as matching_collected_at
                 FROM media_items c
                 JOIN media_items m ON c.filled_by_file = m.filled_by_file AND c.id != m.id
                   AND c.type = m.type
@@ -267,8 +421,75 @@ class MaintenanceTasks:
 
             items_to_update = []
             items_to_delete_filepath = set()
+            checking_dupes_to_delete = set()
+
+            def _pair_decision(pair):
+                """What one pair implies for its Checking row:
+                'delete_checking'  — the matching row holds the shared file and the
+                                     Checking row is a redundant same-episode copy
+                'collect_checking' — the matching row holds the shared pack file of
+                                     another episode: coalesce, keep the holder
+                'promote'          — old path: the Checking row becomes Collected
+                                     and the matching row is deleted
+                The row that actually holds the file (location_on_disk / collected_at
+                set) must be the one kept: deleting it as the "duplicate" loses the
+                file metadata. When the matching row holds the file and the Checking
+                row does not, the Checking row is the redundant copy — verify that
+                before promoting it.
+                Only a Collected/Upgrading row really holds the file: a row sent back to
+                Wanted/Sleeping can keep stale location_on_disk/collected_at values.
+                A user's own re-request / manual replace is the copy they asked for: keep
+                the old promote-Checking path for it (the replace cleanup then handles the
+                old row) instead of dropping the replacement as a redundant duplicate.
+                """
+                checking_user_initiated = (
+                    pair['checking_content_source'] in ('content_requester', 'Magnet_Assigner')
+                    or bool(pair['checking_manual_replace']) or bool(pair['matching_manual_replace'])
+                )
+                matching_holds_file = (not checking_user_initiated
+                                       and pair['matching_state'] in ('Collected', 'Upgrading')
+                                       and bool(pair['matching_location_on_disk'] or pair['matching_collected_at']))
+                checking_holds_file = bool(pair['checking_location_on_disk'] or pair['checking_collected_at'])
+                if matching_holds_file and not checking_holds_file:
+                    same_episode = (pair['checking_season_number'] == pair['matching_season_number']
+                                    and pair['checking_episode_number'] == pair['matching_episode_number'])
+                    return 'delete_checking' if same_episode else 'collect_checking'
+                return 'promote'
+
+            # One Checking row can pair with several matching rows over the same
+            # shared file. Decide the row once: a file-holder pair outranks the
+            # promote path — otherwise the row ends up promoted to Collected next
+            # to the real holder, and the matching rows only its promote pairs
+            # condemned are deleted as "true duplicates" of a row that is itself
+            # being deleted.
+            checking_ids_file_holder_wins = {
+                pair['checking_id'] for pair in reconciliation_pairs
+                if _pair_decision(pair) == 'delete_checking'
+            }
 
             for pair in reconciliation_pairs:
+                decision = _pair_decision(pair)
+                if pair['checking_id'] in checking_ids_file_holder_wins:
+                    if decision == 'delete_checking' and pair['checking_id'] not in checking_dupes_to_delete:
+                        reconciliation_logger.info(
+                            f"File-based Reconciliation Found: shared file '{pair['filled_by_file']}'\n"
+                            f"  - Keeping (holds the file): ID={pair['matching_id']}, Title='{pair['matching_title']}', State={pair['matching_state']}, Type={pair['matching_type']}\n"
+                            f"  - Deleting (redundant Checking entry): ID={pair['checking_id']}, Title='{pair['checking_title']}', Type={pair['checking_type']}"
+                        )
+                        checking_dupes_to_delete.add(pair['checking_id'])
+                    # This row's other pairs are moot: it is a redundant copy of the
+                    # file holder, so they neither promote it nor delete their match.
+                    continue
+                if decision == 'collect_checking':
+                    # Different episode of the same pack file: coalesce the Checking
+                    # row onto the shared file and keep the file-holder untouched.
+                    reconciliation_logger.info(
+                        f"File-based Reconciliation Found: shared file '{pair['filled_by_file']}'\n"
+                        f"  - Keeping (holds the file): ID={pair['matching_id']}, Title='{pair['matching_title']}', State={pair['matching_state']}, Type={pair['matching_type']}\n"
+                        f"  - Marking Collected (Checking pack sibling): ID={pair['checking_id']}, Title='{pair['checking_title']}', Type={pair['checking_type']}"
+                    )
+                    items_to_update.append(pair['checking_id'])
+                    continue
                 reconciliation_logger.info(
                     f"File-based Reconciliation Found: shared file '{pair['filled_by_file']}'\n"
                     f"  - Keeping (was Checking, now Collected): ID={pair['checking_id']}, Title='{pair['checking_title']}', Type={pair['checking_type']}\n"
@@ -324,6 +545,15 @@ class MaintenanceTasks:
                         deleted_count_filepath = cursor.rowcount
                         reconciliation_logger.info(f"Deleted {deleted_count_filepath} true duplicate items (file-based reconciliation). IDs: {true_dupes}")
 
+            if checking_dupes_to_delete:
+                # Checking rows whose shared file is held by the kept matching row.
+                dupe_checking_ids = list(checking_dupes_to_delete - set(items_to_update) - items_to_delete_filepath)
+                if dupe_checking_ids:
+                    delete_sql_checking_dupes = f"DELETE FROM media_items WHERE id IN ({','.join(['?']*len(dupe_checking_ids))})"
+                    cursor.execute(delete_sql_checking_dupes, dupe_checking_ids)
+                    deleted_count_filepath += cursor.rowcount
+                    reconciliation_logger.info(f"Deleted {cursor.rowcount} redundant 'Checking' duplicates (matching entry holds the file). IDs: {dupe_checking_ids}")
+
             # --- Step 1b: Replace Season/Movie cleanup ---
             # Periodic backstop for the same manual_replace=1 cleanup that
             # handle_state_change() -> replace_cleanup_after_collect() already runs
@@ -337,7 +567,8 @@ class MaintenanceTasks:
             if items_to_update:
                 try:
                     promoted_rows = cursor.execute(
-                        f"SELECT id, type, imdb_id, season_number, episode_number, filled_by_torrent_id, version "
+                        f"SELECT id, type, imdb_id, season_number, episode_number, filled_by_torrent_id, version, "
+                        f"location_on_disk, original_path_for_symlink "
                         f"FROM media_items WHERE id IN ({','.join(['?']*len(items_to_update))})",
                         items_to_update
                     ).fetchall()
@@ -362,7 +593,7 @@ class MaintenanceTasks:
                                 get_usenet_client().remove_nzb(old_torrent_id[4:])
                                 logging.info(f"[{log_tag}] Removed old NZB job {old_torrent_id} for replaced item {old_id}")
                             except Exception as _nzb_err:
-                                if '404' in str(_nzb_err):
+                                if has_status(_nzb_err, 404):
                                     logging.debug(f"[{log_tag}] Old NZB job {old_torrent_id} already removed (404)")
                                 else:
                                     logging.error(f"[{log_tag}] Failed to remove old NZB job {old_torrent_id}: {_nzb_err}")
@@ -371,10 +602,33 @@ class MaintenanceTasks:
                                 _debrid_prov.remove_torrent(old_torrent_id, removal_reason=removal_reason)
                                 logging.info(f"[{log_tag}] Removed debrid torrent {old_torrent_id} for replaced item {old_id}")
                             except Exception as _debrid_err:
-                                if '404' in str(_debrid_err):
+                                if has_status(_debrid_err, 404):
                                     logging.debug(f"[{log_tag}] Old torrent {old_torrent_id} already removed (404)")
                                 else:
                                     logging.error(f"[{log_tag}] Failed to remove torrent {old_torrent_id}: {_debrid_err}")
+
+                    def _recon_norm(path):
+                        return _os_recon.path.normpath(str(path)) if path else None
+
+                    # Files the promoted (replacement) rows use right now. A template without
+                    # {original_filename} puts the replacement at the old symlink path, and a
+                    # re-grab can reuse the old mount file; unlinking those would delete the
+                    # replacement itself (same guard as utilities/post_processing.py).
+                    _recon_live_paths = set()
+                    for _pr in promoted_rows:
+                        for _col in ('location_on_disk', 'original_path_for_symlink'):
+                            _np = _recon_norm(_pr[_col])
+                            if _np:
+                                _recon_live_paths.add(_np)
+
+                    def _recon_plex_remove(log_tag, old_id, title, path, ep_title):
+                        try:
+                            if not remove_file_from_plex(title or '', path, ep_title):
+                                logging.warning(f"[{log_tag}] Direct Plex removal failed for item {old_id}, will scan+empty trash")
+                            else:
+                                logging.info(f"[{log_tag}] Removed item {old_id} from Plex")
+                        except Exception as _plex_err:
+                            logging.warning(f"[{log_tag}] Plex removal error for item {old_id}: {_plex_err}")
 
                     def _recon_unlink_old_files(old_row, log_tag, old_id):
                         """Directly unlink the old symlink and original mount file - the DB-row
@@ -385,6 +639,12 @@ class MaintenanceTasks:
                             return
                         location_on_disk = old_row['location_on_disk']
                         original_path = old_row['original_path_for_symlink']
+                        if _recon_norm(location_on_disk) in _recon_live_paths:
+                            logging.info(f"[{log_tag}] Keeping {location_on_disk}: the replacement for item {old_id} uses the same path")
+                            location_on_disk = None
+                        if _recon_norm(original_path) in _recon_live_paths:
+                            logging.info(f"[{log_tag}] Keeping {original_path}: the replacement for item {old_id} uses the same file")
+                            original_path = None
                         try:
                             if location_on_disk and _os_recon.path.islink(location_on_disk):
                                 _os_recon.unlink(location_on_disk)
@@ -446,21 +706,15 @@ class MaintenanceTasks:
                                 if _sibs:
                                     logging.info(f"[{log_tag}] Skipping debrid removal of {old_torrent_id} for replaced item {old_id} — {_sibs} sibling(s) still active")
                                 else:
-                                    _recon_remove_old_provider_entry(old_torrent_id, removal_reason, log_tag, old_id)
+                                    _recon_effects.append(lambda a=(old_torrent_id, removal_reason, log_tag, old_id): _recon_remove_old_provider_entry(*a))
                             if old_id not in items_to_delete_filepath and old_id not in items_to_update:
                                 # Plex removal
                                 _old_path = old_item['location_on_disk'] or old_item['filled_by_file']
                                 if _old_path:
                                     _ep_title = old_item['episode_title'] if promoted['type'] == 'episode' else None
-                                    try:
-                                        if not remove_file_from_plex(old_item['title'] or '', _old_path, _ep_title):
-                                            logging.warning(f"[{log_tag}] Direct Plex removal failed for item {old_id}, will scan+empty trash")
-                                        else:
-                                            logging.info(f"[{log_tag}] Removed item {old_id} from Plex")
-                                    except Exception as _plex_err:
-                                        logging.warning(f"[{log_tag}] Plex removal error for item {old_id}: {_plex_err}")
+                                    _recon_effects.append(lambda a=(log_tag, old_id, old_item['title'], _old_path, _ep_title): _recon_plex_remove(*a))
                                     _recon_plex_paths.add(_os_recon.path.dirname(_old_path))
-                                _recon_unlink_old_files(old_item, log_tag, old_id)
+                                _recon_effects.append(lambda a=(old_item, log_tag, old_id): _recon_unlink_old_files(*a))
                                 ids_to_delete_replace.add(old_id)
                                 logging.info(f"[{log_tag}] Queued old {entry_label} entry {old_id} for deletion after replacement")
 
@@ -509,19 +763,13 @@ class MaintenanceTasks:
                                             if _sw_sibs:
                                                 logging.info(f"[REPLACE_SEASON] Skipping debrid removal of {_st} for stale item {_sid} — {_sw_sibs} sibling(s) still active")
                                             else:
-                                                _recon_remove_old_provider_entry(_st, 'Replaced by new season pack', 'REPLACE_SEASON', _sid)
+                                                _recon_effects.append(lambda a=(_st, 'Replaced by new season pack', 'REPLACE_SEASON', _sid): _recon_remove_old_provider_entry(*a))
                                         _sw_path = _sr['location_on_disk'] or _sr['filled_by_file']
                                         if _sw_path:
-                                            try:
-                                                if not remove_file_from_plex(_sr['title'] or '', _sw_path, _sr['episode_title']):
-                                                    logging.warning(f"[REPLACE_SEASON] Direct Plex removal failed for stale item {_sid}")
-                                                else:
-                                                    logging.info(f"[REPLACE_SEASON] Removed stale item {_sid} from Plex")
-                                            except Exception as _pe:
-                                                logging.warning(f"[REPLACE_SEASON] Plex removal error for stale item {_sid}: {_pe}")
+                                            _recon_effects.append(lambda a=('REPLACE_SEASON', _sid, _sr['title'], _sw_path, _sr['episode_title']): _recon_plex_remove(*a))
                                             _recon_plex_paths.add(_os_recon.path.dirname(_sw_path))
                                             _recon_section_types.add('show')
-                                        _recon_unlink_old_files(_sr, 'REPLACE_SEASON', _sid)
+                                        _recon_effects.append(lambda a=(_sr, 'REPLACE_SEASON', _sid): _recon_unlink_old_files(*a))
                                         ids_to_delete_replace.add(_sid)
                                         logging.info(f"[REPLACE_SEASON] Queued stale episode {_sid} for deletion (broader sweep)")
                         elif _sw_info['type'] == 'movie':
@@ -554,19 +802,13 @@ class MaintenanceTasks:
                                         if _sw_sibs:
                                             logging.info(f"[REPLACE_MOVIE] Skipping debrid removal of {_st} for stale item {_sid} — {_sw_sibs} sibling(s) still active")
                                         else:
-                                            _recon_remove_old_provider_entry(_st, 'Replaced by new movie torrent', 'REPLACE_MOVIE', _sid)
+                                            _recon_effects.append(lambda a=(_st, 'Replaced by new movie torrent', 'REPLACE_MOVIE', _sid): _recon_remove_old_provider_entry(*a))
                                     _sw_path = _sr['location_on_disk'] or _sr['filled_by_file']
                                     if _sw_path:
-                                        try:
-                                            if not remove_file_from_plex(_sr['title'] or '', _sw_path, None):
-                                                logging.warning(f"[REPLACE_MOVIE] Direct Plex removal failed for stale item {_sid}")
-                                            else:
-                                                logging.info(f"[REPLACE_MOVIE] Removed stale item {_sid} from Plex")
-                                        except Exception as _pe:
-                                            logging.warning(f"[REPLACE_MOVIE] Plex removal error for stale item {_sid}: {_pe}")
+                                        _recon_effects.append(lambda a=('REPLACE_MOVIE', _sid, _sr['title'], _sw_path, None): _recon_plex_remove(*a))
                                         _recon_plex_paths.add(_os_recon.path.dirname(_sw_path))
                                         _recon_section_types.add('movie')
-                                    _recon_unlink_old_files(_sr, 'REPLACE_MOVIE', _sid)
+                                    _recon_effects.append(lambda a=(_sr, 'REPLACE_MOVIE', _sid): _recon_unlink_old_files(*a))
                                     ids_to_delete_replace.add(_sid)
                                     logging.info(f"[REPLACE_MOVIE] Queued stale movie {_sid} for deletion (broader sweep)")
 
@@ -579,17 +821,21 @@ class MaintenanceTasks:
                         deleted_count_replace = cursor.rowcount
                         logging.info(f"[REPLACE] Deleted {deleted_count_replace} replaced/stale entries. IDs: {_ids_list}")
 
-                    # Scan & empty Plex trash for all affected paths
+                    # Scan & empty Plex trash for all affected paths (after the commit)
                     if _recon_plex_paths:
-                        try:
-                            _sec_type = 'show' if 'show' in _recon_section_types and 'movie' not in _recon_section_types else \
-                                        'movie' if 'movie' in _recon_section_types and 'show' not in _recon_section_types else None
-                            scan_and_empty_plex_trash(paths=list(_recon_plex_paths), section_type=_sec_type)
-                            logging.info(f"[REPLACE] Triggered Plex scan+empty trash for paths: {list(_recon_plex_paths)}")
-                        except Exception as _scan_err:
-                            logging.warning(f"[REPLACE] Plex scan+empty trash failed: {_scan_err}")
+                        def _recon_scan_trash(_paths=list(_recon_plex_paths), _types=set(_recon_section_types)):
+                            try:
+                                _sec_type = 'show' if 'show' in _types and 'movie' not in _types else \
+                                            'movie' if 'movie' in _types and 'show' not in _types else None
+                                scan_and_empty_plex_trash(paths=_paths, section_type=_sec_type)
+                                logging.info(f"[REPLACE] Triggered Plex scan+empty trash for paths: {_paths}")
+                            except Exception as _scan_err:
+                                logging.warning(f"[REPLACE] Plex scan+empty trash failed: {_scan_err}")
+                        _recon_effects.append(_recon_scan_trash)
 
                 except Exception as _replace_err:
+                    # Rows may not have been deleted, so don't act on the half-collected cleanup.
+                    _recon_effects.clear()
                     logging.error(f"[REPLACE] Error in reconciliation replace hook: {_replace_err}")
             # --- End Step 1b ---
 
@@ -713,7 +959,7 @@ class MaintenanceTasks:
             reconciliation_logger.info("Starting semantic deduplication for 'Wanted', 'Scraping', 'Unreleased' items (IMDB ID, S/E, Version - with '*' trimmed from version)...")
             
             cursor.execute("""
-                SELECT id, imdb_id, season_number, episode_number, version, state, type, title
+                SELECT id, imdb_id, season_number, episode_number, version, state, type, title, content_source
                 FROM media_items
                 WHERE state IN ('Wanted', 'Scraping', 'Unreleased')
                   AND imdb_id IS NOT NULL
@@ -742,18 +988,28 @@ class MaintenanceTasks:
                 processed_groups[group_key].append(item) # Store original item for logging/details
 
             state_priority = {'Scraping': 0, 'Wanted': 1, 'Unreleased': 2}
+            # User-initiated adds (Request button / content_requester, manual
+            # Magnet_Assigner) are an explicit request for a second/replacement copy
+            # and are never deleted as duplicates — the same exemption
+            # queues/wanted_queue.py and database/wanted_items.py apply.
+            user_initiated_sources = ('content_requester', 'Magnet_Assigner')
 
             for group_key, items_in_group in processed_groups.items():
                 if len(items_in_group) > 1:
-                    # Sort items: by state priority, then by ID (smallest ID is older)
-                    items_in_group.sort(key=lambda x: (state_priority.get(x['state'], 99), x['id']))
-                    
+                    # Sort items: by state priority, user-initiated adds first, then by ID (smallest ID is older)
+                    items_in_group.sort(key=lambda x: (
+                        state_priority.get(x['state'], 99),
+                        0 if x.get('content_source') in user_initiated_sources else 1,
+                        x['id']))
+
                     item_to_keep = items_in_group[0]
-                    ids_in_group_to_delete = [i['id'] for i in items_in_group[1:]]
+                    items_to_delete_group = [i for i in items_in_group[1:]
+                                             if i.get('content_source') not in user_initiated_sources]
+                    ids_in_group_to_delete = [i['id'] for i in items_to_delete_group]
 
                     if ids_in_group_to_delete:
                         # Log with original version for clarity, but mention grouping logic
-                        deleted_titles_log = [f"ID:{i['id']} '{i['title']}' (State:{i['state']}, OrigV:'{i['version']}')" for i in items_in_group[1:]]
+                        deleted_titles_log = [f"ID:{i['id']} '{i['title']}' (State:{i['state']}, OrigV:'{i['version']}')" for i in items_to_delete_group]
                         group_key_log = (group_key[0], group_key[1], group_key[2], group_key[3]) # imdb, trimmed_version, s, e
                         reconciliation_logger.info(
                             f"Semantic Deduplication for group (key: {group_key_log}):\n"
@@ -776,6 +1032,10 @@ class MaintenanceTasks:
             # with the same imdb_id + season + episode + version (ignoring * suffix).
             # This cleans up duplicates created by Plex scan inserting Default* Collected rows
             # while the original Default Wanted row still exists.
+            # User-initiated adds (content_requester / Magnet_Assigner) are exempt: they are
+            # an explicit request for a second/replacement copy and must be allowed to scrape
+            # and collect their own file (same exemption as queues/wanted_queue.py and
+            # database/wanted_items.py).
             deleted_count_collected_dup = 0
             try:
                 cursor.execute("""
@@ -783,6 +1043,7 @@ class MaintenanceTasks:
                     WHERE state IN ('Wanted', 'Scraping', 'Unreleased')
                       AND imdb_id IS NOT NULL
                       AND (ghostlisted IS NULL OR ghostlisted = 0)
+                      AND (content_source IS NULL OR content_source NOT IN ('content_requester', 'Magnet_Assigner'))
                       AND EXISTS (
                           SELECT 1 FROM media_items c
                           WHERE c.state = 'Collected'
@@ -801,6 +1062,13 @@ class MaintenanceTasks:
                 reconciliation_logger.error(f"Collected-dup cleanup error: {_cd_err}")
 
             conn.commit()
+
+            # The rows are committed (write lock released); now do the slow side effects.
+            for _effect in _recon_effects:
+                try:
+                    _effect()
+                except Exception as _effect_err:
+                    logging.error(f"[REPLACE] Post-commit cleanup step failed: {_effect_err}")
 
             log_parts = []
             if reconciled_count > 0:

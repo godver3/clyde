@@ -16,6 +16,9 @@ from utilities.junk_symlink_audit import classify_junk
         "[TRAILER].mp4",
         "(sample).avi",
         "Movie.2020-Sample-1080p.mkv",
+        # Scene sample with a "sample-" prefix (The League S03E01, 2026-11-29)
+        "sample-the.league.s03e01.the.lockout.extended.1080p.bluray.x264-deimos.mkv",
+        "sample-movie.title.2019.1080p.bluray.x264-grp.mkv",
     ],
 )
 def test_is_unwanted_file_detects_real_extras(name):
@@ -30,6 +33,8 @@ def test_is_unwanted_file_detects_real_extras(name):
         "Show.S01E08.1080p-GROUP - 02.mkv",
         "Show.S14E01.German.DL.1080p.WEB.h264-WvF.mkv",
         "downsampled.release.1080p.mkv",
+        "Sample.Size.S01E01.1080p.WEB.mkv",   # a show titled "Sample ..." (dot, not "sample-")
+        "Sample Size S01E01 1080p.mkv",
     ],
 )
 def test_is_unwanted_file_ignores_title_words_and_non_junk_names(name):

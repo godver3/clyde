@@ -10,6 +10,7 @@ import asyncio
 import math
 import json
 
+from ..base import has_status
 from ..base import DebridProvider, TooManyDownloadsError, ProviderUnavailableError, TorrentAdditionError, is_provider_fault
 from ..common import (
     extract_hash_from_magnet,
@@ -268,7 +269,16 @@ class RealDebridProvider(DebridProvider):
                 continue
                 
             logging.debug(f"{log_prefix} Extracted hash: {hash_value}")
-            
+
+            # Real-Debrid refused this hash with 451 (it removed the content for
+            # legal reasons), which never changes. Skip it for Real-Debrid without
+            # an API call; other providers in the chain may still serve it, so it
+            # stays off the install-wide not-wanted list.
+            if rd_blocked_hashes.is_blocked(hash_value):
+                logging.info(f"{log_prefix} Real-Debrid has blocked this hash (451) - skipping on Real-Debrid")
+                results[hash_value] = None
+                continue
+
             # Check PhalanxDB cache first if enabled and not skipped
             phalanx_cache_hit = False
             try:
@@ -298,7 +308,7 @@ class RealDebridProvider(DebridProvider):
                         torrent_id = self.add_torrent(magnet_link if magnet_link and magnet_link.startswith('magnet:') else None, temp_file_path)
                         break  # Success, exit retry loop
                     except ProviderUnavailableError as e:
-                        if "429" in str(e) and retry_attempt < max_retries - 1:
+                        if has_status(e, 429) and retry_attempt < max_retries - 1:
                             wait_time = retry_delay * (2 ** retry_attempt)  # Exponential backoff
                             logging.warning(f"{log_prefix} Rate limit (429) hit when adding torrent. Waiting {wait_time}s before retry {retry_attempt + 1}/{max_retries}.")
                             time.sleep(wait_time)
@@ -340,7 +350,7 @@ class RealDebridProvider(DebridProvider):
                         info = self.get_torrent_info(torrent_id)
                         break  # Success, exit retry loop
                     except ProviderUnavailableError as e:
-                        if "429" in str(e) and retry_attempt < max_retries - 1:
+                        if has_status(e, 429) and retry_attempt < max_retries - 1:
                             wait_time = retry_delay * (2 ** retry_attempt)  # Exponential backoff
                             logging.warning(f"{log_prefix} Rate limit (429) hit when getting torrent info. Waiting {wait_time}s before retry {retry_attempt + 1}/{max_retries}.")
                             time.sleep(wait_time)
@@ -515,10 +525,10 @@ class RealDebridProvider(DebridProvider):
             if not hash_value:
                 logging.error("Could not extract hash from magnet link or torrent file")
 
-            # RD refused this hash with 451 recently: answer the same way without
-            # another addMagnet call (each one counts toward RD's rate limit).
+            # RD refused this hash with 451: answer the same way without another
+            # addMagnet call (each one counts toward RD's rate limit).
             if hash_value and rd_blocked_hashes.is_blocked(hash_value):
-                logging.info(f"Real-Debrid blocked hash {hash_value} with 451 recently - not re-adding")
+                logging.info(f"Real-Debrid has blocked hash {hash_value} (451) - not re-adding")
                 raise ProviderUnavailableError("Request failed: 451 Client Error: Unavailable For Legal Reasons (remembered)")
 
             # Handle torrent file upload
@@ -857,7 +867,7 @@ class RealDebridProvider(DebridProvider):
             return info
             
         except Exception as e:
-            if "404" in str(e):
+            if has_status(e, 404):
                 # Torrent not found in Real-Debrid
                 self.update_status(torrent_id, TorrentStatus.REMOVED)
                 # Try to get hash from our cache to mark as removed
@@ -1058,6 +1068,7 @@ class RealDebridProvider(DebridProvider):
             max_retries = 3
             retry_delay = 5  # Start with 5 seconds delay
             removal_successful = False
+            no_response = False
 
             logging.info(f"Attempting to remove torrent {torrent_id} from Real-Debrid (reason: {removal_reason})")
 
@@ -1065,8 +1076,14 @@ class RealDebridProvider(DebridProvider):
                 try:
                     # Use the api_key property
                     result = make_request('DELETE', f'/torrents/delete/{torrent_id}', self.api_key)
-                    # Check if the request was successful (either None for backward compatibility or success dict)
-                    if result is None or (isinstance(result, dict) and result.get('success')):
+                    # make_request returns None once its own retries are exhausted
+                    # (429/503/network), which means the DELETE did NOT happen. A
+                    # real 204 comes back as a success dict, and a 404 (already
+                    # gone) arrives as a ProviderUnavailableError handled below.
+                    if result is None:
+                        no_response = True
+                        break  # make_request already retried; don't compound the waits
+                    if isinstance(result, dict) and result.get('success'):
                         removal_successful = True
                         logging.info(f"Successfully removed torrent {torrent_id} from Real-Debrid (attempt {retry_attempt + 1})")
                         break  # Success, exit retry loop
@@ -1075,11 +1092,11 @@ class RealDebridProvider(DebridProvider):
                         logging.error(f"Unexpected response format from DELETE request: {result}")
                         raise ProviderUnavailableError(f"Unexpected response format: {result}")
                 except ProviderUnavailableError as e:
-                    if "429" in str(e) and retry_attempt < max_retries - 1:
+                    if has_status(e, 429) and retry_attempt < max_retries - 1:
                         wait_time = retry_delay * (2 ** retry_attempt)  # Exponential backoff
                         logging.warning(f"Rate limit (429) hit when removing torrent {torrent_id}. Waiting {wait_time}s before retry {retry_attempt + 1}/{max_retries}.")
                         time.sleep(wait_time)
-                    elif "404" in str(e):
+                    elif has_status(e, 404):
                         # Torrent already not found, consider as successful removal
                         removal_successful = True
                         break
@@ -1089,8 +1106,16 @@ class RealDebridProvider(DebridProvider):
                         raise  # Re-raise the error
 
             if not removal_successful:
-                logging.error(f"Failed to remove torrent {torrent_id} after {max_retries} attempts")
-                raise ProviderUnavailableError(f"Failed to remove torrent {torrent_id} after {max_retries} attempts")
+                if no_response:
+                    # The "429" marker is deliberate: callers (stalled handling,
+                    # upgrade cleanup) treat it as "abort and retry later", which is
+                    # right for exhausted retries (rate limit or outage).
+                    msg = (f"Failed to remove torrent {torrent_id}: no response after retries "
+                           f"(HTTP 429/503 or network error)")
+                else:
+                    msg = f"Failed to remove torrent {torrent_id} after {max_retries} attempts"
+                logging.error(msg)
+                raise ProviderUnavailableError(msg)
 
             # PHASE 1: Verification removed - trust DELETE response for speed
             # PHASE 4: Fetch hash AFTER successful deletion (deferred, only if needed for tracking)
@@ -1123,7 +1148,7 @@ class RealDebridProvider(DebridProvider):
         except ProviderUnavailableError:
             raise
         except Exception as e:
-            if "404" in str(e):
+            if has_status(e, 404):
                 logging.warning(f"Torrent {torrent_id} already removed from Real-Debrid")
                 # Still try to update tracking if we have the hash
                 if hash_value:

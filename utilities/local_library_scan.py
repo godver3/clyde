@@ -17,6 +17,7 @@ from database.database_reading import get_all_media_items, get_media_item_by_id,
 from scraper.functions.ptt_parser import parse_with_ptt
 from concurrent.futures import ThreadPoolExecutor, TimeoutError
 from utilities.paths import safe_realpath
+from debrid.base import has_status
 
 # Check MediaInfo availability at module load (optional dependency)
 _MEDIAINFO_AVAILABLE = False
@@ -1148,7 +1149,16 @@ def _additional_video_files(all_video_files: List[str], primary_file: str) -> Li
     """
     from debrid.common.utils import is_unwanted_file
     others = [f for f in all_video_files if f != primary_file]
-    skipped = [f for f in others if is_unwanted_file(os.path.basename(f))]
+    primary_stem = os.path.splitext(os.path.basename(primary_file or ''))[0].lower()
+
+    def _is_sample_of_primary(path):
+        # "sample-<primary name>" / "<primary name>-sample" (any of - . _ space):
+        # the release's own sample, whatever the title words look like.
+        stem = os.path.splitext(os.path.basename(path))[0].lower()
+        stripped = re.sub(r'^sample[-._ ]+|[-._ ]+sample$', '', stem)
+        return bool(primary_stem) and stripped != stem and stripped == primary_stem
+
+    skipped = [f for f in others if is_unwanted_file(os.path.basename(f)) or _is_sample_of_primary(f)]
     if skipped:
         logging.info(f"[MultiFile] Skipping sample/trailer file(s): {[os.path.basename(f) for f in skipped]}")
     return [f for f in others if f not in skipped]
@@ -2123,7 +2133,7 @@ def check_local_file_for_item(item: Dict[str, Any], is_webhook: bool = False, ex
                             removal_successful = True
                         except Exception as remove_err:
                             # Check if it's a 404 (Not Found), which might mean it was already deleted
-                            if '404' in str(remove_err):
+                            if has_status(remove_err, 404):
                                 logging.warning(f"[UPGRADE] Old torrent {old_torrent_id} not found on debrid (likely already removed). Proceeding.")
                                 removal_successful = True
                             else:

@@ -38,6 +38,16 @@ _PROVIDER_FAULT_HTTP_CODES = {401, 403, 408, 429, 451}
 _PROVIDER_FAULT_MARKERS = ('temporarily unavailable', 'temporary', 'timed out', 'timeout',
                            'connection', 'too_many', 'too many')
 
+
+def has_status(err, code) -> bool:
+    """True when an error (or its text) carries HTTP status `code` as a number of
+    its own: "404 Client Error", "HTTP 429/503". A plain substring test also
+    matched ids inside the message ("Failed to remove torrent 1404077"), which
+    turned a failed delete into "already gone". Neighbouring letters disqualify
+    a match too: "AB404CD" or "f429e" is an id, not a status."""
+    import re
+    return re.search(rf'(?<![A-Za-z0-9]){int(code)}(?![A-Za-z0-9])', str(err or '')) is not None
+
 def is_provider_fault(exc: BaseException) -> bool:
     """True when a cache-check/add error says the provider can't serve the hash
     right now (451 legal block, rate limit, outage, auth, account full) rather

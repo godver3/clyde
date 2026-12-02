@@ -154,6 +154,7 @@ function _debridRenderActivity(rows, container, pagination) {
             : r.outcome === 'replaced' ? '#00d4aa'
             : r.outcome === 'reinserted' ? '#a78bfa'
             : r.outcome === 'not_found'  ? '#ffaa44'
+            : r.outcome === 'unused_file' ? '#888'
             : r.outcome === 'ambiguous' || r.outcome === 'kept_shared' ? '#ffaa44'
             : '#ff4444';
         const outcomeLabel = isJunk ? 'Junk'
@@ -162,6 +163,7 @@ function _debridRenderActivity(rows, container, pagination) {
             : r.outcome === 'not_found'  ? 'Not Found'
             : r.outcome === 'ambiguous'  ? 'Skipped'
             : r.outcome === 'kept_shared' ? 'Pack kept'
+            : r.outcome === 'unused_file' ? 'Unused file'
             : (r.outcome || '—');
         const outcomeTooltip = _buildOutcomeTooltip(r);
         const epSub = r.season_number
@@ -354,11 +356,12 @@ async function debridFixSingle(idx, btn) {
                 info_hash: infoHash,
                 action: action,
                 broken_files: item.broken_files || [],
+                job_id: item.job_id || '',
             })
         });
         const d = await r.json();
         const outcome = d.result && d.result.outcome;
-        if (d.success && (outcome === 'replaced' || outcome === 'reinserted')) {
+        if (d.success && (outcome === 'replaced' || outcome === 'reinserted' || outcome === 'unused_file')) {
             btn.textContent = '✓';
             btn.style.color = '#4caf50';
             setTimeout(() => debridViewBroken(), 2000);

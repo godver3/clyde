@@ -324,9 +324,10 @@ class QueueManager:
                                  if queue.contains_item_id(item_id):
                                      logging.warning(f"Item {item_id} found in {queue_name}Queue despite DB state '{current_state}'. Returning '{queue_name}'.")
                                      return queue_name
-                             # If still not found after checking temporary queues
-                             logging.error(f"Item {item_id} state is '{current_state}' but not found in any likely queue after fallback check.")
-                             return None # Or return current_state cautiously?
+                         # Only after every queue was checked (the return used to sit inside the loop,
+                         # so only the first queue in dict order was ever looked at).
+                         logging.error(f"Item {item_id} state is '{current_state}' but not found in any likely queue after fallback check.")
+                         return None # Or return current_state cautiously?
                 elif current_state:
                      logging.warning(f"Item {item_id} has state '{current_state}' in DB, which does not correspond to a known queue.")
                      return None # State exists but no matching queue

@@ -95,6 +95,7 @@ class TestContract(_Base):
         self.assertEqual(list(nz.iter_queue_jobs()), [])
         self.assertEqual(nz.find_job_hash_by_name('x'), '')
         self.assertIsNone(nz.list_repair_health())
+        self.assertIsNone(nz.get_entry_health('x'))
         self.assertFalse(nz.run_health_scan('torrent'))
 
     def test_supports_probes_undeclared_clients(self):

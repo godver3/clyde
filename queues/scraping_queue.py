@@ -201,6 +201,32 @@ class ScrapingQueue:
                 return item
         return None
 
+    @staticmethod
+    def _find_inflight_sibling(item):
+        """ID of another row for the same episode/version that is in Adding or
+        Checking, else None. Raises on DB errors; callers decide how to degrade."""
+        if item.get('type') != 'episode':
+            return None
+        imdb_id = item.get('imdb_id')
+        season = item.get('season_number')
+        episode = item.get('episode_number')
+        if not imdb_id or season is None or episode is None:
+            return None
+        version = (item.get('version') or 'Default').rstrip('*')
+        from database import get_db_connection
+        conn = get_db_connection()
+        try:
+            row = conn.execute(
+                "SELECT id FROM media_items "
+                "WHERE imdb_id=? AND season_number=? AND episode_number=? "
+                "AND type='episode' AND state IN ('Adding','Checking') "
+                "AND REPLACE(version,'*','')=? AND id!=?",
+                (imdb_id, season, episode, version, item['id'])
+            ).fetchone()
+        finally:
+            conn.close()
+        return row[0] if row else None
+
     def update(self):
         """Synchronize the in-memory queue with the database state."""
         from database import get_all_media_items
@@ -565,6 +591,22 @@ class ScrapingQueue:
                 pass
             # --- END: Check if related item is in Adding Queue ---
 
+            # A sibling row for this very episode already in Adding/Checking: scraping
+            # now would only end in "already in-flight" below and bounce the item to
+            # Wanted for a full re-scrape every minute. Defer it instead.
+            try:
+                _inflight_id = self._find_inflight_sibling(item_to_process)
+            except Exception as _inf_pre_err:
+                logging.debug(f"[ScrapingQueue] Pre-scrape in-flight check failed: {_inf_pre_err}")
+                _inflight_id = None
+            if _inflight_id is not None:
+                logging.debug(
+                    f"Deferring {item_identifier} for {self.DEFER_SECONDS}s - same episode "
+                    f"already in-flight as ID {_inflight_id} (Adding/Checking)"
+                )
+                self._deferred_until[item_id_being_processed] = time.monotonic() + self.DEFER_SECONDS
+                return True
+
             try:
                 if str(item_id_being_processed) == DEBUG_ITEM_ID:
                     # logging.info(f"[DEBUG_ITEM_{DEBUG_ITEM_ID}] Entering main try block for scraping. Item details: EarlyRelease={item_to_process.get('early_release', False)}, ContentSource={item_to_process.get('content_source')}, ReleaseDate='{item_to_process.get('release_date')}'")
@@ -663,7 +705,12 @@ class ScrapingQueue:
                         # Calculate other pending episodes for the show *once*
                         other_pending_episodes = []
                         if show_metadata: # Only check if we have metadata
-                            all_items_for_show = get_all_media_items(imdb_id=item_to_process['imdb_id'])
+                            all_items_for_show = get_all_media_items(
+                                imdb_id=item_to_process['imdb_id'],
+                                media_type='episode',
+                                state=["Wanted", "Scraping"],
+                                columns=['id', 'type', 'state'],
+                            )
                             other_pending_episodes = [
                                 ep for ep in all_items_for_show
                                 if ep.get('type') == 'episode' # Ensure it's an episode
@@ -1348,7 +1395,15 @@ class ScrapingQueue:
                         # If so, this is a duplicate — delete the DB entry entirely rather than adding to queue.
                         _nzb_url_check = best_result.get('nzb_url') or best_result.get('magnet') or ''
                         _is_duplicate = False
-                        if _nzb_url_check and item_to_process.get('type') == 'episode':
+                        # A user's own re-request (Request page, Magnet Assigner), a manual
+                        # replace or an upgrade asks for this copy on purpose (e.g. to replace a
+                        # broken file): never drop it as a duplicate of the Collected row.
+                        _user_initiated = (
+                            item_to_process.get('content_source') in ('content_requester', 'Magnet_Assigner')
+                            or bool(item_to_process.get('manual_replace'))
+                            or bool(item_to_process.get('upgrading'))
+                        )
+                        if _nzb_url_check and item_to_process.get('type') == 'episode' and not _user_initiated:
                             try:
                                 from database import get_db_connection as _gdb_sc
                                 _conn_sc = _gdb_sc()
@@ -1357,18 +1412,20 @@ class ScrapingQueue:
                                         "SELECT id FROM media_items "
                                         "WHERE imdb_id=? AND season_number=? AND episode_number=? "
                                         "AND type='episode' AND state='Collected' "
-                                        "AND filled_by_magnet=?",
+                                        "AND filled_by_magnet=? "
+                                        "AND REPLACE(COALESCE(version,''),'*','')=?",
                                         (item_to_process.get('imdb_id'),
                                          item_to_process.get('season_number'),
                                          item_to_process.get('episode_number'),
-                                         _nzb_url_check)
+                                         _nzb_url_check,
+                                         (item_to_process.get('version') or '').rstrip('*'))
                                     ).fetchone()
                                 finally:
                                     _conn_sc.close()
                                 if _dup:
                                     logging.info(f"[ScrapingQueue] {item_identifier} already Collected with same NZB URL — deleting duplicate DB entry {item_to_process['id']}")
-                                    from database.database_writing import update_media_item_state
-                                    update_media_item_state(item_to_process['id'], 'Collected')
+                                    from database.database_writing import remove_from_media_items
+                                    remove_from_media_items(item_to_process['id'])
                                     self.remove_item(item_to_process)
                                     processed_successfully_or_moved = True
                                     processed_count += 1
@@ -1382,37 +1439,23 @@ class ScrapingQueue:
                         # Block submitting a second NZB for the same episode already in Adding/Checking.
                         # This prevents two different files for the same episode being submitted simultaneously
                         # (e.g. a season pack and an individual episode NZB both in-flight at once).
-                        if item_to_process.get('type') == 'episode':
-                            _inf_imdb = item_to_process.get('imdb_id')
-                            _inf_sn = item_to_process.get('season_number')
-                            _inf_en = item_to_process.get('episode_number')
-                            _inf_ver = (item_to_process.get('version') or 'Default').rstrip('*')
-                            if _inf_imdb and _inf_sn is not None and _inf_en is not None:
-                                try:
-                                    from database import get_db_connection as _gdb_inf
-                                    _conn_inf = _gdb_inf()
-                                    try:
-                                        _inflight = _conn_inf.execute(
-                                            "SELECT id FROM media_items "
-                                            "WHERE imdb_id=? AND season_number=? AND episode_number=? "
-                                            "AND type='episode' AND state IN ('Adding','Checking') "
-                                            "AND REPLACE(version,'*','')=? AND id!=?",
-                                            (_inf_imdb, _inf_sn, _inf_en, _inf_ver, item_to_process['id'])
-                                        ).fetchone()
-                                    finally:
-                                        _conn_inf.close()
-                                    if _inflight:
-                                        logging.warning(
-                                            f"[ScrapingQueue] {item_identifier} already in-flight as ID {_inflight[0]} "
-                                            f"(Adding/Checking, same imdb/season/episode/version) — sending back to Wanted to avoid duplicate NZB"
-                                        )
-                                        queue_manager.move_to_wanted(item_to_process, "Scraping")
-                                        self.remove_item(item_to_process)
-                                        processed_successfully_or_moved = True
-                                        processed_count += 1
-                                        return True
-                                except Exception as _inf_err:
-                                    logging.debug(f"[ScrapingQueue] In-flight dedup check failed: {_inf_err}")
+                        # Same check as before scraping, re-run because Adding/Checking can pick
+                        # up a sibling while this item was being scraped.
+                        try:
+                            _inflight_id = self._find_inflight_sibling(item_to_process)
+                        except Exception as _inf_err:
+                            logging.debug(f"[ScrapingQueue] In-flight dedup check failed: {_inf_err}")
+                            _inflight_id = None
+                        if _inflight_id is not None:
+                            logging.warning(
+                                f"[ScrapingQueue] {item_identifier} already in-flight as ID {_inflight_id} "
+                                f"(Adding/Checking, same imdb/season/episode/version) — sending back to Wanted to avoid duplicate NZB"
+                            )
+                            queue_manager.move_to_wanted(item_to_process, "Scraping")
+                            self.remove_item(item_to_process)
+                            processed_successfully_or_moved = True
+                            processed_count += 1
+                            return True
 
                         logging.info(f"Moving {item_identifier} to Adding queue with {len(filtered_results)} results")
                         try:

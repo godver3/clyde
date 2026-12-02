@@ -479,7 +479,7 @@ class SchedulingMixin:
         # below needs the same _jobstores_lock shutdown() already holds — calling it here
         # during a reinit deadlocks task_heartbeat against reinitialize() forever, which is
         # exactly what made adding/deleting a content source "take forever".
-        if not getattr(self, '_reinitializing', False):
+        if not getattr(self, '_reinitializing', False) and not getattr(self, '_stopping', False):
             try:
                 _scheduled_job_ids = {job.id for job in self.scheduler.get_jobs()}
                 for _task_name in ('Scraping', 'Adding', 'Checking', 'Wanted'):

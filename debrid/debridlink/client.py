@@ -27,6 +27,7 @@ from ..status import TorrentFetchStatus, TorrentInfoStatus, TorrentStatus
 from .api import get_api_key, get_all_torrents, make_request
 from .exceptions import DebridLinkAuthError
 from utilities.settings import get_setting
+from ..base import has_status
 
 logger = logging.getLogger(__name__)
 
@@ -525,20 +526,25 @@ class DebridLinkProvider(DebridProvider):
     # ── Remove ───────────────────────────────────────────────────────────────
 
     def remove_torrent(self, torrent_id: str, removal_reason: Optional[str] = None) -> bool:
+        """DELETE /seedbox/{id}/remove
+
+        Returns True once the torrent is gone (including "already gone"). Any
+        other failure raises ProviderUnavailableError, like Real-Debrid and
+        AllDebrid, so callers never report a removal that did not happen."""
         try:
             make_request('DELETE', f'/seedbox/{torrent_id}/remove', self.api_key)
-            # Clean internal caches
-            self._cached_torrent_ids = {h: tid for h, tid in self._cached_torrent_ids.items()
-                                        if tid != torrent_id}
-            self._all_torrent_ids    = {h: tid for h, tid in self._all_torrent_ids.items()
-                                        if tid != torrent_id}
-            logger.info(f"Debrid-Link torrent {torrent_id} deleted ({removal_reason})")
-            return True
-        except ProviderUnavailableError:
-            return False
         except Exception as e:
-            logger.error(f"Debrid-Link remove_torrent error for {torrent_id}: {e}")
-            return False
+            err = str(e).lower()
+            if not (has_status(err, 404) or 'notfound' in err or 'not found' in err or 'not_found' in err):
+                logger.error(f"Debrid-Link remove_torrent error for {torrent_id}: {e}")
+                raise ProviderUnavailableError(f"Debrid-Link delete of {torrent_id} failed: {e}") from e
+        # Clean internal caches
+        self._cached_torrent_ids = {h: tid for h, tid in self._cached_torrent_ids.items()
+                                    if tid != torrent_id}
+        self._all_torrent_ids    = {h: tid for h, tid in self._all_torrent_ids.items()
+                                    if tid != torrent_id}
+        logger.info(f"Debrid-Link torrent {torrent_id} deleted ({removal_reason})")
+        return True
 
     # ── List ─────────────────────────────────────────────────────────────────
 

@@ -2913,3 +2913,19 @@ body[data-theme="tangerine"] .cast-header h3 {
     color: rgba(232, 232, 232, 0.55);
     padding-top: 4px;
 }
+
+/* Version modal fits the screen: long lists (Specific Seasons, many versions) scroll inside the body
+   and the Request/Cancel footer stays visible on phones. */
+.version-modal-content {
+    max-height: calc(100vh - 32px);
+    max-height: calc(100dvh - 32px);
+    display: flex;
+    flex-direction: column;
+}
+.version-modal-content > .dialog-body {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+}
+.version-modal-content > .dialog-footer { flex-shrink: 0; }

@@ -493,6 +493,32 @@ class ProgramRunner(SchedulingMixin, TaskControlMixin, ContentSourceTasks, Conne
             self._initializing = False # Ensure initializing is false after attempt.
 
 
+    _STOP_INFLIGHT_WAIT_SECONDS = 30
+    _REINIT_INFLIGHT_WAIT_SECONDS = 30
+
+    def _inflight_job_ids(self, queue_only=False):
+        with self._running_task_lock:
+            ids = set(self.currently_executing_tasks)
+        if queue_only:
+            ids = {jid for jid in ids if task_registry.executor_for(jid) == 'queue'}
+        return ids
+
+    def _wait_for_inflight_jobs(self, timeout, reason, queue_only=False):
+        """Wait (bounded) for running scheduler jobs to finish; True if none are left.
+
+        Must be called with no APScheduler lock and not scheduler_lock held, since
+        the jobs being waited on may need either."""
+        deadline = time.monotonic() + timeout
+        while True:
+            pending = self._inflight_job_ids(queue_only)
+            if not pending:
+                return True
+            if time.monotonic() >= deadline:
+                logging.warning(f"ProgramRunner {reason}: {len(pending)} job(s) still running after "
+                                f"{timeout}s: {sorted(pending)}")
+                return False
+            time.sleep(0.1)
+
     def stop(self):
         # Check if already fully stopped and not in the process of stopping
         if not self._running and not self._initializing and not self._stopping:
@@ -515,7 +541,14 @@ class ProgramRunner(SchedulingMixin, TaskControlMixin, ContentSourceTasks, Conne
                 try:
                     logging.info("Attempting to shut down APScheduler...")
                     if self.scheduler.running:
-                        self.scheduler.shutdown(wait=True)
+                        # shutdown(wait=True) waits for running jobs while holding
+                        # APScheduler's _jobstores_lock, which a job calling
+                        # scheduler.get_jobs() (heartbeat watchdog, pause_queue,
+                        # schedule snapshots) needs - a deadlock. Stop the scheduler
+                        # without waiting, then wait for the jobs ourselves with no
+                        # APScheduler lock held.
+                        self.scheduler.shutdown(wait=False)
+                        self._wait_for_inflight_jobs(self._STOP_INFLIGHT_WAIT_SECONDS, "stop")
                         logging.info("APScheduler shut down successfully.")
                     else:
                         logging.info("APScheduler was not running when stop was called.")
@@ -813,6 +846,11 @@ class ProgramRunner(SchedulingMixin, TaskControlMixin, ContentSourceTasks, Conne
                     # to completion on their own threads, detached from this call.
                     self.scheduler.shutdown(wait=False)
                     logging.info("Scheduler stopped.")
+
+            # Queue jobs that were mid-run keep going on the old executor. Starting
+            # the new scheduler now would run a second copy of the same queue
+            # processing, so wait (bounded, and outside every lock the jobs may need).
+            self._wait_for_inflight_jobs(self._REINIT_INFLIGHT_WAIT_SECONDS, "reinitialize", queue_only=True)
 
             self._initialized_runner_attributes = False
             self.__init__() # Re-runs init, including scheduling initial tasks

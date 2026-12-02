@@ -10,6 +10,7 @@ import time
 from routes.debrid_manager_routes import (
     debrid_manager_bp,
 )
+from routes.models import admin_or_admin_token_required
 
 
 def _http_error(status):
@@ -61,6 +62,7 @@ def usenet_repair_activity():
 
 
 @debrid_manager_bp.route('/api/usenet/repair/activity/clear', methods=['POST'])
+@admin_or_admin_token_required
 def usenet_repair_activity_clear():
     """Clear the NZB repair activity log."""
     try:
@@ -134,6 +136,7 @@ def repair_scan_runs():
 
 
 @debrid_manager_bp.route('/api/repair/scan/control', methods=['POST'])
+@admin_or_admin_token_required
 def repair_scan_control():
     data = request.get_json(silent=True)
     action = data.get('action') if isinstance(data, dict) else None
@@ -175,6 +178,7 @@ def usenet_scan_status():
 
 
 @debrid_manager_bp.route('/api/usenet/repair/health_scan', methods=['POST'])
+@admin_or_admin_token_required
 def usenet_trigger_health_scan():
     """Trigger a health scan for NZB entries. ?full=true scans all, default scans unchecked only."""
     try:
@@ -189,6 +193,7 @@ def usenet_trigger_health_scan():
 
 
 @debrid_manager_bp.route('/api/usenet/repair/stop', methods=['POST'])
+@admin_or_admin_token_required
 def usenet_stop_health_scan():
     """Stop a running NZB health scan in cli_mount."""
     try:
@@ -220,6 +225,7 @@ def usenet_broken_items():
 
 
 @debrid_manager_bp.route('/api/usenet/repair/fix_single', methods=['POST'])
+@admin_or_admin_token_required
 def usenet_fix_single():
     """Repair a single broken entry by entry_name."""
     try:
@@ -237,6 +243,7 @@ def usenet_fix_single():
 
 
 @debrid_manager_bp.route('/api/usenet/repair/retry_exhausted', methods=['POST'])
+@admin_or_admin_token_required
 def usenet_retry_exhausted():
     """Manually retry an item stuck at skipped_max_attempts: clean up the dead
     entry, blacklist it, and move the item back to Wanted for a fresh scrape."""
@@ -267,6 +274,7 @@ def usenet_repair_in_flight():
 
 
 @debrid_manager_bp.route('/api/usenet/repair/cancel', methods=['POST'])
+@admin_or_admin_token_required
 def usenet_repair_cancel():
     """Cancel an in-flight playback repair. action=cancel|wanted."""
     try:
@@ -284,6 +292,7 @@ def usenet_repair_cancel():
 
 
 @debrid_manager_bp.route('/api/usenet/repair/run', methods=['POST'])
+@admin_or_admin_token_required
 def usenet_run_repair():
     """Kick off a repair run in background. Accepts optional version_override in JSON body."""
     global _repair_thread, _repair_progress
@@ -327,6 +336,7 @@ def usenet_repair_progress():
 
 
 @debrid_manager_bp.route('/api/usenet/repair/delete_all_broken', methods=['POST'])
+@admin_or_admin_token_required
 def usenet_delete_all_broken():
     """Delete all broken NZBs from cli_mount, Plex, and reset CLI DB items to Wanted."""
     try:
@@ -398,6 +408,7 @@ def usenet_repair_settings_get():
 
 
 @debrid_manager_bp.route('/api/usenet/repair/settings', methods=['POST'])
+@admin_or_admin_token_required
 def usenet_repair_settings_save():
     try:
         from usenet.repair_engine import set_repair_version
@@ -441,6 +452,7 @@ def debrid_repair_activity():
 
 
 @debrid_manager_bp.route('/api/debrid/repair/activity/clear', methods=['POST'])
+@admin_or_admin_token_required
 def debrid_repair_activity_clear():
     """Clear the debrid repair activity log. Shares the nzb_repair_activity
     table with the NZB log, scoped by the same broken_nzb_id prefix the
@@ -475,6 +487,7 @@ def debrid_scan_status():
 
 
 @debrid_manager_bp.route('/api/debrid/repair/health_scan', methods=['POST'])
+@admin_or_admin_token_required
 def debrid_trigger_health_scan():
     """Trigger a health scan for torrent entries. ?full=true scans all, default scans unchecked only."""
     try:
@@ -489,6 +502,7 @@ def debrid_trigger_health_scan():
 
 
 @debrid_manager_bp.route('/api/debrid/repair/stop', methods=['POST'])
+@admin_or_admin_token_required
 def debrid_stop_health_scan():
     """Stop a running torrent health scan in cli_mount."""
     try:
@@ -518,6 +532,7 @@ def debrid_broken_items():
 
 
 @debrid_manager_bp.route('/api/debrid/repair/fix_single', methods=['POST'])
+@admin_or_admin_token_required
 def debrid_fix_single():
     """Repair a single broken debrid entry. action: 'reinsert' | 'replace'."""
     try:
@@ -545,6 +560,7 @@ def debrid_fix_single():
                 entry_name, info_hash,
                 version_override=version_override,
                 broken_files=broken_files,
+                job_id=(body.get('job_id') or '').strip(),
             )
         return jsonify(success=True, result=result)
     except Exception as e:
@@ -553,6 +569,7 @@ def debrid_fix_single():
 
 
 @debrid_manager_bp.route('/api/debrid/repair/run', methods=['POST'])
+@admin_or_admin_token_required
 def debrid_run_repair():
     """Kick off a debrid repair run in background."""
     global _debrid_repair_thread, _debrid_repair_progress
@@ -604,6 +621,7 @@ def debrid_repair_progress():
 
 
 @debrid_manager_bp.route('/api/debrid/repair/clear_bad_flags', methods=['POST'])
+@admin_or_admin_token_required
 def debrid_clear_bad_flags():
     """Clear Bad=true flag on all cli_mount torrent entries by calling the sync endpoint.
     This recovers entries that cli_mount marked as bad after failed repair attempts."""
@@ -646,6 +664,7 @@ def debrid_clear_bad_flags():
 
 
 @debrid_manager_bp.route('/api/debrid/repair/delete_ghost_entries', methods=['POST'])
+@admin_or_admin_token_required
 def debrid_delete_ghost_entries():
     """Delete all ghost entries from cli_mount's repair health records."""
     try:
@@ -659,6 +678,7 @@ def debrid_delete_ghost_entries():
 
 
 @debrid_manager_bp.route('/api/debrid/repair/delete_ghost_single', methods=['POST'])
+@admin_or_admin_token_required
 def debrid_delete_ghost_single():
     """Delete a single ghost health record by entry name."""
     try:
@@ -681,6 +701,7 @@ def debrid_delete_ghost_single():
 
 
 @debrid_manager_bp.route('/api/debrid/repair/delete_all_broken', methods=['POST'])
+@admin_or_admin_token_required
 def debrid_delete_all_broken():
     """Delete all broken torrent entries from cli_mount, Plex, and reset CLI DB items to Wanted."""
     try:

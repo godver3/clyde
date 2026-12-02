@@ -82,6 +82,7 @@ Automatically backs up the full list of torrents in your debrid account to JSON 
 *   **Save:** Saves retention interval settings.
 *   **Run Now:** Triggers a backup immediately regardless of schedule. Promotion to older slots also occurs on each run if the slots are due for rotation.
 *   **Backup Slots panel (right column):** Shows the current state of each slot — when it was captured, how many torrents it contains, file size on disk, and a Restore button to re-add all torrents from that snapshot. Restoring skips hashes already present in your account, so it is safe to run against a live account.
+*   **Restore to another provider:** pick the target provider and a backup file; **Dry Run** shows what would be added. **Cached torrents only** skips torrents the provider doesn't have cached, so nothing starts downloading. Debrid-Link can't check its cache without adding a torrent, so each one is added and removed again straight away if it isn't ready; the result shows how many weren't cached.
 
 **Debrid Cleanup**
 
@@ -98,6 +99,17 @@ Automatically removes unwanted torrents from your debrid account based on config
 **Activity panel (right column):** A live feed of recent backup and cleanup operations, showing timestamps, what action was taken, and outcome (torrents backed up, items deleted, etc.).
 
 ---
+
+**Repair tabs (cli_mount / Health & Repair): Nightly Repair Scan**
+
+Shown when a repair window is set under **Settings → Library & Files → Repairs**. Inside the window Clyde re-checks your mount files one at a time (never-checked first, then oldest), repairs broken ones, and carries on the next night where it stopped. Setting a window switches off the Automation tasks **Scheduled repair scan** and **Repair broken debrid files**; clearing it switches them back. Repairs you start by hand, and usenet files that break during playback, still run any time; broken debrid files wait for the window. The window uses the home-screen timezone (Settings → Performance & Logging → **Timezone Override**).
+
+*   **Window and status:** your window and whether a scan is running now.
+*   **Library coverage:** how much of the library has been checked and the date of the oldest check.
+*   **History:** one row per night with start/end, files checked, broken, left, and how it ended (window closed, whole library checked, paused, skipped, stopped, error).
+*   **Pause tonight / Resume:** pausing stops after the current file; nothing else is paused. Resume carries on while the window is open.
+*   **Skip tonight / Skip next window:** skips just that night (undo is possible until the window opens). Pauses and skips survive a restart.
+*   On the usenet tab it sits above In-Flight Repairs. The built-in mount used for debrid only also gets a **Health & Repair** tab with this section. cli_mount's own repair page only lists full scans, so look here for nightly checks.
 
 **Audit Tab**
 

@@ -20,6 +20,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import List, Optional
 from utilities.settings import get_setting
+from debrid.base import has_status
 
 # State priority mapping (lower number = higher priority = keep)
 STATE_PRIORITY = {
@@ -2039,7 +2040,7 @@ class DeletionManager:
                         logging.info(f"[DEBRID_REMOVAL] Successfully removed torrent {torrent_id} from debrid provider")
                     except Exception as e:
                         error_msg = str(e)
-                        if '404' in error_msg or 'Not Found' in error_msg:
+                        if has_status(error_msg, 404) or 'Not Found' in error_msg:
                             logging.info(f"[DEBRID_REMOVAL] Torrent {torrent_id} already removed from debrid provider (expected after Plex deletion)")
                             result['debrid_removed'] = True
                         else:
@@ -2459,7 +2460,7 @@ class DeletionManager:
                         logging.info(f"[DELETE_MULTIPLE] Removed torrent {torrent_id} from debrid")
                     except Exception as e:
                         error_msg = str(e)
-                        if '404' in error_msg or 'Not Found' in error_msg:
+                        if has_status(error_msg, 404) or 'Not Found' in error_msg:
                             logging.info(f"[DELETE_MULTIPLE] Torrent {torrent_id} already removed from debrid")
                         else:
                             logging.error(f"[DELETE_MULTIPLE] Failed to remove torrent {torrent_id}: {e}")

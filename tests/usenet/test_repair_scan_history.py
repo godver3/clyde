@@ -38,6 +38,7 @@ def test_run_progress_and_finished_totals():
     repair_scan.record_repair_scan_check('nzb', 'removed', checked_at=1)
     mount = Mock()
     mount.list_repair_health.side_effect = lambda **_: [entry.copy() for entry in entries.values()]
+    mount.get_entry_health.side_effect = lambda name, **_: entries[name].copy()
 
     def recheck(name, **_):
         [run], total, status = history()
@@ -89,6 +90,7 @@ def test_interrupted_check_closes_the_run(window_ended):
 
     # A result collected on a later pass still belongs to the pass that dispatched it.
     mount.list_repair_health.return_value = [make_entry('entry', last_checked_at='fresh')]
+    mount.get_entry_health.return_value = make_entry('entry', last_checked_at='fresh')
     assert scanner.run({'nzb': (mount, None)}, lambda: True, window_start=0)
     [updated], _, _ = history()
     assert (updated['id'], updated['status'], updated['ended_at']) == (
@@ -134,6 +136,7 @@ def test_retries_share_one_history_row_and_new_window_opens_another(failure, mon
     healthy = make_entry('good')
     mount = Mock()
     mount.list_repair_health.side_effect = lambda **_: [failed.copy(), healthy.copy()]
+    mount.get_entry_health.side_effect = lambda name, **_: (failed if name == 'bad' else healthy).copy()
     scanner = repair_engine.RollingRepairScan()
     args = ({'nzb': (mount, None)}, lambda: True)
     ticks = iter(range(0, 1000, 61))
@@ -169,6 +172,7 @@ def test_successful_retry_finishes_the_original_row():
     mount = Mock()
     entry = make_entry('entry')
     mount.list_repair_health.side_effect = lambda **_: [entry.copy()]
+    mount.get_entry_health.side_effect = lambda name, **_: entry.copy()
     scanner = repair_engine.RollingRepairScan()
     args = ({'nzb': (mount, None)}, lambda: True)
     mount.recheck_entry_health.return_value = 404
