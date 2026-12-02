@@ -1,6 +1,6 @@
 """Clyde 1.0 one-time contributors/credits popup: data + seen-state API.
 
-GET  /base/api/credits       -> {"success": true, "show": bool, "version": str, "data": {...}}
+GET  /base/api/credits       -> {"success": true, "show": bool, "version": str, "data": {...} or null when show is false}
 POST /base/api/credits/seen  -> {"success": true}
 
 The contributor data is a committed snapshot (static/data/contributors.json,
@@ -132,11 +132,12 @@ def get_credits():
     version = read_version()
     force = request.args.get('force', '').lower() in ('1', 'true', 'yes')
     show = force or (is_version_1_or_later(version) and not has_seen(_user_id()))
+    # Every page asks on load; send the ~15 KB snapshot only when it will be shown.
     return jsonify({
         'success': True,
         'show': bool(show),
         'version': version,
-        'data': load_contributors(),
+        'data': load_contributors() if show else None,
     })
 
 

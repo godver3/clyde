@@ -118,7 +118,9 @@ def test_pre_1_0_hidden(client, monkeypatch):
     _version(monkeypatch, '0.9.5')
     body = client.get('/base/api/credits').get_json()
     assert body['success'] is True and body['show'] is False and body['version'] == '0.9.5'
-    assert body['data']['all_time']['contributors'][0]['name'] == 'godver3'
+    assert body['data'] is None  # not sent when the popup won't open
+    forced = client.get('/base/api/credits?force=1').get_json()
+    assert forced['data']['all_time']['contributors'][0]['name'] == 'godver3'
 
 
 def test_missing_version_hidden(client, monkeypatch):
