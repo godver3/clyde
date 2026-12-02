@@ -1,16 +1,16 @@
 {
-  "generated_at": "2026-12-01T23:48:54Z",
-  "source_ref": "HEAD@1fa200c4",
-  "total_commits": 3026,
+  "generated_at": "2026-12-02T10:50:32Z",
+  "source_ref": "HEAD@3d132c11",
+  "total_commits": 3043,
   "first_commit_date": "2024-07-19",
-  "last_commit_date": "2026-12-01",
+  "last_commit_date": "2026-12-02",
   "totals": {
-    "commits": 3026,
+    "commits": 3043,
     "contributors": 11,
-    "lines_added": 1033539,
-    "lines_removed": 498351,
-    "prs_merged": 262,
-    "prs_opened": 262
+    "lines_added": 1034973,
+    "lines_removed": 498968,
+    "prs_merged": 264,
+    "prs_opened": 264
   },
   "prs_source": "github",
   "eras": [
@@ -131,22 +131,22 @@
       "start": "2026-08-13",
       "end": null,
       "blurb": "Becoming Clyde",
-      "total_commits": 1216,
-      "lines_added": 326246,
-      "lines_removed": 231153,
-      "prs_merged": 112,
-      "prs_opened": 112,
+      "total_commits": 1233,
+      "lines_added": 327680,
+      "lines_removed": 231770,
+      "prs_merged": 114,
+      "prs_opened": 114,
       "contributors": [
         {
           "name": "zab1996",
           "github": "zab1996",
-          "commits": 1182,
+          "commits": 1199,
           "first": "2026-08-13",
-          "last": "2026-12-01",
-          "lines_added": 318375,
-          "lines_removed": 230580,
-          "prs_merged": 73,
-          "prs_opened": 109
+          "last": "2026-12-02",
+          "lines_added": 319809,
+          "lines_removed": 231197,
+          "prs_merged": 74,
+          "prs_opened": 111
         },
         {
           "name": "Wesley",
@@ -189,7 +189,7 @@
           "last": "2026-10-22",
           "lines_added": 10,
           "lines_removed": 3,
-          "prs_merged": 11,
+          "prs_merged": 12,
           "prs_opened": 1
         },
         {
@@ -238,19 +238,19 @@
         "last": "2026-10-22",
         "lines_added": 402091,
         "lines_removed": 221967,
-        "prs_merged": 59,
+        "prs_merged": 60,
         "prs_opened": 55
       },
       {
         "name": "zab1996",
         "github": "zab1996",
-        "commits": 1182,
+        "commits": 1199,
         "first": "2026-08-13",
-        "last": "2026-12-01",
-        "lines_added": 318375,
-        "lines_removed": 230580,
-        "prs_merged": 73,
-        "prs_opened": 109
+        "last": "2026-12-02",
+        "lines_added": 319809,
+        "lines_removed": 231197,
+        "prs_merged": 74,
+        "prs_opened": 111
       },
       {
         "name": "mash2k3",
@@ -576,9 +576,9 @@
     },
     {
       "month": "2026-12",
-      "total": 11,
+      "total": 28,
       "by": {
-        "zab1996": 11
+        "zab1996": 28
       }
     }
   ],
