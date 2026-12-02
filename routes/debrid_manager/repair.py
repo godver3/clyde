@@ -560,6 +560,7 @@ def debrid_fix_single():
                 entry_name, info_hash,
                 version_override=version_override,
                 broken_files=broken_files,
+                job_id=(body.get('job_id') or '').strip(),
             )
         return jsonify(success=True, result=result)
     except Exception as e:
