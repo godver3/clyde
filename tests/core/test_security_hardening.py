@@ -450,3 +450,87 @@ def test_successful_login_clears_only_that_users_counter():
         ar.clear_login_failures('requester1')   # attacker logs in to their own account
         assert ar.login_throttled('admin')      # the address-wide count still applies
     ar.reset_login_throttle()
+
+
+def test_proxy_cap_does_not_lock_out_an_address_that_logged_in_before():
+    # Behind a reverse proxy every internet client shares the proxy as peer: a few
+    # attacking addresses reaching the per-peer cap must not lock out the admin's
+    # own address, which logged in from there before.
+    from flask import Flask
+    from routes import auth_routes as ar
+
+    app = Flask(__name__)
+    ar.reset_login_throttle()
+    proxy = {'REMOTE_ADDR': '172.18.0.2'}
+    admin = {'REMOTE_ADDR': '203.0.113.77', 'werkzeug.proxy_fix.orig': proxy}
+    with app.test_request_context('/auth/login', environ_base=admin):
+        ar.clear_login_failures('admin')  # an earlier successful login
+    for attacker in range(ar.LOGIN_PEER_MAX_FAILURES // ar.LOGIN_MAX_FAILURES):
+        env = {'REMOTE_ADDR': f'198.51.100.{attacker + 1}', 'werkzeug.proxy_fix.orig': proxy}
+        with app.test_request_context('/auth/login', environ_base=env):
+            for _ in range(ar.LOGIN_MAX_FAILURES):
+                ar.record_login_failure('admin')
+    with app.test_request_context('/auth/login', environ_base=admin):
+        assert not ar.login_throttled('admin')
+    # An address with no successful login is still held by the cap.
+    stranger = {'REMOTE_ADDR': '203.0.113.99', 'werkzeug.proxy_fix.orig': proxy}
+    with app.test_request_context('/auth/login', environ_base=stranger):
+        assert ar.login_throttled('admin')
+    ar.reset_login_throttle()
+
+
+def test_known_good_address_keeps_its_own_limit():
+    from flask import Flask
+    from routes import auth_routes as ar
+
+    app = Flask(__name__)
+    ar.reset_login_throttle()
+    env = {'REMOTE_ADDR': '203.0.113.77', 'werkzeug.proxy_fix.orig': {'REMOTE_ADDR': '172.18.0.2'}}
+    with app.test_request_context('/auth/login', environ_base=env):
+        ar.clear_login_failures('admin')
+        for _ in range(ar.LOGIN_MAX_FAILURES):
+            ar.record_login_failure('admin')
+        assert ar.login_throttled('admin')
+    ar.reset_login_throttle()
+
+
+def _remember_cookie_app():
+    from flask import Flask, make_response
+    from routes import extensions as ext
+
+    app = Flask(__name__)
+    app.secret_key = 'test'
+    iface = ext.InMemorySessionInterface()
+    iface.session_store = {}
+    app.session_interface = iface
+    app.config['REMEMBER_COOKIE_SECURE'] = False
+    app.config['REMEMBER_COOKIE_SAMESITE'] = 'Lax'
+
+    @app.route('/remember')
+    def remember():
+        resp = make_response('ok')
+        resp.set_cookie('remember_token', 'abc', secure=False, samesite='Lax', httponly=True)
+        resp.set_cookie('other', 'x', samesite='Lax')
+        return resp
+
+    return app
+
+
+def test_remember_cookie_is_secure_samesite_none_on_https():
+    # Before 1.0 a per-request hook set REMEMBER_COOKIE_SECURE / SAMESITE=None on
+    # HTTPS; the remember cookie must keep those now the hook is gone.
+    client = _remember_cookie_app().test_client()
+    resp = client.get('/remember', headers={'X-Forwarded-Proto': 'https'})
+    cookies = resp.headers.getlist('Set-Cookie')
+    remember = next(c for c in cookies if c.startswith('remember_token='))
+    assert '; Secure' in remember and 'SameSite=None' in remember and 'SameSite=Lax' not in remember
+    assert 'HttpOnly' in remember
+    other = next(c for c in cookies if c.startswith('other='))
+    assert 'SameSite=Lax' in other  # other cookies untouched
+
+
+def test_remember_cookie_unchanged_on_http():
+    client = _remember_cookie_app().test_client()
+    resp = client.get('/remember')
+    remember = next(c for c in resp.headers.getlist('Set-Cookie') if c.startswith('remember_token='))
+    assert 'Secure' not in remember and 'SameSite=Lax' in remember

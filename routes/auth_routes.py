@@ -29,6 +29,16 @@ _login_failures_lock = threading.Lock()
 
 LOGIN_PEER_MAX_FAILURES = 50  # cap per connecting proxy/gateway, whatever it forwards
 
+# Client addresses that logged in successfully recently. The per-peer cap never
+# blocks them: behind a reverse proxy every internet client shares the proxy as
+# peer, so a few attacking addresses would otherwise lock every user out, the
+# admin included. Their own per-address and address+username limits still apply.
+# In memory only (a restart forgets them, and the cap then applies to everyone
+# until the window passes).
+LOGIN_KNOWN_GOOD_TTL = 30 * 24 * 3600  # seconds
+LOGIN_KNOWN_GOOD_MAX = 1000
+_login_known_good = {}  # client address -> time of its last successful login
+
 
 def _login_keys(username):
     """(key, limit) pairs a failed login counts against.
@@ -68,6 +78,24 @@ def _login_keys(username):
     return keys
 
 
+def _login_client_address():
+    """The address a login is attributed to: the forwarded client behind a
+    private/loopback peer, otherwise the connecting peer."""
+    # ProxyFix already resolved remote_addr (forwarded client, or the peer itself).
+    # Only the 'peer' cap consults this, and it exists only for private peers.
+    return request.remote_addr or ''
+
+
+def _known_good(address, now):
+    at = _login_known_good.get(address)
+    if at is None:
+        return False
+    if now - at > LOGIN_KNOWN_GOOD_TTL:
+        del _login_known_good[address]
+        return False
+    return True
+
+
 def _prune(key, now):
     q = _login_failures.get(key)
     if q is None:
@@ -83,7 +111,10 @@ def _prune(key, now):
 def login_throttled(username):
     now = time.time()
     with _login_failures_lock:
+        known_good = _known_good(_login_client_address(), now)
         for key, limit in _login_keys(username):
+            if key[0] == 'peer' and known_good:
+                continue  # the shared proxy cap never locks out an address that logged in before
             q = _prune(key, now)
             if q is not None and len(q) >= limit:
                 return True
@@ -104,15 +135,24 @@ def clear_login_failures(username):
     """A successful login clears that user's own address+username counter. The
     address-wide counters stay: otherwise anyone with an account could reset their
     limit by logging in to it between guesses at another account."""
+    now = time.time()
     with _login_failures_lock:
         for key, _limit in _login_keys(username):
             if key[0] == 'ip_user':
                 _login_failures.pop(key, None)
+        address = _login_client_address()
+        if address:
+            _login_known_good[address] = now
+            if len(_login_known_good) > LOGIN_KNOWN_GOOD_MAX:
+                oldest = sorted(_login_known_good, key=_login_known_good.get)
+                for old in oldest[:len(_login_known_good) - LOGIN_KNOWN_GOOD_MAX]:
+                    del _login_known_good[old]
 
 
 def reset_login_throttle():
     with _login_failures_lock:
         _login_failures.clear()
+        _login_known_good.clear()
 
 def create_default_admin():
     """Create default admin user if no users exist."""
