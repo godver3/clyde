@@ -93,6 +93,20 @@ class TestSplitUnused(unittest.TestCase):
         self.assertEqual([b['file_name'] for b in rest], [S05E01.upper()])
         self.assertEqual([b['file_name'] for b in unused], [S22E01])
 
+    def test_where_the_library_symlink_points_counts_as_played(self):
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(lambda: __import__('shutil').rmtree(tmp, ignore_errors=True))
+        link = os.path.join(tmp, 'Pokemon - S22E01.mkv')
+        os.symlink(f'/mnt/__all__/{PACK}/{S22E01}', link)
+        db = _DB([_row(1, 22, 1, 'drifted.mkv', source='/mnt/__all__/x/drifted.mkv')])
+        self.addCleanup(os.remove, db.path)
+        conn = db.connect()
+        self.addCleanup(conn.close)
+        conn.execute("ALTER TABLE media_items ADD COLUMN location_on_disk TEXT")
+        conn.execute("UPDATE media_items SET location_on_disk = ?", (link,))
+        unused, rest = eng.split_unused_broken_files(conn, HASH, _broken(S22E01))
+        self.assertEqual((unused, len(rest)), ([], 1))
+
     def test_real_symlink_source_counts_even_when_recorded_file_is_wrong(self):
         rows = [_row(1, 3, 10, 'S03E09 wrong name.mkv', source=f'/mnt/__all__/{PACK}/{S22E01}')]
         unused, rest = self.split(rows, _broken(S22E01))

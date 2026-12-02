@@ -16,6 +16,7 @@ Repair workflow:
 """
 
 import logging
+import os
 import re
 import threading as _threading
 import time
@@ -1012,7 +1013,7 @@ def split_unused_broken_files(conn, info_hash: str, broken_files):
     if not info_hash or not broken_files:
         return [], broken_files
     rows = [dict(r) for r in conn.execute(
-        f"SELECT id, filled_by_file, original_filename, original_path_for_symlink FROM media_items "
+        f"SELECT * FROM media_items "
         f"WHERE state IN {_LIVE_STATES!r} AND lower(filled_by_magnet) LIKE ?",
         (f'%{info_hash.lower()}%',),
     ).fetchall()]
@@ -1021,7 +1022,16 @@ def split_unused_broken_files(conn, info_hash: str, broken_files):
     row_ids = {_as_int(r.get('id')) for r in rows}
     played = set()
     for r in rows:
-        for v in (r.get('filled_by_file'), r.get('original_filename'), r.get('original_path_for_symlink')):
+        names = [r.get('filled_by_file'), r.get('original_filename'), r.get('original_path_for_symlink'),
+                 r.get('location_on_disk')]
+        loc = r.get('location_on_disk')
+        if loc:
+            try:  # where the symlink really points, in case the recorded names drifted
+                if os.path.islink(loc):
+                    names.append(os.readlink(loc))
+            except OSError:
+                pass
+        for v in names:
             if v:
                 played.add(_basename(v))
     unused, rest = [], []

@@ -160,5 +160,49 @@ class TestSweepUsesPinnedFile(_Base):
                          [('skipped_max_attempts', 39430)])
 
 
+class TestRecordedNameDrift(_Base):
+    """filled_by_file can differ from the file the row really plays (live
+    12-02: 28 of 11207 rows, e.g. '- 01.mkv' recorded, symlink to '- 02.mkv').
+    Such a file must never be judged unused and hidden."""
+
+    def use_rows(self, rows):
+        fd, path = tempfile.mkstemp(suffix='.db')
+        os.close(fd)
+        self.addCleanup(os.remove, path)
+        conn = sqlite3.connect(path)
+        conn.execute("CREATE TABLE media_items (id INTEGER PRIMARY KEY, state TEXT, filled_by_torrent_id TEXT, "
+                     "filled_by_file TEXT, original_path_for_symlink TEXT, original_filename TEXT, "
+                     "location_on_disk TEXT)")
+        conn.executemany("INSERT INTO media_items VALUES (?,?,?,?,?,?,?)", rows)
+        conn.commit()
+        conn.close()
+
+        def connect():
+            c = sqlite3.connect(path)
+            c.row_factory = sqlite3.Row
+            return c
+        self.patch('get_db_connection', connect)
+
+    def test_symlink_target_counts_as_played(self):
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(lambda: __import__('shutil').rmtree(tmp, ignore_errors=True))
+        played = 'Percy.Jackson.S03E02.1080p.WEB.H264-CAKES - 02.mkv'
+        link = os.path.join(tmp, 'Percy Jackson - S03E02.mkv')
+        os.symlink(f'/mnt/__all__/Percy.Jackson.S03E02/{played}', link)
+        self.use_rows([(33024, 'Collected', f'nzb:{JOB}', 'Percy.Jackson.S03E02.1080p.WEB.H264-CAKES - 01.mkv',
+                        '/mnt/__all__/x/Percy.Jackson.S03E02.1080p.WEB.H264-CAKES - 01.mkv', None, link)])
+        kind, row = re_mod._resolve_broken_file(_entry(played), JOB)
+        self.assertEqual((kind, row['id']), ('item', 33024))
+
+    def test_original_filename_and_direct_mount_path_count(self):
+        self.use_rows([
+            (1, 'Collected', f'nzb:{JOB}', 'obfuscated123.mkv', None, 'Real.Name.S01E01.mkv', None),
+            (2, 'Collected', f'nzb:{JOB}', 'other.mkv', None, None, '/mnt/__all__/job/Direct.S01E02.mkv'),
+        ])
+        self.assertEqual(re_mod._resolve_broken_file(_entry('Real.Name.S01E01.mkv'), JOB)[1]['id'], 1)
+        self.assertEqual(re_mod._resolve_broken_file(_entry('Direct.S01E02.mkv'), JOB)[1]['id'], 2)
+        self.assertEqual(re_mod._resolve_broken_file(_entry('Nobody.S01E03.mkv'), JOB)[0], 'unused')
+
+
 if __name__ == '__main__':
     unittest.main()

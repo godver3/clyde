@@ -714,6 +714,24 @@ def _same_file(stored: str, file_name: str) -> bool:
     return os.path.basename(stored).strip().lower() == os.path.basename(file_name).strip().lower()
 
 
+def _row_plays_file(row: dict, file_name: str) -> bool:
+    """The row plays this file under any name it is known by: the recorded
+    file, the symlink source, the original name, the library path itself
+    (Direct Mount) or where its symlink really points. filled_by_file alone is
+    not enough: a few rows record '- 01.mkv' but link to '- 02.mkv', or keep an
+    obfuscated name, and calling such a file unused would hide what plays."""
+    names = [row.get('filled_by_file'), row.get('original_path_for_symlink'),
+             row.get('original_filename'), row.get('location_on_disk')]
+    loc = row.get('location_on_disk')
+    if loc:
+        try:
+            if os.path.islink(loc):
+                names.append(os.readlink(loc))
+        except OSError:
+            pass
+    return any(_same_file(n, file_name) for n in names)
+
+
 def _resolve_broken_file(entry: dict, info_hash: str):
     """Pin a per-file broken report to the live row that plays that file.
 
@@ -741,7 +759,7 @@ def _resolve_broken_file(entry: dict, info_hash: str):
         conn.close()
     if not rows:
         return None
-    owners = [r for r in rows if _same_file(r.get('filled_by_file'), file_name)]
+    owners = [r for r in rows if _row_plays_file(r, file_name)]
     cli_id = entry.get('cli_debrid_id')
     if cli_id:
         exact = [r for r in owners if str(r.get('id')) == str(cli_id)]
