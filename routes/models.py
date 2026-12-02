@@ -135,6 +135,27 @@ def onboarding_required(f):
         return f(*args, **kwargs)
     return decorated_function
 
+def admin_or_admin_token_required(f):
+    """Admin session, or an admin's API token (?token= / Authorization: Bearer).
+
+    For endpoints that scripts call (repair actions): they were open to any API
+    token before they became admin-only, so an admin's own token keeps working.
+    admin_required itself stays session-only."""
+    @wraps(f)
+    def decorated_function(*args, **kwargs):
+        if not is_user_system_enabled():
+            return f(*args, **kwargs)
+        if current_user.is_authenticated:
+            if current_user.role == 'admin':
+                return f(*args, **kwargs)
+            return redirect(url_for('auth.unauthorized'))
+        token_user = _get_api_token_user()
+        if token_user is not None and token_user.role == 'admin':
+            return f(*args, **kwargs)
+        return redirect(url_for('auth.unauthorized'))
+    return decorated_function
+
+
 def non_requester_required(f):
     """Allow admin and regular 'user' roles (session or API token), but deny 'requester'."""
     @wraps(f)

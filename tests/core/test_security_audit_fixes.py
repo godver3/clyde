@@ -314,6 +314,27 @@ class RepairRoutesAdminRequiredTests(unittest.TestCase):
                         self.assertEqual(resp.status_code, 302)
                         self.assertTrue(resp.headers['Location'].endswith('/auth/unauthorized'))
 
+    def test_repair_post_routes_take_an_admin_api_token_only(self):
+        # Scripts used to call these with any API token; an admin's token still works,
+        # a regular user's or requester's token does not.
+        anon = mock.Mock(is_authenticated=False, role=None)
+        for token_role, allowed in (('admin', True), ('user', False), ('requester', False), (None, False)):
+            tok_user = SimpleNamespace(role=token_role) if token_role else None
+            with (
+                mock.patch.object(self.models, 'is_user_system_enabled', return_value=True),
+                mock.patch.object(self.models, 'current_user', anon),
+                mock.patch.object(self.models, '_get_api_token_user', return_value=tok_user),
+            ):
+                # Allowed: one harmless route only (no action -> 400), so the test never
+                # starts a repair run or deletes anything. Denied: every route.
+                paths = ('/debrid_manager/api/repair/scan/control',) if allowed else self.POST_PATHS
+                for path in paths:
+                    with self.subTest(token_role=token_role, path=path):
+                        resp = self.client.post(path, json={})
+                        redirected = (resp.status_code == 302
+                                      and resp.headers['Location'].endswith('/auth/unauthorized'))
+                        self.assertEqual(redirected, not allowed)
+
     def test_repair_get_progress_stays_accessible_to_logged_in_users(self):
         cu = mock.Mock(is_authenticated=True, role='requester')
         with (
