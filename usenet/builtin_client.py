@@ -350,8 +350,28 @@ class BuiltinClient(UnsupportedFeaturesMixin):
     def rename_nzb(self, info_hash: str, new_name: str) -> bool:
         return self.rename_nzb_with_status(info_hash, new_name)[0]
 
+    def _patch_job(self, ident: str, body: dict) -> Tuple[Optional[int], Any]:
+        """PATCH /jobs/{id}. Debrid jobs are keyed "<provider>-<torrent id>",
+        but most callers only know the torrent hash: on a 404 for a hash, find
+        the debrid job carrying it and patch that one."""
+        code, resp = self._call('PATCH', f'/jobs/{ident}', json=body)
+        if code == 404:
+            jid = self._debrid_job_id(ident)
+            if jid:
+                code, resp = self._call('PATCH', f'/jobs/{jid}', json=body)
+        return code, resp
+
+    def _debrid_job_id(self, ident: str) -> str:
+        """The engine id of the debrid job whose torrent hash is ident ('' when
+        ident isn't a torrent hash or no job has it)."""
+        h = (ident or '').strip().lower()
+        if not re.fullmatch(r'[0-9a-f]{40}', h):
+            return ''
+        job = self._debrid_job(h)
+        return (job or {}).get('id') or ''
+
     def rename_nzb_with_status(self, info_hash: str, new_name: str) -> tuple:
-        code, _ = self._call('PATCH', f'/jobs/{info_hash}', json={'name': new_name})
+        code, _ = self._patch_job(info_hash, {'name': new_name})
         if code == 200:
             logging.info(f'{_LOG} Renamed {info_hash!r} -> {new_name!r}')
             try:
@@ -365,7 +385,7 @@ class BuiltinClient(UnsupportedFeaturesMixin):
     def register_cli_ids(self, info_hash: str, ids: dict) -> bool:
         if not self.is_enabled() or not info_hash or not ids:
             return False
-        code, _ = self._call('PATCH', f'/jobs/{info_hash}', json={'cli_ids': {str(k): int(v) for k, v in ids.items()}})
+        code, _ = self._patch_job(info_hash, {'cli_ids': {str(k): int(v) for k, v in ids.items()}})
         return code == 200
 
     def _plex_mode_enabled(self) -> bool:
@@ -379,6 +399,11 @@ class BuiltinClient(UnsupportedFeaturesMixin):
 
     def _set_tags(self, info_hash: str, change) -> bool:
         code, body = self._call('GET', f'/jobs/{info_hash}')
+        if code == 404:  # a debrid torrent hash, not a job id
+            jid = self._debrid_job_id(info_hash)
+            if jid:
+                info_hash = jid
+                code, body = self._call('GET', f'/jobs/{jid}')
         if code != 200 or not isinstance(body, dict):
             return False
         tags = change(list(body.get('tags') or []))
@@ -815,6 +840,7 @@ class BuiltinClient(UnsupportedFeaturesMixin):
                 'folder_name': _folder(j), 'original_filename': j.get('name', ''),
                 'files': [{'name': e['name'], 'size': e.get('size', 0)} for e in j.get('entries') or []],
                 'file_count': len(j.get('entries') or []), 'cli_debrid_ids': j.get('cli_ids') or {},
+                'job_id': j.get('id', ''),
                 'bad': False, 'complete': True,
             }
             if j.get('protocol') == 'debrid':
