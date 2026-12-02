@@ -10,6 +10,7 @@ import traceback
 import json
 import os
 import platform
+import re
 import threading
 from ._common import settings_bp
 from .versions import get_content_source_settings_route
@@ -21,6 +22,23 @@ def _builtin_mount_debrid(config):
         return builtin_engine.selected(config)
     except Exception:
         return False
+
+
+def _recommend_viewers():
+    try:
+        from utilities.clyde_recommends import candidate_viewers
+        return candidate_viewers()
+    except Exception:
+        return []
+
+
+def _debrid_filter_providers():
+    """Configured debrid providers for the version filter source dropdowns."""
+    try:
+        from scraper.functions.provider_filters import configured_providers
+        return configured_providers()
+    except Exception:
+        return []
 
 
 def _preset_collection_groups():
@@ -166,7 +184,9 @@ def index():
                                content_source_settings=content_source_settings,
                                version_names=scraping_versions,
                                settings_schema=SETTINGS_SCHEMA,
+                               debrid_filter_providers=_debrid_filter_providers(),
                                preset_collection_groups=_preset_collection_groups(),
+                               recommend_viewers=_recommend_viewers(),
                                builtin_mount_debrid=_builtin_mount_debrid(config),
                                is_windows=is_windows,
                                allow_windows_symlinks=allow_windows_symlinks_value,
@@ -241,6 +261,121 @@ def get_scraping_settings():
     scraping_settings = config.get('Scraping', {})
     return jsonify(scraping_settings)
 
+_URL_USERINFO_RE = re.compile(r'([a-zA-Z][a-zA-Z0-9+.-]*://)([^/@\s]+@)')
+_URL_SECRET_QUERY_RE = re.compile(
+    r'([?&](?:token|api_key|apikey|api-key|secret|password|passwd|passkey|key|auth|client_secret|x-plex-token)=)[^&\s#]+',
+    re.IGNORECASE,
+)
+
+
+def _schema_sensitive_keys(section: str) -> set:
+    sec_schema = SETTINGS_SCHEMA.get(section)
+    if not isinstance(sec_schema, dict):
+        return set()
+    out = {k for k, v in sec_schema.items() if isinstance(v, dict) and v.get('sensitive')}
+    sub_schemas = sec_schema.get('schema')
+    if isinstance(sub_schemas, dict):
+        for sub_fields in sub_schemas.values():
+            if isinstance(sub_fields, dict):
+                for k, v in sub_fields.items():
+                    if isinstance(v, dict) and v.get('sensitive'):
+                        out.add(k)
+    return out
+
+
+def _mask_secret_value(value):
+    if isinstance(value, list):
+        return []
+    if isinstance(value, dict):
+        return {}
+    if value and str(value).strip():
+        return '***'
+    return '' if isinstance(value, str) else value
+
+
+def _scrub_url_credentials(text: str) -> str:
+    text = _URL_USERINFO_RE.sub(r'\1***@', text)
+    text = _URL_SECRET_QUERY_RE.sub(r'\1***', text)
+    return text
+
+
+def _redact_config_for_non_admin(config: dict) -> dict:
+    """Return a copy of config with all secrets masked for non-admin callers."""
+    from utilities.ai_context import _is_sensitive
+    from utilities.log_redaction import _is_sensitive_key
+    from utilities.settings_transfer import _clean_opts
+
+    def _key_is_secret(key: str, section_sensitive: set, section: str, depth: int) -> bool:
+        kl = str(key).lower()
+        if key in section_sensitive or _is_sensitive(kl) or _is_sensitive_key(kl):
+            return True
+        if kl == 'api' or 'username' in kl:
+            return True
+        if section == 'Content Sources' and depth >= 2 and kl in ('url', 'urls', 'auth_id', 'list_id'):
+            return True
+        if section == 'Notifications' and depth >= 2 and kl in ('url', 'urls', 'host', 'topic', 'chat_id'):
+            return True
+        if section == 'Scrapers' and depth >= 2 and kl in ('url', 'base_url', 'uuid', 'config'):
+            return True
+        if section == 'AI Assistant' and kl in ('openclaw_url', 'agent_id'):
+            return True
+        return False
+
+    def _walk(obj, section: str = '', section_sensitive: set = frozenset(), depth: int = 0):
+        if depth > 12:
+            return None
+        if isinstance(obj, dict):
+            result = {}
+            for k, v in obj.items():
+                cur_sec = k if depth == 0 else section
+                cur_sens = _schema_sensitive_keys(cur_sec) if depth == 0 else section_sensitive
+                if depth > 0 and _key_is_secret(k, cur_sens, cur_sec, depth):
+                    result[k] = _mask_secret_value(v)
+                elif cur_sec == 'Scrapers' and depth >= 2 and str(k).lower() == 'opts' and isinstance(v, str):
+                    result[k] = _clean_opts(v)
+                else:
+                    result[k] = _walk(v, cur_sec, cur_sens, depth + 1)
+            return result
+        if isinstance(obj, list):
+            return [_walk(item, section, section_sensitive, depth + 1) for item in obj]
+        if isinstance(obj, str):
+            stripped = obj.lstrip()
+            if stripped[:1] in ('[', '{'):
+                try:
+                    parsed = json.loads(obj)
+                except ValueError:
+                    return _scrub_url_credentials(obj)
+                if isinstance(parsed, (dict, list)):
+                    return json.dumps(_walk(parsed, section, section_sensitive, depth + 1))
+            return _scrub_url_credentials(obj)
+        return obj
+
+    return _walk(config) if isinstance(config, dict) else {}
+
+
+def _is_admin_caller() -> bool:
+    from flask_login import current_user
+    from routes.utils import is_user_system_enabled
+
+    if not is_user_system_enabled():
+        return True
+    if current_user.is_authenticated:
+        return getattr(current_user, 'role', None) == 'admin'
+    token = request.args.get('token', '') or ''
+    if not token:
+        auth = request.headers.get('Authorization', '')
+        if auth.startswith('Bearer '):
+            token = auth[7:].strip()
+    if token:
+        try:
+            from routes.auth_routes import User
+            user = User.query.filter_by(api_token=token).first()
+            return bool(user is not None and getattr(user, 'role', None) == 'admin')
+        except Exception:
+            return False
+    return False
+
+
 @settings_bp.route('/api/config', methods=['GET'])
 @user_required
 def get_full_config():
@@ -259,6 +394,8 @@ def get_full_config():
 
     try:
         config = load_config()
+        if not _is_admin_caller():
+            config = _redact_config_for_non_admin(config)
         return jsonify(sanitize(config))
     except Exception as e:
         logging.error(f"Error loading config: {str(e)}", exc_info=True)
@@ -341,7 +478,7 @@ def update_settings():
         # Compare new settings with current config to find what actually changed
         # Read live on every run, so saving them needs no restart
         ui_only_categories = {'Library Manager', 'Discover Settings', 'Overlay Settings', 'AI Assistant',
-                              'Plex Preset Collections'}
+                              'Plex Preset Collections', 'Clyde Recommends', 'Library Cleanup'}
         actually_changed_categories = set()
 
         for category, values in new_settings.items():
@@ -556,6 +693,8 @@ def update_settings():
         if not isinstance(_existing_colls, dict):
             _existing_colls = {}
 
+        _old_repairs = dict(config.get('Repairs') or {})
+
         # Update the main config object with the new settings
         update_nested_dict(config, new_settings)
 
@@ -595,6 +734,14 @@ def update_settings():
         save_config(config)
         logging.info("Main configuration saved successfully.")
 
+        # Setting the repair window switches the legacy repair scans off; clearing it restores them.
+        try:
+            from usenet.repair_window import sync_legacy_repair_toggles
+            from routes.program_operation_routes import get_program_runner
+            sync_legacy_repair_toggles(_old_repairs, config.get('Repairs') or {}, runner=get_program_runner())
+        except Exception as e:
+            logging.warning(f"Could not sync repair scan toggles with the repair window: {e}")
+
         # Clear smart collection poster hash if those settings changed
         if 'Plex Smart Collections' in new_settings:
             try:
@@ -613,6 +760,13 @@ def update_settings():
                                   name='plex-preset-collections').start()
             except Exception as e:
                 logging.warning(f"Could not start preset collections sync: {e}")
+
+        if 'Clyde Recommends' in actually_changed_categories:
+            try:
+                from utilities.clyde_recommends import run as run_clyde_recommends
+                threading.Thread(target=run_clyde_recommends, daemon=True, name='clyde-recommends').start()
+            except Exception as e:
+                logging.warning(f"Could not start Clyde Recommends refresh: {e}")
 
         # For no changes or UI-only changes, skip cache clearing and reinitialization
         if skip_restart:

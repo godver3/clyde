@@ -244,7 +244,9 @@ func Build(ctx context.Context, f stream.Fetcher, cache *stream.Cache, n *nzb.NZ
 	}
 	// Files the PAR2 recovery set lists that the NZB never posted (an
 	// episode missing from a pack). Missing archive volumes already fail
-	// their set; this only says why a plain file is absent.
+	// their set; this says why a plain file is absent, and the largest
+	// absent one counts in the leftover guard (PAR2 gives its length).
+	var absentContent int64
 	if len(descs) > 0 {
 		posted := map[string]bool{}
 		listed := map[string]bool{}
@@ -260,12 +262,20 @@ func Build(ctx context.Context, f stream.Fetcher, cache *stream.Cache, n *nzb.NZ
 			}
 		}
 		var absent []string
+		var absentLargest int64
 		for _, d := range descs {
 			if !posted[strings.ToLower(path.Base(d.Name))] {
 				absent = append(absent, d.Name)
+				if !reSideFile.MatchString(d.Name) {
+					absentLargest = max(absentLargest, int64(d.Length))
+				}
 			}
 		}
 		if len(absent) > unmatched {
+			// The leftover guard below weighs it like failed archive
+			// content: a movie NZB that never posts its main file but
+			// posts the sample must not import the sample.
+			absentContent = absentLargest
 			sort.Strings(absent)
 			if len(absent) > 10 {
 				absent = append(absent[:10], fmt.Sprintf("and %d more", len(absent)-10))
@@ -337,7 +347,9 @@ func Build(ctx context.Context, f stream.Fetcher, cache *stream.Cache, n *nzb.NZ
 	if len(plain)-skippedPar2 > 0 {
 		note("%d plain files", len(plain)-skippedPar2)
 	}
-	var failedArchive int64 // largest failed archive content, for the leftover guard
+	// Largest failed archive content (or PAR2-listed content the NZB never
+	// posts), for the leftover guard.
+	failedArchive := absentContent
 	addSet := func(label string, vols []*posted, set *archive.Set, err error) {
 		var total int64
 		for _, v := range vols {
@@ -462,7 +474,7 @@ func Build(ctx context.Context, f stream.Fetcher, cache *stream.Cache, n *nzb.NZ
 		return res, fmt.Errorf("%w (%s)", ErrNothingStreamable, strings.Join(why, "; "))
 	}
 	if LeftoverOnly(res.Entries[0].Size, failedArchive) {
-		return res, fmt.Errorf("%w: largest file %s is %d bytes, failed archive content %d bytes",
+		return res, fmt.Errorf("%w: largest file %s is %d bytes, failed or unposted content %d bytes",
 			ErrLeftoverOnly, res.Entries[0].Name, res.Entries[0].Size, failedArchive)
 	}
 	return res, nil

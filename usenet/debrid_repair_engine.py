@@ -16,6 +16,7 @@ Repair workflow:
 """
 
 import logging
+import os
 import re
 import threading as _threading
 import time
@@ -971,10 +972,155 @@ def _reset_item_to_wanted(item_id) -> bool:
 
 
 # ---------------------------------------------------------------------------
+# Broken files no live item plays (e.g. a debrid takedown inside a big pack)
+# ---------------------------------------------------------------------------
+
+# (job, file) pairs already logged as unused this run of the app, so a mount
+# that won't clear the record doesn't log the same files every cycle.
+_unused_reported = set()
+
+
+def _basename(path) -> str:
+    return str(path or '').replace('\\', '/').rsplit('/', 1)[-1].strip().lower()
+
+
+def _file_played_anywhere(conn, base: str, info_hash: str) -> bool:
+    """A live row that may sit on this torrent (no magnet recorded, or one
+    naming this hash) plays a file with this name (recorded file, real symlink
+    source or original name). Rows whose magnet names another torrent or an
+    NZB play their own copy, even under the same file name."""
+    esc = base.replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_')
+    return conn.execute(
+        f"SELECT 1 FROM media_items WHERE state IN {_LIVE_STATES!r} AND ("
+        "lower(filled_by_file) = ? OR lower(original_filename) = ? "
+        "OR lower(original_path_for_symlink) LIKE ? ESCAPE '\\') "
+        "AND (filled_by_magnet IS NULL OR filled_by_magnet = '' OR lower(filled_by_magnet) LIKE ?) LIMIT 1",
+        (base, base, f'%/{esc}', f'%{info_hash.lower()}%'),
+    ).fetchone() is not None
+
+
+def split_unused_broken_files(conn, info_hash: str, broken_files):
+    """Split a torrent's flagged files into (unused, rest).
+
+    unused: no live row of this torrent plays the file, and no live row
+    anywhere plays a file of that name. Such a file can't be repaired onto an
+    item (the episode matcher would otherwise blame whichever row carries the
+    same SxxEyy number, which differs under a chosen episode order). Only
+    decided when the torrent still has live rows that all have a recorded
+    file; otherwise everything is returned as rest (old behaviour).
+    """
+    broken_files = [b for b in (broken_files or []) if isinstance(b, dict)]
+    if not info_hash or not broken_files:
+        return [], broken_files
+    rows = [dict(r) for r in conn.execute(
+        f"SELECT * FROM media_items "
+        f"WHERE state IN {_LIVE_STATES!r} AND lower(filled_by_magnet) LIKE ?",
+        (f'%{info_hash.lower()}%',),
+    ).fetchall()]
+    if not rows or not all(r.get('filled_by_file') or r.get('original_path_for_symlink') for r in rows):
+        return [], broken_files
+    row_ids = {_as_int(r.get('id')) for r in rows}
+    played = set()
+    for r in rows:
+        names = [r.get('filled_by_file'), r.get('original_filename'), r.get('original_path_for_symlink'),
+                 r.get('location_on_disk')]
+        loc = r.get('location_on_disk')
+        if loc:
+            try:  # where the symlink really points, in case the recorded names drifted
+                if os.path.islink(loc):
+                    names.append(os.readlink(loc))
+            except OSError:
+                pass
+        for v in names:
+            if v:
+                played.add(_basename(v))
+    unused, rest = [], []
+    for b in broken_files:
+        base = _basename(b.get('file_name') or b.get('filename') or b.get('name'))
+        cli_id = _as_int(b.get('cli_debrid_id'))
+        if (not base or base in played or (cli_id is not None and cli_id in row_ids)
+                or _file_played_anywhere(conn, base, info_hash)):
+            rest.append(b)
+        else:
+            unused.append(b)
+    return unused, rest
+
+
+def _clear_unused_files(entry_name: str, info_hash: str, job_id: str, unused, live_id) -> int:
+    """Hide each unused file on the mount (the torrent and its other files
+    stay). The built-in engine keys jobs by job id, not torrent hash: an
+    unknown id answers 'already_removed' without doing anything, so the job
+    id must be sent when there is one. Returns how many were cleared."""
+    from database.nzb_playback_repair import acknowledge_stale_target
+    cleared = 0
+    for b in unused:
+        target = {
+            'entry_name': entry_name,
+            'file_name': b.get('file_name') or b.get('filename') or b.get('name') or '',
+            'info_hash': job_id or info_hash,
+            'cli_debrid_id': _as_int(b.get('cli_debrid_id')) or live_id,
+            'reason': b.get('reason') or b.get('failure_reason') or '',
+        }
+        try:
+            if acknowledge_stale_target(target):
+                cleared += 1
+        except Exception as e:
+            logger.debug(f'[DebridRepair] unused-file ack error for {target["file_name"]!r}: {e}')
+    return cleared
+
+
+def _handle_unused_files(entry_name: str, info_hash: str, job_id: str, broken_files):
+    """Clear flagged files nobody plays. Returns (rest, result): result is the
+    finished outcome when every flagged file was unused, else None and rest
+    goes on to the normal replace path."""
+    try:
+        from database.core import get_db_connection
+        conn = get_db_connection()
+        try:
+            unused, rest = split_unused_broken_files(conn, info_hash, broken_files)
+            live_id = None
+            if unused:
+                row = conn.execute(
+                    f"SELECT id FROM media_items WHERE state IN {_LIVE_STATES!r} "
+                    "AND lower(filled_by_magnet) LIKE ? ORDER BY id LIMIT 1",
+                    (f'%{info_hash.lower()}%',),
+                ).fetchone()
+                live_id = row[0] if row else None
+        finally:
+            conn.close()
+    except Exception as e:  # never let this check break a repair: old path
+        logger.debug(f'[DebridRepair] unused-file check skipped for {entry_name!r}: {e}')
+        return broken_files, None
+    if not unused or live_id is None:
+        return broken_files, None
+    cleared = _clear_unused_files(entry_name, info_hash, job_id, unused, live_id)
+    logger.info(
+        f'[DebridRepair] {entry_name!r}: {len(unused)} flagged file(s) are not played by any live item; '
+        f'hid {cleared} on the mount' + (f', {len(rest)} left for repair' if rest else '')
+    )
+    key = job_id or info_hash
+    new = [b for b in unused if (key, b.get('file_name')) not in _unused_reported]
+    if new:
+        from database.nzb_repair_activity import log_repair_activity
+        _unused_reported.update((key, b.get('file_name')) for b in new)
+        log_repair_activity(
+            broken_nzb_id=f'debrid:{info_hash}',
+            broken_nzb_title=f'{entry_name} — {len(new)} unused file(s)',
+            outcome='unused_file',
+            triggered_by='debrid_repair',
+        )
+    if rest:
+        return rest, None
+    return [], {'outcome': 'unused_file', 'unused': len(unused), 'cleared': cleared,
+                'message': f'{len(unused)} flagged file(s) not played by any item; hid {cleared}'}
+
+
+# ---------------------------------------------------------------------------
 # Replace entry (reset the broken file only; keep a shared torrent)
 # ---------------------------------------------------------------------------
 
-def replace_entry(entry_name: str, info_hash: str, version_override: str = None, broken_files=None) -> dict:
+def replace_entry(entry_name: str, info_hash: str, version_override: str = None, broken_files=None,
+                  job_id: str = '') -> dict:
     """
     Replace the broken file(s) inside a torrent.
 
@@ -984,6 +1130,13 @@ def replace_entry(entry_name: str, info_hash: str, version_override: str = None,
     """
     try:
         from database.nzb_repair_activity import log_repair_activity
+
+        if broken_files:
+            # Files no live item plays can't be repaired onto anyone: hide them
+            # and repair only the rest (or stop here when nothing is left).
+            broken_files, done = _handle_unused_files(entry_name, info_hash, job_id, broken_files)
+            if done:
+                return done
 
         db_items = _find_db_items_by_entry_name(entry_name, info_hash)
         if db_items is AMBIGUOUS:
@@ -1189,7 +1342,9 @@ def run_repair(triggered_by: str = 'scheduled', version_override: str = None) ->
             broken_files = entry.get('broken_files') or []
             info_hash = (entry.get('info_hash') or entry.get('hash') or
                          (broken_files[0].get('info_hash') if broken_files else '') or '')
-            failure_reason = entry.get('failure_reason') or (broken_files[0].get('failure_reason') if broken_files else '') or ''
+            failure_reason = (entry.get('failure_reason')
+                              or (broken_files[0].get('reason') or broken_files[0].get('failure_reason') if broken_files else '')
+                              or '')
 
             if not entry_name:
                 logger.debug('[DebridRepair] Skipping entry with no name')
@@ -1207,10 +1362,13 @@ def run_repair(triggered_by: str = 'scheduled', version_override: str = None) ->
                         entry_name, info_hash,
                         version_override=version_override,
                         broken_files=broken_files,
+                        job_id=entry.get('job_id') or '',
                     )
                     outcome = result.get('outcome', 'error')
                     if outcome == 'replaced':
                         summary['replaced'] += 1
+                    elif outcome == 'unused_file':
+                        summary['unused_files'] = summary.get('unused_files', 0) + result.get('unused', 0)
                     elif outcome == 'skipped_junk_source':
                         summary['skipped_junk_source'] += 1
                     elif outcome == 'not_found':

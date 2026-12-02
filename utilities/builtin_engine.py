@@ -282,8 +282,11 @@ def build_config(settings: dict) -> dict:
     reserve_pct = _int(bm.get('playback_reserve_percent'), 11)
     reserve_min = max(1, _int(bm.get('playback_reserve_min'), 6))
     reserve_max = max(reserve_min, _int(bm.get('playback_reserve_max'), 100))
+    pipeline = min(max(_int(bm.get('pipeline_depth'), 1), 1), 8)
     for p in providers:
         p['min_idle'] = 0 if p['backup'] else min(max(warm, 0), p['max_conns'])
+        if pipeline > 1:
+            p['pipeline'] = pipeline
         p['reserve'] = reserve(p['max_conns'], reserve_pct, reserve_min, reserve_max)
     cache_gb = int(bm.get('cache_size_gb') or 0)
 

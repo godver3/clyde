@@ -64,12 +64,15 @@ def save_manual_blacklist(blacklist):
         _cached_blacklist = None
         _cached_mtime = None
 
-def add_to_manual_blacklist(imdb_id: str, media_type: str, title: str, year: str, season: int = None):
+def add_to_manual_blacklist(imdb_id: str, media_type: str, title: str, year: str, season: int = None,
+                            added_by: str = None, tmdb_id: str = None):
+    """added_by labels an automatic entry (e.g. 'Curtain Call', stamped with added_at);
+    manual adds leave it unset. tmdb_id lets TMDB-only sources (Seerr) match the entry."""
     with _write_lock:
-        _add_to_manual_blacklist(imdb_id, media_type, title, year, season)
+        _add_to_manual_blacklist(imdb_id, media_type, title, year, season, added_by, tmdb_id)
 
 
-def _add_to_manual_blacklist(imdb_id, media_type, title, year, season=None):
+def _add_to_manual_blacklist(imdb_id, media_type, title, year, season=None, added_by=None, tmdb_id=None):
     blacklist = get_manual_blacklist()
     
     # Ensure title and year are strings
@@ -106,6 +109,12 @@ def _add_to_manual_blacklist(imdb_id, media_type, title, year, season=None):
             'title': title,
             'year': year
         }
+        if added_by:
+            from datetime import datetime
+            blacklist[imdb_id]['added_by'] = added_by
+            blacklist[imdb_id]['added_at'] = datetime.now().strftime('%Y-%m-%dT%H:%M:%S')
+        if tmdb_id:
+            blacklist[imdb_id]['tmdb_id'] = str(tmdb_id)
         if media_type == 'episode':
             blacklist[imdb_id]['seasons'] = []  # Empty list means all seasons
 
@@ -144,6 +153,26 @@ def is_blacklisted(imdb_id, season: int = None):
         return False  # Show isn't fully blacklisted if specific seasons are listed
         
     return season in item['seasons']
+
+def find_by_tmdb(tmdb_id, media_type: str = None):
+    """(key, entry) of a whole-title entry carrying this TMDB id, or (None, None).
+
+    TMDB numbers repeat between movies and shows, so media_type ('movie' or 'tv'/'show'/
+    'episode') must match when given. Only entries that store tmdb_id are found.
+    """
+    if not tmdb_id:
+        return None, None
+    want = None if media_type is None else ('movie' if media_type == 'movie' else 'episode')
+    for key, entry in _get_cached_blacklist().items():
+        if str(entry.get('tmdb_id') or '') != str(tmdb_id):
+            continue
+        if want and entry.get('media_type') != want:
+            continue
+        if entry.get('media_type') == 'episode' and entry.get('seasons'):
+            continue  # season-only entries are checked by is_blacklisted with the season
+        return key, entry
+    return None, None
+
 
 def get_manual_blacklist() -> Dict[str, Dict[str, str]]:
     try:

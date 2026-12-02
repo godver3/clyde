@@ -16,6 +16,28 @@ def round_size(size: str):
     except (ValueError, TypeError):
         return 0.0
 
+def version_scraper_priority(result: Dict[str, Any], version_settings: Dict[str, Any]) -> int:
+    """Per-version scraper priority for a result (0 unless the version enables it).
+
+    The instance name is the first part of result['source'] ("Comet_1 - tracker").
+    Version settings hold either {'scraper_priorities': {'Zilean_1': 1000}} or
+    the flat form {'Zilean_1': '1000'}.
+    """
+    if not version_settings or not version_settings.get('enable_scraper_priorities', False):
+        return 0
+    instance_name = (result.get('source') or '').split(' - ')[0]
+    if not instance_name:
+        return 0
+    scraper_priorities = version_settings.get('scraper_priorities', {})
+    if scraper_priorities and isinstance(scraper_priorities, dict):
+        value = scraper_priorities.get(instance_name, 0)
+    else:
+        value = version_settings.get(instance_name, 0)
+    try:
+        return int(value) if value else 0
+    except (ValueError, TypeError):
+        return 0
+
 def detect_season_episode_info(parsed_info: Union[Dict[str, Any], str]) -> Dict[str, Any]:
     """
     Detect season and episode information from parsed torrent info.

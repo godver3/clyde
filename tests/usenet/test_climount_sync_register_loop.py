@@ -290,3 +290,18 @@ def test_item_without_nzb_id_is_still_filled(sync_env):
 
     row = _row(sys.modules["database.core"].get_db_connection, 1)
     assert row["filled_by_torrent_id"] == f"nzb:{HASH}"
+
+
+def test_builtin_engine_entries_are_addressed_by_job_id(sync_env):
+    """The built-in engine keys debrid jobs "rd-<id>" and answers 404 for the
+    torrent hash (12-02 live: every such PATCH failed). Its sync feed carries
+    job_id; the sync must register and tag that id, not the hash."""
+    sync, mount, _ = sync_env
+    mount.entries[HASH]["job_id"] = "rd-JOB1"
+    seen = []
+    reg, tag = mount.register_cli_ids, mount.push_tags
+    mount.register_cli_ids = lambda ident, ids: seen.append(("ids", ident)) or reg(HASH, ids)
+    mount.push_tags = lambda ident, tags: seen.append(("tags", ident)) or tag(HASH, tags)
+
+    sync.sync_changes_from_climount(force_full=True)
+    assert seen == [("ids", "rd-JOB1"), ("tags", "rd-JOB1")]

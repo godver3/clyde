@@ -17,8 +17,28 @@ SCRAPING_QUEUE_MAX_SIZE = 500
 WANTED_THROTTLE_SCRAPING_SIZE = 100
 
 class WantedQueue:
+    # How long an item that evaluated to 'wait'/'error' is left out of the
+    # candidate query. The query is LIMITed and ordered by title, so without
+    # this a head of items that keep evaluating to 'wait'/'error' fills every
+    # pass and the titles behind them are never looked at.
+    WAIT_DEFER_SECONDS = 300
+
     def __init__(self):
         logging.info("WantedQueue initialized.")
+        # item_id -> monotonic deadline (see WAIT_DEFER_SECONDS)
+        self._deferred_until: Dict[Any, float] = {}
+
+    def _defer_item(self, item_id, seconds=None):
+        if seconds is None:
+            seconds = self.WAIT_DEFER_SECONDS
+        seconds = max(1.0, min(float(seconds), self.WAIT_DEFER_SECONDS))
+        self._deferred_until[item_id] = time.monotonic() + seconds
+
+    def _deferred_ids(self):
+        """IDs still deferred; expired entries are dropped."""
+        now = time.monotonic()
+        self._deferred_until = {i: t for i, t in self._deferred_until.items() if t > now}
+        return list(self._deferred_until)
 
     def contains_item_id(self, item_id):
         """Check if the DB contains an item with the given ID in Wanted state"""
@@ -211,17 +231,8 @@ class WantedQueue:
                 # searches during its first 24 hours don't count toward the wake
                 # limit; see queues/release_timing.py.
 
-                offset_hours = 0.0
-                offset_setting_key = "movie_airtime_offset" if item['type'] == 'movie' else "episode_airtime_offset"
-                default_offset = 19.0 if item['type'] == 'movie' else 0.0
-                offset_setting_str = get_setting("Queue", offset_setting_key, str(default_offset))
-                try:
-                    offset_hours = float(offset_setting_str)
-                except (ValueError, TypeError):
-                    logging.warning(f"Invalid {offset_setting_key} setting ('{offset_setting_str}'). Using default {default_offset}.")
-                    offset_hours = default_offset
-                
-                effective_scrape_time = release_datetime + timedelta(hours=offset_hours)
+                from queues.release_timing import offset_hours_for
+                effective_scrape_time = release_datetime + timedelta(hours=offset_hours_for(item['type']))
 
             # Check if ready to move
             if is_magnet_assigned: # Always ready if magnet assigned (and not reconciled or early_release)
@@ -237,7 +248,8 @@ class WantedQueue:
                         queue_manager.move_to_unreleased(item, "Wanted")
                         return {'status': 'unreleased', 'item_data': item, 'message': f"{item_identifier} moved to Unreleased (>24h to {log_release_type})."}
                     else:
-                        return {'status': 'wait', 'item_data': item, 'message': f"{item_identifier} waiting (<24h to {log_release_type})."}
+                        return {'status': 'wait', 'item_data': item, 'message': f"{item_identifier} waiting (<24h to {log_release_type}).",
+                                'retry_in': time_until_release.total_seconds()}
             
             logging.warning(f"[{item_identifier}] Reached end of readiness check with no definitive action (e.g. no release_date and not magnet_assigned but wasn't caught). Defaulting to wait.")
             return {'status': 'wait', 'item_data': item, 'message': f"{item_identifier} undecided, defaulting to wait."}
@@ -377,6 +389,12 @@ class WantedQueue:
 
             # 3. Build Query for Candidate Items (REGULAR items)
             query = "SELECT * FROM media_items WHERE state = 'Wanted' AND (ghostlisted IS NULL OR ghostlisted = 0)" # This will not pick up already moved forced items
+            # Leave out items that just evaluated to 'wait'/'error' so the LIMIT
+            # below reaches the titles behind them. (ids are ints: inlined to
+            # avoid the bound-variable limit.)
+            deferred_ids = [int(i) for i in self._deferred_ids() if str(i).lstrip('-').isdigit()]
+            if deferred_ids:
+                query += " AND id NOT IN (" + ",".join(str(i) for i in deferred_ids) + ")"
             params = []
             order_by_clauses = []
             sort_order_type = get_setting("Queue", "queue_sort_order", "None")
@@ -427,22 +445,13 @@ class WantedQueue:
             
             candidate_items = [dict(row) for row in candidate_items_raw]
 
-            if source_priority_list: 
-                def get_source_priority_key(item):
-                    source = item.get('content_source', '')
-                    priority_index = source_priority_list.index(source) if source in source_priority_list else len(source_priority_list)
-                    type_priority = 0 
-                    if sort_order_type == "Movies First":
-                        type_priority = 0 if item.get('type') == 'movie' else 1
-                    elif sort_order_type == "Episodes First":
-                        type_priority = 0 if item.get('type') == 'episode' else 1
-                    
-                    if sort_by_release_date:
-                        release_date_val = item.get('release_date') or ''
-                        return (priority_index, type_priority, release_date_val, item.get('title', ''))
-                    else:
-                        return (priority_index, type_priority, item.get('title', ''))
-                candidate_items.sort(key=get_source_priority_key)
+            if source_priority_list:
+                # Same order as the scraping queue (one key: source priority, type,
+                # release date newest first, then each show's episodes in order).
+                # This used to sort release dates oldest first.
+                from queues.scraping_queue import scraping_sort_key
+                candidate_items.sort(key=scraping_sort_key(sort_order_type, content_source_priority, sort_by_release_date,
+                                                               candidate_items))
 
             # 4. Process Candidate Items
             current_datetime = datetime.now()
@@ -485,6 +494,7 @@ class WantedQueue:
                     continue
                 
                 if status == 'error':
+                    self._defer_item(item_id)
                     if item_imdb_id:
                         shows_fully_processed_this_cycle.add(item_imdb_id) # Mark show due to error
                         if item['type'] == 'episode': 
@@ -497,6 +507,7 @@ class WantedQueue:
                 if status == 'wait':
                     # Item is waiting. Process next candidate item individually.
                     # Do NOT advance past other episodes of this show in candidate_items.
+                    self._defer_item(item_id, evaluation_result.get('retry_in'))
                     idx += 1
                     continue
 

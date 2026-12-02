@@ -229,3 +229,80 @@ class NewFeatureTests(unittest.TestCase):
         self.assertFalse(out['enabled'])
         self.assertEqual(out['counts'], {})
         self.assertNotIn('error', out)
+
+
+class LibraryFeatureTests(unittest.TestCase):
+    """Curtain Call, Clyde Recommends, Home rotation and the repair window (0.9.5-0.9.8)."""
+
+    def test_new_tools_listed(self):
+        names = {t['name'] for t in mcp.handle({'jsonrpc': '2.0', 'id': 1, 'method': 'tools/list'})['result']['tools']}
+        self.assertTrue({'curtain_call_status', 'clyde_recommends_status', 'preset_collections_status',
+                         'repair_scan_status'} <= names)
+
+    def test_new_help_pages(self):
+        topics = mcp.tool_get_help()['topics']
+        for t in ('curtain-call', 'clyde_recommends', 'plex_preset_collections'):
+            self.assertIn(t, topics)
+        # underscores, spaces and hyphens all find the hyphenated page (named after its /curtain-call URL)
+        for q in ('curtain_call', 'Curtain Call', 'curtain-call'):
+            page = mcp.tool_get_help(q)
+            self.assertEqual(page.get('topic'), 'curtain-call', q)
+            self.assertIn('Leaving Soon', page['text'])
+        self.assertIn('Nightly Repair Scan', mcp.tool_get_help('debrid_manager')['text'])
+
+    def test_curtain_call_settings_described_with_defaults(self):
+        cfg = {'Library Cleanup': {'enabled': True, 'viewer_mode': 'any', 'movie_never_watched_enabled': True}}
+        with mock.patch.object(mcp, '_schema', return_value={'Scraping': {}}), \
+                mock.patch.object(mcp, '_get_setting', side_effect=lambda s, *a: cfg.get(s, {})):
+            out = mcp.tool_list_settings('library cleanup')
+            row = mcp.tool_explain_setting('Library Cleanup', 'grace_days')
+        self.assertIn('Curtain Call', out['edited_on'])
+        rows = {r['setting']: r for r in out['settings']}
+        self.assertEqual(rows['viewer_mode']['value'], 'any')
+        self.assertIn('every known viewer', rows['viewer_mode']['description'])
+        self.assertIn('default 180', rows['movie_never_watched_days']['description'])
+        self.assertIn('not saved', row['value'])
+        self.assertIn('default 14', row['description'])
+
+    def test_recommends_user_keys_described(self):
+        cfg = {'Clyde Recommends': {'clyde_recommends_enabled': True, 'rec_user_plex:3': True}}
+        with mock.patch.object(mcp, '_schema', return_value={}), \
+                mock.patch.object(mcp, '_get_setting', side_effect=lambda s, *a: cfg.get(s, {})):
+            rows = {r['setting']: r for r in mcp.tool_list_settings('Clyde Recommends')['settings']}
+        self.assertTrue(rows['rec_user_plex:3']['value'])
+        self.assertIn('gets a row', rows['rec_user_plex:3']['description'])
+        self.assertNotIn('rec_user_<viewer id>', rows)
+
+    def test_overview_feature_flags(self):
+        cfg = {'Library Cleanup': {'enabled': True}, 'Clyde Recommends': {},
+               'Plex Preset Collections': {'home_rotation_enabled': True},
+               'Repairs': {'window_start': '00:00', 'window_end': '06:00'}}
+        with mock.patch.object(mcp, '_get_setting', side_effect=lambda s, *a: cfg.get(s)):
+            flags = mcp._feature_flags()
+        self.assertEqual(flags, {'curtain_call': True, 'clyde_recommends': False, 'preset_home_rotation': True,
+                                 'repair_window': '00:00-06:00'})
+        with mock.patch.object(mcp, '_get_setting', return_value=None):
+            self.assertIn('not set', mcp._feature_flags()['repair_window'])
+
+    def test_curtain_call_status_trims_and_explains(self):
+        import types
+        fake = types.ModuleType('database.library_cleanup')
+        fake.get_status = lambda: {'enabled': True, 'server': 'plex', 'last_run': 'x', 'last_summary': {'flagged': 3},
+                                   'flagged': [{'title': f'T{i}', 'days_left': i} for i in range(5)],
+                                   'deleted': [{'title': 'Old'}], 'exclusions': []}
+        fake.load_config = lambda: {'enabled': True, 'grace_days': 14}
+        fake._history_stale = lambda now: None
+        import database
+        with mock.patch.dict(sys.modules, {'database.library_cleanup': fake}), \
+                mock.patch.object(database, 'library_cleanup', fake, create=True):
+            out = mcp.tool_curtain_call_status(limit=2)
+        self.assertEqual(out['leaving_soon_count'], 5)
+        self.assertEqual([f['title'] for f in out['leaving_soon']], ['T0', 'T1'])
+        self.assertIsNone(out['watch_history_problem'])
+        self.assertIn('blacklist', out['how_it_works'])
+
+    def test_status_tools_report_errors_instead_of_raising(self):
+        with mock.patch.dict(sys.modules, {'routes.debrid_manager.repair': None}):
+            self.assertIn('error', mcp.tool_repair_scan_status())
+        for name in ('curtain_call_status', 'clyde_recommends_status', 'preset_collections_status', 'repair_scan_status'):
+            self.assertIn('content', mcp.call_tool(name, {}))

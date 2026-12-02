@@ -262,6 +262,31 @@ def clyde_sidecar_paths(saved_via='sidecar'):
         conn.close()
 
 
+def move_path(old_path, new_path) -> int:
+    """A sidecar subtitle was renamed or moved (its episode was renumbered):
+    its history rows follow it, so it is still known as Clyde's."""
+    if not old_path or not new_path:
+        return 0
+    old_str, norm = str(old_path), os.path.normpath(str(old_path))
+    try:
+        conn = get_db_connection()
+    except Exception:
+        return 0
+    try:
+        _ensure_table(conn)
+        candidates = (old_str,) if norm == old_str else (old_str, norm)
+        q = ','.join('?' * len(candidates))
+        n = conn.execute(f"UPDATE subtitle_history SET path = ? WHERE path IN ({q})",
+                         (str(new_path), *candidates)).rowcount
+        conn.commit()
+        return n
+    except Exception as e:
+        logging.debug(f"[subs] history path move failed: {e}")
+        return 0
+    finally:
+        conn.close()
+
+
 def is_clyde_path(path, saved_via='sidecar'):
     """True only when `path` is recorded in subtitle_history as written by
     Clyde (and, for local sidecars, is not a symlink). On missing/ambiguous

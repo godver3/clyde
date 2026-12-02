@@ -4,6 +4,9 @@ from difflib import SequenceMatcher
 import unicodedata
 from scraper.functions import *
 from functools import lru_cache
+from typing import Optional, Tuple
+
+from scraper.functions.anime_utils import is_latin_script
 
 # Pre-compiled regex patterns for better performance
 _SHIELD_PATTERN = re.compile(r'S\.H\.I\.E\.L\.D\.?|S\s+H\s+I\s+E\s+L\s+D', re.IGNORECASE)
@@ -83,3 +86,16 @@ def normalize_title(title: str) -> str:
     normalized = ''.join(chars).strip('.').lower()
     
     return normalized
+
+
+def provider_title_search_key(title: str, year: Optional[int]) -> Tuple[str, ...]:
+    """Ignore punctuation, leading 'The' and release-year labels in search titles."""
+    title = re.sub(r'\s*\((?:19|20)\d{2}\)\s*$', '', title).strip() or title
+    # The similarity normalizer removes non-Latin letters. Keep them in query keys.
+    normalized = normalize_title(title) if is_latin_script(title) else title.casefold()
+    words = normalized.replace('&', ' and ').replace('.', ' ').replace('-', ' ').split()
+    if len(words) > 1 and words[-1] == str(year):
+        words.pop()
+    if len(words) > 1 and words[0] == 'the':
+        words.pop(0)
+    return tuple(words) or (title.casefold(),)

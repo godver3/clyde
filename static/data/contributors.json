@@ -1,0 +1,683 @@
+{
+  "generated_at": "2026-12-02T10:55:28Z",
+  "source_ref": "HEAD@aac0a5fe",
+  "total_commits": 3045,
+  "first_commit_date": "2024-07-19",
+  "last_commit_date": "2026-12-02",
+  "totals": {
+    "commits": 3045,
+    "contributors": 11,
+    "lines_added": 1035003,
+    "lines_removed": 499005,
+    "prs_merged": 264,
+    "prs_opened": 264
+  },
+  "prs_source": "github",
+  "eras": [
+    {
+      "id": "godver3",
+      "title": "cli_debrid",
+      "maintainer": "godver3",
+      "maintainer_github": "godver3",
+      "start": "2024-07-19",
+      "end": "2025-11-30",
+      "blurb": "Where it all began: a terminal program that grew a web UI within a week",
+      "total_commits": 1678,
+      "lines_added": 402360,
+      "lines_removed": 214216,
+      "prs_merged": 47,
+      "prs_opened": 47,
+      "contributors": [
+        {
+          "name": "godver3",
+          "github": "godver3",
+          "commits": 1624,
+          "first": "2024-07-19",
+          "last": "2025-10-20",
+          "lines_added": 396501,
+          "lines_removed": 212818,
+          "prs_merged": 47,
+          "prs_opened": 46
+        },
+        {
+          "name": "mash2k3",
+          "github": "mash2k3",
+          "commits": 53,
+          "first": "2024-08-07",
+          "last": "2025-03-22",
+          "lines_added": 5371,
+          "lines_removed": 1388,
+          "prs_merged": 0,
+          "prs_opened": 1
+        },
+        {
+          "name": "BIVEM",
+          "github": "BIVEM",
+          "commits": 1,
+          "first": "2025-02-03",
+          "last": "2025-02-03",
+          "lines_added": 488,
+          "lines_removed": 10,
+          "prs_merged": 0,
+          "prs_opened": 0
+        }
+      ]
+    },
+    {
+      "id": "mash2k3",
+      "title": "cli_debrid, maintained",
+      "maintainer": "mash2k3",
+      "maintainer_github": "mash2k3",
+      "start": "2025-12-01",
+      "end": "2026-08-12",
+      "blurb": "Keeping the lights on",
+      "total_commits": 132,
+      "lines_added": 304933,
+      "lines_removed": 52982,
+      "prs_merged": 103,
+      "prs_opened": 103,
+      "contributors": [
+        {
+          "name": "mash2k3",
+          "github": "mash2k3",
+          "commits": 92,
+          "first": "2025-12-22",
+          "last": "2026-08-10",
+          "lines_added": 293882,
+          "lines_removed": 43251,
+          "prs_merged": 102,
+          "prs_opened": 85
+        },
+        {
+          "name": "godver3",
+          "github": "godver3",
+          "commits": 17,
+          "first": "2025-12-24",
+          "last": "2026-02-25",
+          "lines_added": 5580,
+          "lines_removed": 9146,
+          "prs_merged": 1,
+          "prs_opened": 8
+        },
+        {
+          "name": "Wiz1991",
+          "github": "Wiz1991",
+          "commits": 16,
+          "first": "2026-02-12",
+          "last": "2026-02-14",
+          "lines_added": 4094,
+          "lines_removed": 431,
+          "prs_merged": 0,
+          "prs_opened": 2
+        },
+        {
+          "name": "Jauntiness",
+          "github": "Jauntiness",
+          "commits": 7,
+          "first": "2026-06-16",
+          "last": "2026-06-17",
+          "lines_added": 1377,
+          "lines_removed": 154,
+          "prs_merged": 0,
+          "prs_opened": 7
+        }
+      ]
+    },
+    {
+      "id": "zab1996",
+      "title": "Clyde",
+      "maintainer": "zab1996",
+      "maintainer_github": "zab1996",
+      "start": "2026-08-13",
+      "end": null,
+      "blurb": "Becoming Clyde",
+      "total_commits": 1235,
+      "lines_added": 327710,
+      "lines_removed": 231807,
+      "prs_merged": 114,
+      "prs_opened": 114,
+      "contributors": [
+        {
+          "name": "zab1996",
+          "github": "zab1996",
+          "commits": 1201,
+          "first": "2026-08-13",
+          "last": "2026-12-02",
+          "lines_added": 319839,
+          "lines_removed": 231234,
+          "prs_merged": 74,
+          "prs_opened": 111
+        },
+        {
+          "name": "Wesley",
+          "github": "wesley-pattison",
+          "commits": 18,
+          "first": "2026-08-30",
+          "last": "2026-09-02",
+          "lines_added": 6107,
+          "lines_removed": 443,
+          "prs_merged": 0,
+          "prs_opened": 1
+        },
+        {
+          "name": "Caleb Brown",
+          "github": null,
+          "commits": 7,
+          "first": "2026-09-21",
+          "last": "2026-09-22",
+          "lines_added": 144,
+          "lines_removed": 8,
+          "prs_merged": 0,
+          "prs_opened": 0
+        },
+        {
+          "name": "AI Knight",
+          "github": "aiknight-labs",
+          "commits": 3,
+          "first": "2026-09-05",
+          "last": "2026-10-04",
+          "lines_added": 852,
+          "lines_removed": 103,
+          "prs_merged": 0,
+          "prs_opened": 1
+        },
+        {
+          "name": "godver3",
+          "github": "godver3",
+          "commits": 2,
+          "first": "2026-09-01",
+          "last": "2026-10-22",
+          "lines_added": 10,
+          "lines_removed": 3,
+          "prs_merged": 12,
+          "prs_opened": 1
+        },
+        {
+          "name": "chefboyrdave21",
+          "github": "chefboyrdave21",
+          "commits": 2,
+          "first": "2026-10-01",
+          "last": "2026-11-09",
+          "lines_added": 8,
+          "lines_removed": 5,
+          "prs_merged": 0,
+          "prs_opened": 0
+        },
+        {
+          "name": "mash2k3",
+          "github": "mash2k3",
+          "commits": 1,
+          "first": "2026-08-16",
+          "last": "2026-10-05",
+          "lines_added": 1,
+          "lines_removed": 1,
+          "prs_merged": 28,
+          "prs_opened": 0
+        },
+        {
+          "name": "Yaknar",
+          "github": "Yaknar",
+          "commits": 1,
+          "first": "2026-11-12",
+          "last": "2026-11-12",
+          "lines_added": 749,
+          "lines_removed": 10,
+          "prs_merged": 0,
+          "prs_opened": 0
+        }
+      ]
+    }
+  ],
+  "all_time": {
+    "contributors": [
+      {
+        "name": "godver3",
+        "github": "godver3",
+        "commits": 1643,
+        "first": "2024-07-19",
+        "last": "2026-10-22",
+        "lines_added": 402091,
+        "lines_removed": 221967,
+        "prs_merged": 60,
+        "prs_opened": 55
+      },
+      {
+        "name": "zab1996",
+        "github": "zab1996",
+        "commits": 1201,
+        "first": "2026-08-13",
+        "last": "2026-12-02",
+        "lines_added": 319839,
+        "lines_removed": 231234,
+        "prs_merged": 74,
+        "prs_opened": 111
+      },
+      {
+        "name": "mash2k3",
+        "github": "mash2k3",
+        "commits": 146,
+        "first": "2024-08-07",
+        "last": "2026-10-05",
+        "lines_added": 299254,
+        "lines_removed": 44640,
+        "prs_merged": 130,
+        "prs_opened": 86
+      },
+      {
+        "name": "Wesley",
+        "github": "wesley-pattison",
+        "commits": 18,
+        "first": "2026-08-30",
+        "last": "2026-09-02",
+        "lines_added": 6107,
+        "lines_removed": 443,
+        "prs_merged": 0,
+        "prs_opened": 1
+      },
+      {
+        "name": "Wiz1991",
+        "github": "Wiz1991",
+        "commits": 16,
+        "first": "2026-02-12",
+        "last": "2026-02-14",
+        "lines_added": 4094,
+        "lines_removed": 431,
+        "prs_merged": 0,
+        "prs_opened": 2
+      },
+      {
+        "name": "Jauntiness",
+        "github": "Jauntiness",
+        "commits": 7,
+        "first": "2026-06-16",
+        "last": "2026-06-17",
+        "lines_added": 1377,
+        "lines_removed": 154,
+        "prs_merged": 0,
+        "prs_opened": 7
+      },
+      {
+        "name": "Caleb Brown",
+        "github": null,
+        "commits": 7,
+        "first": "2026-09-21",
+        "last": "2026-09-22",
+        "lines_added": 144,
+        "lines_removed": 8,
+        "prs_merged": 0,
+        "prs_opened": 0
+      },
+      {
+        "name": "AI Knight",
+        "github": "aiknight-labs",
+        "commits": 3,
+        "first": "2026-09-05",
+        "last": "2026-10-04",
+        "lines_added": 852,
+        "lines_removed": 103,
+        "prs_merged": 0,
+        "prs_opened": 1
+      },
+      {
+        "name": "chefboyrdave21",
+        "github": "chefboyrdave21",
+        "commits": 2,
+        "first": "2026-10-01",
+        "last": "2026-11-09",
+        "lines_added": 8,
+        "lines_removed": 5,
+        "prs_merged": 0,
+        "prs_opened": 0
+      },
+      {
+        "name": "BIVEM",
+        "github": "BIVEM",
+        "commits": 1,
+        "first": "2025-02-03",
+        "last": "2025-02-03",
+        "lines_added": 488,
+        "lines_removed": 10,
+        "prs_merged": 0,
+        "prs_opened": 0
+      },
+      {
+        "name": "Yaknar",
+        "github": "Yaknar",
+        "commits": 1,
+        "first": "2026-11-12",
+        "last": "2026-11-12",
+        "lines_added": 749,
+        "lines_removed": 10,
+        "prs_merged": 0,
+        "prs_opened": 0
+      }
+    ]
+  },
+  "timeline": [
+    {
+      "month": "2024-07",
+      "total": 79,
+      "by": {
+        "godver3": 79
+      }
+    },
+    {
+      "month": "2024-08",
+      "total": 518,
+      "by": {
+        "godver3": 490,
+        "mash2k3": 28
+      }
+    },
+    {
+      "month": "2024-09",
+      "total": 460,
+      "by": {
+        "godver3": 438,
+        "mash2k3": 22
+      }
+    },
+    {
+      "month": "2024-10",
+      "total": 64,
+      "by": {
+        "godver3": 64
+      }
+    },
+    {
+      "month": "2024-11",
+      "total": 0,
+      "by": {}
+    },
+    {
+      "month": "2024-12",
+      "total": 145,
+      "by": {
+        "godver3": 143,
+        "mash2k3": 2
+      }
+    },
+    {
+      "month": "2025-01",
+      "total": 146,
+      "by": {
+        "godver3": 146
+      }
+    },
+    {
+      "month": "2025-02",
+      "total": 60,
+      "by": {
+        "BIVEM": 1,
+        "godver3": 59
+      }
+    },
+    {
+      "month": "2025-03",
+      "total": 68,
+      "by": {
+        "godver3": 67,
+        "mash2k3": 1
+      }
+    },
+    {
+      "month": "2025-04",
+      "total": 31,
+      "by": {
+        "godver3": 31
+      }
+    },
+    {
+      "month": "2025-05",
+      "total": 38,
+      "by": {
+        "godver3": 38
+      }
+    },
+    {
+      "month": "2025-06",
+      "total": 21,
+      "by": {
+        "godver3": 21
+      }
+    },
+    {
+      "month": "2025-07",
+      "total": 22,
+      "by": {
+        "godver3": 22
+      }
+    },
+    {
+      "month": "2025-08",
+      "total": 17,
+      "by": {
+        "godver3": 17
+      }
+    },
+    {
+      "month": "2025-09",
+      "total": 8,
+      "by": {
+        "godver3": 8
+      }
+    },
+    {
+      "month": "2025-10",
+      "total": 1,
+      "by": {
+        "godver3": 1
+      }
+    },
+    {
+      "month": "2025-11",
+      "total": 0,
+      "by": {}
+    },
+    {
+      "month": "2025-12",
+      "total": 6,
+      "by": {
+        "godver3": 1,
+        "mash2k3": 5
+      }
+    },
+    {
+      "month": "2026-01",
+      "total": 11,
+      "by": {
+        "godver3": 2,
+        "mash2k3": 9
+      }
+    },
+    {
+      "month": "2026-02",
+      "total": 55,
+      "by": {
+        "Wiz1991": 16,
+        "godver3": 14,
+        "mash2k3": 25
+      }
+    },
+    {
+      "month": "2026-03",
+      "total": 16,
+      "by": {
+        "mash2k3": 16
+      }
+    },
+    {
+      "month": "2026-04",
+      "total": 10,
+      "by": {
+        "mash2k3": 10
+      }
+    },
+    {
+      "month": "2026-05",
+      "total": 13,
+      "by": {
+        "mash2k3": 13
+      }
+    },
+    {
+      "month": "2026-06",
+      "total": 13,
+      "by": {
+        "Jauntiness": 7,
+        "mash2k3": 6
+      }
+    },
+    {
+      "month": "2026-07",
+      "total": 3,
+      "by": {
+        "mash2k3": 3
+      }
+    },
+    {
+      "month": "2026-08",
+      "total": 173,
+      "by": {
+        "Wesley": 3,
+        "mash2k3": 6,
+        "zab1996": 164
+      }
+    },
+    {
+      "month": "2026-09",
+      "total": 73,
+      "by": {
+        "AI Knight": 1,
+        "Caleb Brown": 7,
+        "Wesley": 15,
+        "godver3": 1,
+        "zab1996": 49
+      }
+    },
+    {
+      "month": "2026-10",
+      "total": 246,
+      "by": {
+        "AI Knight": 2,
+        "chefboyrdave21": 1,
+        "godver3": 1,
+        "zab1996": 242
+      }
+    },
+    {
+      "month": "2026-11",
+      "total": 718,
+      "by": {
+        "Yaknar": 1,
+        "chefboyrdave21": 1,
+        "zab1996": 716
+      }
+    },
+    {
+      "month": "2026-12",
+      "total": 30,
+      "by": {
+        "zab1996": 30
+      }
+    }
+  ],
+  "milestones": [
+    {
+      "date": "2024-07-19",
+      "era": "godver3",
+      "title": "A terminal program",
+      "detail": "cli_debrid starts as a Python CLI: arrow-key menus and prompts like input(\"Enter IMDb ID: \").",
+      "terminal": {
+        "command": "python main.py",
+        "prompt": "Select an action:",
+        "choices": [
+          "Run Program",
+          "Edit Settings",
+          "Manual Scrape",
+          "Debug Commands",
+          "Exit"
+        ]
+      },
+      "people_label": "The original user group",
+      "people": [
+        {
+          "name": "mash2k3",
+          "github": "mash2k3"
+        },
+        {
+          "name": "gear",
+          "github": null
+        },
+        {
+          "name": "3barsilent",
+          "github": null
+        }
+      ]
+    },
+    {
+      "date": "2024-07-26",
+      "era": "godver3",
+      "title": "A web UI",
+      "detail": "Flask web server and the first web viewer (Jul 26-27).",
+      "image": "images/credits/web-viewer-2024-07.jpg",
+      "caption": "The first web viewer, booted from the Jul 27, 2024 commit"
+    },
+    {
+      "date": "2024-07-27",
+      "era": "godver3",
+      "title": "Docker",
+      "detail": "First Dockerfile."
+    },
+    {
+      "date": "2024-09-02",
+      "era": "godver3",
+      "title": "Onboarding",
+      "detail": "Guided first-run setup."
+    },
+    {
+      "date": "2024-09-24",
+      "era": "godver3",
+      "title": "cli_battery",
+      "detail": "Metadata battery folded into the main app, switch to SQL."
+    },
+    {
+      "date": "2024-10-04",
+      "era": "godver3",
+      "title": "Windows",
+      "detail": "First Windows build."
+    },
+    {
+      "date": "2025-01-16",
+      "era": "godver3",
+      "title": "The dashboard",
+      "detail": "A full web dashboard, queues, a scraper tester and a discover page.",
+      "image": "images/credits/dashboard-2025-01.jpg",
+      "caption": "The cli_debrid dashboard, from the README in January 2025"
+    },
+    {
+      "date": "2026-05-15",
+      "era": "mash2k3",
+      "title": "Usenet",
+      "detail": "Usenet support lands."
+    },
+    {
+      "date": "2026-11-16",
+      "era": "zab1996",
+      "title": "Built-in mount engine",
+      "detail": "No external mount needed."
+    },
+    {
+      "date": "2026-11-20",
+      "era": "zab1996",
+      "title": "AI Assistant (MCP)",
+      "detail": "Read-only MCP endpoint."
+    },
+    {
+      "date": "2026-11-24",
+      "era": "zab1996",
+      "title": "Clyde",
+      "detail": "cli_debrid is renamed Clyde."
+    }
+  ]
+}

@@ -17,6 +17,7 @@ from .exceptions import TorboxAPIError, TorboxAuthError
 from database.not_wanted_magnets import add_to_not_wanted
 from utilities.phalanx_db_cache_manager import PhalanxDBClassManager
 from utilities.settings import get_setting
+from ..base import has_status
 
 
 class TorboxProvider(DebridProvider):
@@ -359,6 +360,8 @@ class TorboxProvider(DebridProvider):
                 if not torrent_id:
                     # Queued but not yet in mylist — treat queued_id as the handle
                     torrent_id = f"queued:{payload['queued_id']}"
+                    if queued_hash:
+                        self._queued_handle_hashes()[torrent_id] = str(queued_hash).lower()
                     logging.info(f"Torbox torrent queued (queued_id={payload['queued_id']}), using queued handle")
 
             if not torrent_id:
@@ -422,7 +425,95 @@ class TorboxProvider(DebridProvider):
             logging.error(f"Error getting Torbox traffic information: {str(e)}")
             raise ProviderUnavailableError(f"Failed to get user traffic: {str(e)}")
 
+    def _queued_handle_hashes(self) -> Dict[str, str]:
+        """queued:<id> handle -> torrent hash, recorded when TorBox queues an add."""
+        if not hasattr(self, '_queued_hashes'):
+            self._queued_hashes = {}
+        return self._queued_hashes
+
+    def _queued_handle_resolved(self) -> Dict[str, str]:
+        """queued:<id> handle -> the real torrent id it turned into."""
+        if not hasattr(self, '_queued_real_ids'):
+            self._queued_real_ids = {}
+        return self._queued_real_ids
+
+    _QUEUED_LOOKUP_INTERVAL = 30  # seconds between mylist lookups per unresolved handle
+
+    def _queued_lookup_due(self, handle: str) -> bool:
+        """Rate-limit mylist lookups for a handle that has not resolved yet: the
+        queue cycle and the queue page both poll it."""
+        if not hasattr(self, '_queued_lookup_at'):
+            self._queued_lookup_at = {}
+        now = time.monotonic()
+        last = self._queued_lookup_at.get(handle)
+        if last is not None and now - last < self._QUEUED_LOOKUP_INTERVAL:
+            return False
+        self._queued_lookup_at[handle] = now
+        return True
+
+    def _queued_handle_hash(self, handle: str) -> str:
+        """The hash behind a handle: from the add, the add-time id map, or (after a
+        restart, when both are empty) the magnet stored on the item's row."""
+        hash_value = self._queued_handle_hashes().get(handle)
+        if hash_value:
+            return hash_value
+        hash_value = next((h for h, tid in self._all_torrent_ids.items() if tid == handle), '')
+        if not hash_value:
+            try:
+                from database.database_reading import get_media_items_by_torrent_id
+                from ..common import extract_hash_from_magnet
+                for row in get_media_items_by_torrent_id(handle, columns=['filled_by_magnet']):
+                    hash_value = extract_hash_from_magnet(row.get('filled_by_magnet') or '') or ''
+                    if hash_value:
+                        break
+            except Exception as e:
+                logging.debug(f"[Torbox] Could not read the hash for queued handle {handle}: {e}")
+        if hash_value:
+            hash_value = hash_value.lower()
+            self._queued_handle_hashes()[handle] = hash_value
+        return hash_value
+
+    def _queued_handle_info(self, handle: str) -> Dict[str, Any]:
+        """Info for a ``queued:<id>`` handle (accepted by TorBox, not in mylist yet).
+
+        Resolves to the real torrent once it shows up in mylist (by hash). The
+        handle keeps resolving on every later call, and after a restart, until the
+        Checking queue has rewritten the rows to the real id. Until then it reports
+        a queued/downloading placeholder so Checking keeps waiting instead of
+        reading "not found" and dropping the job.
+        """
+        real_id = self._queued_handle_resolved().get(handle)
+        hash_value = self._queued_handle_hash(handle)
+        if not real_id and hash_value and self._queued_lookup_due(handle):
+            try:
+                existing = self._find_existing_torrent(hash_value)
+            except Exception as e:
+                logging.debug(f"[Torbox] Could not look up queued handle {handle}: {e}")
+                existing = None
+            if existing and existing.get('id') is not None:
+                real_id = str(existing['id'])
+                self._queued_handle_resolved()[handle] = real_id
+                self._all_torrent_ids[hash_value] = real_id
+                logging.info(f"[Torbox] Queued handle {handle} is now torrent {real_id}")
+        if real_id:
+            # Once resolved, the handle is that torrent: if it is gone from the
+            # account, report it missing so Checking can act on it right away.
+            return self.get_torrent_info(real_id)
+        return {
+            'id': handle,
+            'hash': hash_value,
+            'filename': '',
+            'files': [],
+            'bytes': 0,
+            'progress': 0,
+            'download_state': 'queued',
+            'status': 'downloading',
+        }
+
     def get_torrent_info(self, torrent_id: str) -> Optional[Dict[str, Any]]:
+        if str(torrent_id).startswith('queued:'):
+            self.update_status(torrent_id, TorrentStatus.DOWNLOADING)
+            return self._queued_handle_info(str(torrent_id))
         try:
             result = make_request('GET', '/torrents/mylist', self.api_key, params={'bypass_cache': 'true', 'id': torrent_id})
             payload = get_data_payload(result)
@@ -448,7 +539,7 @@ class TorboxProvider(DebridProvider):
 
             return normalized
         except Exception as e:
-            if "404" in str(e):
+            if has_status(e, 404):
                 self.update_status(torrent_id, TorrentStatus.REMOVED)
             else:
                 logging.error(f"Error getting Torbox torrent info: {str(e)}")
@@ -583,36 +674,70 @@ class TorboxProvider(DebridProvider):
             logging.error(f"Error listing Torbox torrents: {str(e)}")
             return []
 
+    @staticmethod
+    def _delete_already_gone(err: Any) -> bool:
+        """True when a delete error just says the torrent no longer exists."""
+        text = str(err or '').lower()
+        return has_status(text, 404) or any(marker in text for marker in ('not found', 'not_found', 'does not exist', 'no such'))
+
     def remove_torrent(self, torrent_id: str, removal_reason: Optional[str] = None) -> bool:
+        """Delete a torrent. Returns True once it is gone (including "already gone").
+
+        Any other failure raises ProviderUnavailableError, like Real-Debrid, AllDebrid
+        and Premiumize, so callers never report a removal that did not happen."""
+        # A queued: handle that already turned into a real torrent removes that
+        # torrent. One that never showed up in mylist has nothing to remove yet.
+        if str(torrent_id).startswith('queued:'):
+            handle = str(torrent_id)
+            real_id = self._queued_handle_resolved().get(handle)
+            if not real_id:
+                hash_value = self._queued_handle_hash(handle)
+                if hash_value:
+                    try:
+                        existing = self._find_existing_torrent(hash_value)
+                    except Exception as e:
+                        logging.debug(f"[Torbox] Could not look up queued handle {handle} before removing: {e}")
+                        existing = None
+                    if existing and existing.get('id') is not None:
+                        real_id = str(existing['id'])
+                        self._queued_handle_resolved()[handle] = real_id
+            if not real_id:
+                logging.debug(f"[Torbox] Skipping remove for queued handle {handle}: not on the account yet")
+                return True
+            logging.info(f"[Torbox] Removing torrent {real_id} for queued handle {handle}")
+            torrent_id = real_id
+
         hash_value = None
         try:
-            # queued: handles are not yet in mylist — nothing to remove
-            if str(torrent_id).startswith('queued:'):
-                logging.debug(f"[Torbox] Skipping remove for queued handle {torrent_id}")
-                return True
-
             info = self.get_torrent_info(torrent_id)
             if info:
                 hash_value = info.get('hash', '').lower()
+        except Exception as e:
+            logging.debug(f"[Torbox] Could not read hash before removing {torrent_id}: {e}")
 
+        try:
             make_request(
                 'POST',
                 '/torrents/controltorrent',
                 self.api_key,
                 json_data={'operation': 'delete', 'torrent_id': int(torrent_id)},
             )
+        except Exception as e:
+            if not self._delete_already_gone(e):
+                logging.error(f"Error removing Torbox torrent {torrent_id}: {str(e)}")
+                raise ProviderUnavailableError(f"Torbox delete of {torrent_id} failed: {e}") from e
 
-            self.update_status(torrent_id, TorrentStatus.REMOVED)
-            if hash_value:
+        self.update_status(torrent_id, TorrentStatus.REMOVED)
+        if hash_value:
+            try:
                 from database.torrent_tracking import mark_torrent_removed
                 mark_torrent_removed(hash_value, removal_reason or "Manual removal")
-                self._cached_torrent_ids.pop(hash_value, None)
-                self._cached_torrent_titles.pop(hash_value, None)
-                self._all_torrent_ids.pop(hash_value, None)
-            return True
-        except Exception as e:
-            logging.error(f"Error removing Torbox torrent {torrent_id}: {str(e)}", exc_info=True)
-            return False
+            except Exception as e:
+                logging.warning(f"[Torbox] Removed {torrent_id} but could not record it: {e}")
+            self._cached_torrent_ids.pop(hash_value, None)
+            self._cached_torrent_titles.pop(hash_value, None)
+            self._all_torrent_ids.pop(hash_value, None)
+        return True
 
     def cleanup(self) -> None:
         try:

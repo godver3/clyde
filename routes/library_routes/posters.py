@@ -1,14 +1,45 @@
 """Plex image proxy, poster cache status and poster fetches."""
 
-from flask import jsonify, Response
+from flask import jsonify, request, Response
 from ..models import user_required
 from utilities.settings import get_setting
 import logging
+import re
+from urllib.parse import urlencode
 import requests
 from ._common import library_bp
 
 # Keep-alive to the Plex server across the many poster requests of a page
 _plex_image_session = requests.Session()
+
+_PLEX_ARTWORK_PATH_RE = re.compile(
+    r'^/library/(?:metadata|collections)/\d+/'
+    r'(?:thumb|art|banner|poster|clearLogo|squareArt|composite)'
+    r'(?:/\d+)?$'
+)
+_SAFE_TRANSCODE_INT_PARAMS = ('width', 'height', 'minSize', 'upscale')
+
+
+def _validate_plex_image_request(plex_path: str, args):
+    """Return (allowed, extra_query_dict) for a requested Plex image path."""
+    if _PLEX_ARTWORK_PATH_RE.fullmatch(plex_path):
+        return True, {'includeAllConcerts': '1'}
+    if plex_path == '/photo/:/transcode':
+        urls = args.getlist('url') if args else []
+        if any(not _PLEX_ARTWORK_PATH_RE.fullmatch(u) for u in urls):
+            return False, {}
+        extra = {}
+        if urls:
+            extra['url'] = urls[0]
+        for key in _SAFE_TRANSCODE_INT_PARAMS:
+            val = args.get(key) if args else None
+            if val is not None:
+                if not str(val).isdigit():
+                    return False, {}
+                extra[key] = str(val)
+        return True, extra
+    return False, {}
+
 
 @library_bp.route('/plex_image/<path:plex_path>')
 @user_required
@@ -18,6 +49,15 @@ def plex_image_proxy(plex_path):
     Takes a Plex image path and proxies it through the Plex server with authentication
     """
     try:
+        # Build full Plex image URL - ensure path starts with /
+        if not plex_path.startswith('/'):
+            plex_path = '/' + plex_path
+
+        allowed, extra_params = _validate_plex_image_request(plex_path, request.args)
+        if not allowed:
+            logging.warning(f"Blocked disallowed Plex image path: {plex_path}")
+            return Response(status=404)
+
         plex_url = get_setting('Plex', 'url', default='').rstrip('/')
         plex_token = get_setting('Plex', 'token', default='')
 
@@ -25,13 +65,10 @@ def plex_image_proxy(plex_path):
             logging.error("Plex URL or token not configured")
             return Response(status=404)
 
-        # Build full Plex image URL - ensure path starts with /
-        if not plex_path.startswith('/'):
-            plex_path = '/' + plex_path
-
         # Request original poster without overlays by adding includeAllConcerts parameter
         # This tells Plex to return the raw poster image without custom overlays
-        full_url = f"{plex_url}{plex_path}?X-Plex-Token={plex_token}&includeAllConcerts=1"
+        query = urlencode({'X-Plex-Token': plex_token, **extra_params})
+        full_url = f"{plex_url}{plex_path}?{query}"
 
         # Fetch image from Plex
         response = _plex_image_session.get(full_url, timeout=10)

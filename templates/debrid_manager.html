@@ -41,8 +41,8 @@
         </script>
         {% endif %}
         <div class="dm-tabs">
-            {% if show_climount_tab and dm_mode != 'climount' %}
-            <button class="dm-tab{% if dm_default_tab == 'debrid-repair' %} active{% endif %}" data-tab="debrid-repair" title="Health checks and repair for debrid torrents served through cli_mount">
+            {% if (show_climount_tab or builtin_mount_holds_debrid) and dm_mode != 'climount' %}
+            <button class="dm-tab{% if dm_default_tab == 'debrid-repair' %} active{% endif %}" data-tab="debrid-repair" title="Health checks and repair for mounted debrid torrents">
                 <svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4.318 6.318a4.5 4.5 0 000 6.364L12 20.364l7.682-7.682a4.5 4.5 0 00-6.364-6.364L12 7.636l-1.318-1.318a4.5 4.5 0 00-6.364 0z"/></svg>
                 Health &amp; Repair
                 <span class="dm-tab-badge" id="debrid-tab-badge" style="display:none"></span>
@@ -631,9 +631,7 @@
         <div id="usage-error" class="dm-error" style="display:none"></div>
     </div>
 
-    {% if show_climount_tab %}
-    <!-- ── USENET TAB (cli_mount) ── -->
-    <div id="usenet-tab" class="dm-panel">
+    {% if show_climount_tab or builtin_mount_holds_debrid %}
         <style>
             /* Exact values from tangerine_overlays.css */
             #usenet-content { font-family:'Inter',system-ui,sans-serif; font-size:13px; color:#f0f0f0; }
@@ -671,8 +669,31 @@
             .dr-proto-badge { display:inline-block; font-size:0.65rem; font-weight:700; padding:1px 5px; border-radius:3px; margin-left:4px; vertical-align:middle; letter-spacing:0.04em; text-transform:uppercase; }
             .dr-proto-nzb { background:#1a2a3a; color:#80CBC4; border:1px solid #2a5a55; }
             .dr-proto-debrid { background:#2a1a3a; color:#CE93D8; border:1px solid #5a2a7a; }
+            /* Nightly repair scan */
+            .rs-section { margin-bottom:24px; }
+            .rs-section .un-btn:disabled { opacity:.45; cursor:not-allowed; }
+            .rs-meta { display:flex; flex-wrap:wrap; align-items:center; gap:6px 12px; font-size:12px; color:var(--text-secondary,#888); margin-bottom:12px; padding-left:13px; }
+            .rs-meta a { color:inherit; text-decoration:underline; text-underline-offset:2px; }
+            .rs-meta a:hover { color:#f0f0f0; }
+            .rs-running-badge { display:inline-flex; align-items:center; gap:5px; background:rgba(74,222,128,0.14); color:#4ade80; border:1px solid rgba(74,222,128,0.35); border-radius:10px; padding:1px 8px; font-size:11px; font-weight:600; vertical-align:middle; }
+            .rs-badge { display:inline-block; font-size:11px; font-weight:600; padding:2px 8px; border-radius:4px; white-space:nowrap; }
+            .rs-badge-window_closed { background:rgba(96,165,250,0.14); color:#60a5fa; border:1px solid rgba(96,165,250,0.3); }
+            .rs-badge-finished { background:rgba(0,212,170,0.14); color:#00d4aa; border:1px solid rgba(0,212,170,0.3); }
+            .rs-badge-running { background:rgba(74,222,128,0.14); color:#4ade80; border:1px solid rgba(74,222,128,0.3); }
+            .rs-badge-paused { background:rgba(255,170,68,0.12); color:#ffaa44; border:1px solid rgba(255,170,68,0.3); }
+            .rs-badge-skipped { background:rgba(128,128,128,0.14); color:#aaa; border:1px solid rgba(128,128,128,0.3); }
+            [data-rs="controls"] { display:flex; flex-wrap:wrap; gap:8px; }
+            .rs-badge-stopped { background:rgba(255,170,68,0.12); color:#ffaa44; border:1px solid rgba(255,170,68,0.3); }
+            .rs-badge-error { background:rgba(255,68,68,0.14); color:#ff6b6b; border:1px solid rgba(255,68,68,0.35); }
+            .rs-badge-other { background:rgba(128,128,128,0.14); color:#aaa; border:1px solid rgba(128,128,128,0.3); }
+            .rs-proto-sub { display:block; font-size:11px; color:var(--text-secondary,#777); margin-top:1px; font-weight:400; }
         </style>
 
+    {% endif %}
+
+    {% if show_climount_tab %}
+    <!-- ── USENET TAB (cli_mount) ── -->
+    <div id="usenet-tab" class="dm-panel">
         <!-- ── ACTIVE FILES WIDGET ── -->
         <style>
             #af-widget { margin-bottom:16px; }
@@ -777,6 +798,34 @@
                 </div>
             </div>
 
+            <div class="rs-section" data-rs-root="nzb">
+                <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;flex-wrap:wrap;gap:10px">
+                    <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+                        <div class="un-title">Nightly Repair Scan</div>
+                        <span class="rs-running-badge" data-rs="running" style="display:none">Running now</span>
+                        <span data-rs="control-state" hidden></span>
+                    </div>
+                    <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+                        <div data-rs="controls"></div>
+                        <button type="button" onclick="repairScanRefresh()" class="un-btn"><i class="fa-solid fa-rotate" style="color:#e8601c"></i> Refresh</button>
+                    </div>
+                </div>
+                <div class="rs-meta">
+                    <span data-rs="window">—</span>
+                    <span data-rs="sep" style="display:none">&middot;</span>
+                    <span data-rs="coverage"></span>
+                </div>
+                <div data-rs="control-error" role="status"></div>
+                <div data-rs="runs-container">
+                    <p style="color:var(--text-secondary,#666);padding:14px 0;margin:0">Loading scan history…</p>
+                </div>
+                <div data-rs="pagination" style="display:none;margin-top:12px;justify-content:center;align-items:center;gap:8px">
+                    <button type="button" class="un-btn" data-rs="prev-btn" onclick="repairScanPage(-1)" disabled>&#8592; Previous</button>
+                    <span data-rs="page-info" style="font-size:13px;color:var(--text-secondary,#666);padding:0 10px"></span>
+                    <button type="button" class="un-btn" data-rs="next-btn" onclick="repairScanPage(1)" disabled>Next &#8594;</button>
+                </div>
+            </div>
+
             <div id="usenet-inflight-section" style="display:none;margin-bottom:20px">
                 <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:12px;flex-wrap:wrap;gap:10px">
                     <div class="un-title">In-Flight Repairs <span id="usenet-inflight-badge" style="background:#ffaa44;color:#111;border-radius:10px;padding:1px 8px;font-size:0.75rem;margin-left:6px">0</span></div>
@@ -820,6 +869,8 @@
                         <option value="not_found">Not Found</option>
                         <option value="plex_deleted">Plex Deleted</option>
                         <option value="skipped_junk_source">Junk</option>
+                        <option value="unused_file">Unused file</option>
+                        <option value="ambiguous">Skipped</option>
                         <option value="cancelled">Cancelled</option>
                         <option value="error">Error</option>
                     </select>
@@ -842,12 +893,14 @@
 
 
     </div><!-- /usenet-tab -->
-    {% if dm_mode != 'climount' %}
-    <!-- ── HEALTH & REPAIR TAB (debrid torrents tracked by cli_mount) ── -->
+    {% endif %}
+    {% if (show_climount_tab or builtin_mount_holds_debrid) and dm_mode != 'climount' %}
+    <!-- ── HEALTH & REPAIR TAB ── -->
     <div id="debrid-repair-tab" class="dm-panel{% if dm_default_tab == 'debrid-repair' %} active{% endif %}">
         <div id="debrid-subtab-content">
-        <div id="dr-loading" style="padding:40px;text-align:center;color:#888">Loading…</div>
-        <div id="dr-content" style="display:none">
+        {% if show_climount_tab %}<div id="dr-loading" style="padding:40px;text-align:center;color:#888">Loading…</div>{% endif %}
+        <div id="dr-content"{% if show_climount_tab %} style="display:none"{% endif %}>
+            {% if show_climount_tab %}
 
             <div class="un-header">
                 <div>
@@ -930,6 +983,36 @@
                 </table>
             </div>
 
+            {% endif %}
+            <div class="rs-section" data-rs-root="torrent">
+                <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;flex-wrap:wrap;gap:10px">
+                    <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+                        <div class="un-title">Nightly Repair Scan</div>
+                        <span class="rs-running-badge" data-rs="running" style="display:none">Running now</span>
+                        <span data-rs="control-state" hidden></span>
+                    </div>
+                    <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+                        <div data-rs="controls"></div>
+                        <button type="button" onclick="repairScanRefresh()" class="un-btn"><i class="fa-solid fa-rotate" style="color:#CE93D8"></i> Refresh</button>
+                    </div>
+                </div>
+                <div class="rs-meta">
+                    <span data-rs="window">—</span>
+                    <span data-rs="sep" style="display:none">&middot;</span>
+                    <span data-rs="coverage"></span>
+                </div>
+                <div data-rs="control-error" role="status"></div>
+                <div data-rs="runs-container">
+                    <p style="color:var(--text-secondary,#666);padding:14px 0;margin:0">Loading scan history…</p>
+                </div>
+                <div data-rs="pagination" style="display:none;margin-top:12px;justify-content:center;align-items:center;gap:8px">
+                    <button type="button" class="un-btn" data-rs="prev-btn" onclick="repairScanPage(-1)" disabled>&#8592; Previous</button>
+                    <span data-rs="page-info" style="font-size:13px;color:var(--text-secondary,#666);padding:0 10px"></span>
+                    <button type="button" class="un-btn" data-rs="next-btn" onclick="repairScanPage(1)" disabled>Next &#8594;</button>
+                </div>
+            </div>
+
+            {% if show_climount_tab %}
             <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:16px;flex-wrap:wrap;gap:10px">
                 <div class="un-title">Repair Activity Log</div>
                 <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
@@ -954,11 +1037,11 @@
                 <button class="un-btn" id="dr-next-btn" onclick="debridActivityPage(1)" disabled>Next &#8594;</button>
             </div>
 
+            {% endif %}
         </div><!-- /dr-content -->
-        <div id="dr-error" style="display:none;padding:20px;color:#f87171;text-align:center"></div>
+        {% if show_climount_tab %}<div id="dr-error" style="display:none;padding:20px;color:#f87171;text-align:center"></div>{% endif %}
         </div><!-- /debrid-subtab-content -->
     </div><!-- /debrid-repair-tab -->
-    {% endif %}
     {% endif %}
 
     {% if show_plex_trash %}
@@ -2006,6 +2089,7 @@ window.TPL_DEBRID_MANAGER = {
 <script src="{{ url_for('static', filename='js/pages/debrid_manager/usage.js') }}"></script>
 <script src="{{ url_for('static', filename='js/pages/debrid_manager/usenet.js') }}"></script>
 <script src="{{ url_for('static', filename='js/pages/debrid_manager/repair.js') }}"></script>
+<script src="{{ url_for('static', filename='js/pages/debrid_manager/repair_scan.js') }}"></script>
 {% if show_plex_trash %}<script src="{{ url_for('static', filename='js/pages/debrid_manager/plex_trash.js') }}"></script>{% endif %}
 <script src="{{ url_for('static', filename='js/pages/debrid_manager/reconcile.js') }}"></script>
 {% if symlink_mode %}<script src="{{ url_for('static', filename='js/pages/debrid_manager/symlink_audit.js') }}"></script>{% endif %}

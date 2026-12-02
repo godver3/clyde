@@ -1,0 +1,91 @@
+{# Settings card; rendered from templates/settings_tabs/page_media_server.html #}
+{% set _fmset = settings.get('File Management', {}) %}
+{% set _on_silo = (_fmset.get('file_collection_management') == 'Symlinked/Local' and _fmset.get('media_server_type') == 'silo')
+                  or (_fmset.get('file_collection_management') == 'Plex' and _fmset.get('plex_mode_media_server') == 'silo') %}
+{% if not _on_silo %}
+{% set _cr = settings.get('Clyde Recommends', {}) %}
+<div class="settings-section settings-card">
+    <div class="settings-section-header">
+        <svg class="expand-icon settings-toggle-icon" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7"/>
+        </svg>
+        <div class="settings-header-left">
+            <h4>Clyde Recommends</h4>
+        </div>
+    </div>
+    <div class="settings-section-content">
+
+<div class="settings-form-group">
+    <p class="settings-description" style="margin-bottom:12px;">A personal row of up to 20 titles already in your library that the person hasn't watched yet, picked from their own watch history (people with no history yet get what's popular on your server). Watched titles drop off at the next refresh. It refreshes daily and when you save.</p>
+    <ul class="settings-description" style="margin:0 0 4px 18px;padding:0;">
+        <li><b>Plex:</b> a collection per person, shown on each library's Recommended tab right below Recently Added. Clyde hides it from everyone else with a sharing restriction it adds and removes itself (as the server owner you can still see every row).</li>
+        <li><b>Jellyfin and Emby:</b> a playlist per person, called "Clyde Recommends", created in that person's own account.</li>
+    </ul>
+</div>
+
+<div class="settings-form-group">
+    <label class="settings-label" style="display:flex;align-items:center;gap:8px;">
+        <input type="checkbox" id="clyde-rec-enabled" name="Clyde Recommends.clyde_recommends_enabled"
+               data-section="Clyde Recommends" data-key="clyde_recommends_enabled"
+               {% if _cr.get('clyde_recommends_enabled') %}checked{% endif %}>
+        Make Clyde Recommends rows for the people ticked below
+    </label>
+    {% if recommend_viewers %}
+    <div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:8px;">
+        {% for v in recommend_viewers %}
+        <label style="display:flex;align-items:center;gap:6px;padding:4px 10px;background:rgba(255,255,255,0.05);border-radius:6px;cursor:pointer;font-size:0.9em;">
+            <input type="checkbox" id="clyde-rec-user-{{ loop.index }}" name="Clyde Recommends.rec_user_{{ v.id }}"
+                   data-section="Clyde Recommends" data-key="rec_user_{{ v.id }}"
+                   {% if _cr.get('rec_user_' ~ v.id) %}checked{% endif %}>
+            {{ v.name }}{% if v.history is defined and not v.history %} <span style="color:#888;font-size:0.85em;">(no history yet)</span>{% endif %}{% if v.source == 'silo' %} <span style="color:#888;font-size:0.85em;">(not supported on Silo)</span>{% endif %}
+        </label>
+        {% endfor %}
+    </div>
+    {% else %}
+    <div class="settings-description" style="margin-top:8px;">No viewers yet. Plex users appear once Plex is connected; Jellyfin and Emby users after the watch history has synced.</div>
+    {% endif %}
+</div>
+
+<div class="settings-form-group" style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;">
+    <button type="button" id="clyde-rec-run-btn" class="btn btn-secondary" style="white-space:nowrap;">Run Now</button>
+    <span id="clyde-rec-status" style="color:#aaa;font-size:0.85em;"></span>
+</div>
+
+<script>
+(function() {
+    var statusEl = document.getElementById('clyde-rec-status');
+    var runBtn = document.getElementById('clyde-rec-run-btn');
+    function loadStatus() {
+        fetch('/settings/api/clyde-recommends/status')
+            .then(function(r) { return r.json(); })
+            .then(function(d) {
+                if (!d.success) return;
+                var parts = [];
+                if (d.last_run) parts.push('Last run: ' + new Date(d.last_run + 'Z').toLocaleString());
+                Object.keys(d.users || {}).forEach(function(k) {
+                    var u = d.users[k];
+                    parts.push(u.name + ': ' + u.count + ' titles');
+                });
+                (d.messages || []).forEach(function(m) { parts.push(m); });
+                statusEl.textContent = parts.join(' · ') || 'Not yet run';
+            })
+            .catch(function() {});
+    }
+    loadStatus();
+    runBtn.addEventListener('click', function() {
+        runBtn.disabled = true;
+        fetch('/settings/api/clyde-recommends/run', {method: 'POST'})
+            .then(function(r) { return r.json(); })
+            .then(function(d) {
+                runBtn.disabled = false;
+                statusEl.textContent = d.success ? 'Refresh started. Save first if you changed who is ticked.' : ('Error: ' + d.error);
+                if (d.success) setTimeout(loadStatus, 60000);
+            })
+            .catch(function() { runBtn.disabled = false; statusEl.textContent = 'Request failed'; });
+    });
+})();
+</script>
+
+    </div>
+</div>
+{% endif %}

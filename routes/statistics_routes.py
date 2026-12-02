@@ -5,7 +5,7 @@ import time
 import logging
 import asyncio
 from utilities.settings import get_setting, set_setting
-from .models import user_required, onboarding_required 
+from .models import non_requester_required, user_required, onboarding_required 
 from routes.extensions import app_start_time
 from .program_operation_routes import get_program_status
 import math
@@ -1238,11 +1238,12 @@ def refresh_usage():
         return jsonify({'error': str(e)}), 500
 
 @statistics_bp.route('/move_to_wanted', methods=['POST'])
-@user_required
+@non_requester_required
 def move_to_wanted():
     """Move an item back to Wanted state, excluding its current release from the next scrape"""
+    conn = None
     try:
-        data = request.json
+        data = request.get_json(silent=True) or {}
         imdb_id = data.get('imdb_id')
         tmdb_id = data.get('tmdb_id')
         season_number = data.get('season_number')
@@ -1285,7 +1286,8 @@ def move_to_wanted():
         logging.error(f"Error moving item to Wanted state: {str(e)}")
         return jsonify({'success': False, 'error': str(e)}), 500
     finally:
-        conn.close()
+        if conn:
+            conn.close()
 
 def _read_size_cache() -> Optional[Dict]:
     from database.statistics import read_library_size_cache

@@ -12,7 +12,7 @@ import os
 from database.database_writing import update_version_name
 import sys
 from ._common import _reload_components_after_settings_change, migrate_clean_stale_scraper_keys_from_versions, migrate_clean_version_filter_keys, settings_bp
-from .default_versions import HARDCODED_DEFAULT_VERSIONS
+from .default_versions import HARDCODED_DEFAULT_VERSIONS, THREE_D_FILTER
 
 
 # Settings outside Scraping.versions that hold a single version name, with the
@@ -521,7 +521,9 @@ def scraping_content():
 
     template_name = 'settings_tabs/scraping.html'
 
+    from scraper.functions.provider_filters import configured_providers
     return render_template(template_name,
+                           debrid_filter_providers=configured_providers(),
                            settings=config,
                            settings_schema=schema,
                            version_names=version_names)
@@ -553,7 +555,7 @@ def get_version_settings_route():
         if not version:
             return jsonify({'error': 'No version provided'}), 400
         
-        version_settings = get_version_settings(version)
+        version_settings = get_version_settings(version, for_display=True)
         if not version_settings:
             return jsonify({'error': f'No settings found for version: {version}'}), 404
         
@@ -592,7 +594,17 @@ def save_version_settings():
                 except (ValueError, TypeError):
                     settings['wake_count'] = None
         
-        config['Scraping']['versions'][version] = settings
+        # Merge into the existing version: the Scraper Tester form doesn't carry every
+        # key (display_name, priorities of disabled scrapers), and replacing the whole
+        # version dropped them.
+        for field in ('max_size_gb', 'max_bitrate_mbps'):
+            if field in settings and settings[field] in ('', None):
+                settings[field] = None  # blank = no limit (JSON has no Infinity)
+        existing = config['Scraping']['versions'].get(version)
+        if isinstance(existing, dict):
+            existing.update(settings)
+        else:
+            config['Scraping']['versions'][version] = settings
         save_config(config)
 
         return jsonify({'success': True})
@@ -600,36 +612,14 @@ def save_version_settings():
         return jsonify({'success': False, 'error': str(e)}), 500
 
 def build_default_version():
-    """Settings for a new 'Default' version, taken from the schema defaults."""
-    version_schema = SETTINGS_SCHEMA['Scraping']['versions']['schema']
-    return {
-        'enable_hdr': version_schema['enable_hdr']['default'],
-        'max_resolution': version_schema['max_resolution']['default'],
-        'resolution_wanted': version_schema['resolution_wanted']['default'],
-        'resolution_weight': version_schema['resolution_weight']['default'],
-        'hdr_weight': version_schema['hdr_weight']['default'],
-        'similarity_weight': version_schema['similarity_weight']['default'],
-        'similarity_threshold': version_schema['similarity_threshold']['default'],
-        'similarity_threshold_anime': version_schema['similarity_threshold_anime']['default'],
-        'size_weight': version_schema['size_weight']['default'],
-        'bitrate_weight': version_schema['bitrate_weight']['default'],
-        'year_match_weight': version_schema['year_match_weight']['default'],
-        'foreign_language_penalty': version_schema['foreign_language_penalty']['default'],
-        'audio_description_penalty': version_schema['audio_description_penalty']['default'],
-        'preferred_filter_in': version_schema['preferred_filter_in']['default'],
-        'preferred_filter_out': version_schema['preferred_filter_out']['default'],
-        'filter_in': version_schema['filter_in']['default'],
-        'filter_out': version_schema['filter_out']['default'],
-        'min_size_gb': version_schema['min_size_gb']['default'],
-        'max_size_gb': version_schema['max_size_gb']['default'],
-        'min_bitrate_mbps': version_schema['min_bitrate_mbps']['default'],
-        'max_bitrate_mbps': version_schema['max_bitrate_mbps']['default'],
-        'wake_count': version_schema['wake_count']['default'],
-        'fallback_version': version_schema['fallback_version']['default'],
-        'anime_filter_mode': version_schema['anime_filter_mode']['default'],
-        'require_physical_release': version_schema['require_physical_release']['default'],
-        'language_code': version_schema['language_code']['default']
-    }
+    """Settings for a new 'Default' version: every setting at its schema default."""
+    from queues.config_manager import version_schema_defaults
+    settings = version_schema_defaults()
+    # JSON has no Infinity: an unlimited max is stored blank, as the settings page saves it.
+    for field in ('max_size_gb', 'max_bitrate_mbps'):
+        if settings.get(field) == float('inf'):
+            settings[field] = None
+    return settings
 
 @settings_bp.route('/versions/add_default', methods=['POST'])
 @admin_required
@@ -732,7 +722,7 @@ def add_separate_versions():
             ],
             'filter_out': [
                 'Telesync',
-                '3D',
+                THREE_D_FILTER,
                 '(?i)\\bHDTS\\b',
                 'HD-TS',
                 '\\.TS\\.',
@@ -780,7 +770,7 @@ def add_separate_versions():
             ],
             'filter_out': [
                 'Telesync',
-                '3D',
+                THREE_D_FILTER,
                 '(?i)\\bHDTS\\b',
                 'HD-TS',
                 '\\.TS\\.',

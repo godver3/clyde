@@ -134,14 +134,18 @@ async function loadMovieData() {
 
     try {
 
+        const hasUserPermissions = document.getElementById('has_user_permissions')?.value === 'True';
+
         // Fetch movie data and broken files in parallel
         const [movieResponse, brokenResponse] = await Promise.all([
             fetch(`/library/movie/${mediaId}/data`),
-            fetch('/library/check_broken_files', { method: 'POST' })
+            hasUserPermissions ? fetch('/library/check_broken_files', { method: 'POST' }) : Promise.resolve(null)
         ]);
 
         const data = await movieResponse.json();
-        const brokenData = await brokenResponse.json();
+        const brokenData = (brokenResponse && brokenResponse.ok && !brokenResponse.redirected)
+            ? await brokenResponse.json()
+            : {};
 
         // Store broken files in Set for fast lookup
         if (brokenData.success && brokenData.broken_files) {

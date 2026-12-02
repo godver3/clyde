@@ -305,6 +305,27 @@ def run_plex_preset_collections():
     except Exception as e:
         return jsonify({'success': False, 'error': str(e)}), 500
 
+@settings_bp.route('/api/clyde-recommends/status', methods=['GET'])
+@admin_required
+def get_clyde_recommends_status():
+    try:
+        from utilities.clyde_recommends import get_status
+        return jsonify({'success': True, **get_status()})
+    except Exception as e:
+        return jsonify({'success': False, 'error': str(e)}), 500
+
+@settings_bp.route('/api/clyde-recommends/run', methods=['POST'])
+@admin_required
+def run_clyde_recommends():
+    """Refresh the Clyde Recommends rows now, in the background."""
+    try:
+        import threading
+        from utilities.clyde_recommends import run
+        threading.Thread(target=run, daemon=True, name='clyde-recommends').start()
+        return jsonify({'success': True, 'message': 'Clyde Recommends refresh started'})
+    except Exception as e:
+        return jsonify({'success': False, 'error': str(e)}), 500
+
 @settings_bp.route('/api/plex-libraries', methods=['GET'])
 @admin_required
 def get_plex_libraries():

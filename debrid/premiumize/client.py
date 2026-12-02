@@ -25,6 +25,7 @@ Key design notes:
 """
 
 import logging
+from ..base import has_status
 import time
 from datetime import datetime
 from typing import Dict, List, Optional, Tuple, Union, Any
@@ -40,6 +41,12 @@ from .exceptions import PremiumizeAuthError
 from utilities.settings import get_setting
 
 logger = logging.getLogger(__name__)
+
+
+def _is_already_gone(err: Any) -> bool:
+    """True when a delete error just says the transfer no longer exists."""
+    text = str(err or '').lower()
+    return has_status(text, 404) or 'not found' in text or 'does not exist' in text or 'no such' in text
 
 # Transfer status → TorrentStatus mapping
 _STATUS_MAP = {
@@ -238,6 +245,8 @@ class PremiumizeProvider(DebridProvider):
 
     # ── Add torrent ─────────────────────────────────────────────────────────
 
+    _ADD_POLL_BUDGET = 30  # seconds add_torrent waits for a transfer to finish
+
     def add_torrent(
         self,
         magnet_link: Optional[str] = None,
@@ -273,26 +282,38 @@ class PremiumizeProvider(DebridProvider):
                     self._cached_torrent_ids[h.lower()] = transfer_id
                     self._all_torrent_ids[h.lower()]    = transfer_id
 
-            # Poll up to 30s for completion
+            # Poll for completion for up to _ADD_POLL_BUDGET seconds. Every poll
+            # lists all transfers, so back off (1s, 2s, 4s, ...) instead of
+            # hammering the endpoint once a second.
             finished_transfer = None
-            for attempt in range(30):
+            poll_start = time.monotonic()
+            delay = 1.0
+            attempt = 0
+            while True:
+                attempt += 1
                 transfers = self._list_transfers_raw()
                 current = next((t for t in transfers if str(t.get('id', '')) == transfer_id), None)
-                if not current:
-                    time.sleep(1)
-                    continue
-                raw_status = (current.get('status') or '').lower()
-                logger.debug(f"Premiumize transfer {transfer_id} status={raw_status} attempt={attempt+1}")
-                if raw_status in ('error', 'deleted', 'timeout'):
-                    raise TorrentAdditionError(
-                        f"Premiumize transfer failed: {current.get('message') or raw_status}")
-                if raw_status in ('finished', 'seeding'):
-                    logger.info(f"Premiumize transfer {transfer_id} ready after {attempt+1}s")
-                    finished_transfer = current
+                if current:
+                    raw_status = (current.get('status') or '').lower()
+                    logger.debug(f"Premiumize transfer {transfer_id} status={raw_status} attempt={attempt}")
+                    if raw_status in ('error', 'deleted', 'timeout'):
+                        reason = current.get('message') or raw_status
+                        # Don't leave a dead transfer on the account.
+                        try:
+                            self.remove_torrent(transfer_id, f"Transfer failed while adding: {reason}")
+                        except Exception as cleanup_err:
+                            logger.warning(f"Premiumize could not delete failed transfer {transfer_id}: {cleanup_err}")
+                        raise TorrentAdditionError(f"Premiumize transfer failed: {reason}")
+                    if raw_status in ('finished', 'seeding'):
+                        logger.info(f"Premiumize transfer {transfer_id} ready after {time.monotonic() - poll_start:.0f}s")
+                        finished_transfer = current
+                        break
+                remaining = self._ADD_POLL_BUDGET - (time.monotonic() - poll_start)
+                if remaining <= 0:
+                    logger.warning(f"Premiumize transfer {transfer_id} not finished after {self._ADD_POLL_BUDGET}s — handing to checking queue")
                     break
-                time.sleep(1)
-            else:
-                logger.warning(f"Premiumize transfer {transfer_id} not finished after 30s — handing to checking queue")
+                time.sleep(min(delay, remaining))
+                delay = min(delay * 2, 8.0)
 
             # Enrich torrent tracking record with debrid info + file list
             hash_for_tracking = None
@@ -521,21 +542,30 @@ class PremiumizeProvider(DebridProvider):
     # ── Remove ───────────────────────────────────────────────────────────────
 
     def remove_torrent(self, torrent_id: str, removal_reason: Optional[str] = None) -> bool:
-        """POST /transfer/delete id={torrent_id}"""
+        """POST /transfer/delete id={torrent_id}
+
+        Returns True once the transfer is gone (including "already gone").
+        Any other failure raises ProviderUnavailableError, like Real-Debrid and
+        AllDebrid, so callers never report a removal that did not happen."""
         try:
             resp = self._req('POST', '/transfer/delete', data={'id': torrent_id})
-            if resp and resp.get('status') != 'error':
-                logger.info(f"Premiumize transfer {torrent_id} deleted ({removal_reason})")
-                self._cached_torrent_ids = {
-                    h: tid for h, tid in self._cached_torrent_ids.items()
-                    if tid != torrent_id
-                }
-                return True
-            logger.warning(f"Premiumize delete {torrent_id}: {resp}")
-            return False
         except Exception as e:
-            logger.error(f"Premiumize remove_torrent error for {torrent_id}: {e}")
-            return False
+            if _is_already_gone(e):
+                resp = {'status': 'success'}
+            else:
+                logger.error(f"Premiumize remove_torrent error for {torrent_id}: {e}")
+                raise ProviderUnavailableError(f"Premiumize delete of {torrent_id} failed: {e}") from e
+        if not isinstance(resp, dict) or resp.get('status') == 'error':
+            message = resp.get('message') if isinstance(resp, dict) else resp
+            if not _is_already_gone(message):
+                logger.warning(f"Premiumize delete {torrent_id}: {resp}")
+                raise ProviderUnavailableError(f"Premiumize delete of {torrent_id} failed: {message or 'no response'}")
+        logger.info(f"Premiumize transfer {torrent_id} deleted ({removal_reason})")
+        self._cached_torrent_ids = {
+            h: tid for h, tid in self._cached_torrent_ids.items()
+            if tid != torrent_id
+        }
+        return True
 
     # ── List & counts ────────────────────────────────────────────────────────
 

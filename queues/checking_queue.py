@@ -21,6 +21,7 @@ from database.database_reading import get_media_item_by_id
 from database.core import get_db_connection
 import threading
 import functools
+from debrid.base import has_status
 
 # Define a constant for clarity when get_torrent_progress signals a missing torrent
 PROGRESS_RESULT_MISSING = "MISSING_TORRENT"
@@ -112,6 +113,8 @@ class CheckingQueue:
             self._rediscovery_exhausted = set()
         if not hasattr(self, '_immediate_scan_at'):
             self._immediate_scan_at = {}  # directory -> time of its last ffprobe-path immediate scan
+        if not hasattr(self, '_queued_promoted'):
+            self._queued_promoted = set()  # queued: handles already rewritten to their real id
         if not hasattr(self, '_cli_ids_sent'):
             self._cli_ids_sent = {}  # infohash -> cli_ids map last registered with cli_mount
 
@@ -131,9 +134,37 @@ class CheckingQueue:
             self._cli_ids_sent.pop(next(iter(self._cli_ids_sent)))
         return True
 
+    @staticmethod
+    def _checking_columns():
+        """Every media_items column except the scrape_results blob, or None to select *.
+
+        Checking never reads scrape_results (those candidates are consumed by
+        Adding), but the column holds the full scrape output per row, so
+        SELECT * every 30 s dragged all of it through for nothing. The column
+        list is read from the table because migrations add columns over time.
+        """
+        conn = None
+        try:
+            conn = get_db_connection()
+            cols = [row[1] for row in conn.execute("PRAGMA table_info(media_items)")]
+        except Exception as e:
+            logging.debug(f"CheckingQueue: could not read media_items columns, selecting *: {e}")
+            return None
+        finally:
+            if conn:
+                conn.close()
+        cols = [c for c in cols if c != 'scrape_results']
+        return cols or None
+
     def update(self):
         from database import get_all_media_items
-        db_items = get_all_media_items(state="Checking")
+        try:
+            db_items = get_all_media_items(state="Checking", columns=self._checking_columns(), raise_on_error=True)
+        except Exception as e:
+            # An error is not an empty queue: treating it as one would drop every
+            # item's per-torrent state (providers, strikes, times) below.
+            logging.error(f"CheckingQueue.update: could not read Checking items; keeping the previous {len(self.items)} item(s): {e}")
+            return
         old_item_ids = {item['id'] for item in self.items}
         old_torrent_ids = {item.get('filled_by_torrent_id') for item in self.items if item.get('filled_by_torrent_id')}
         
@@ -354,8 +385,35 @@ class CheckingQueue:
                         )
                         logging.info(f"Successfully reverted failed upgrade for {item_identifier}")
                     else:
-                        logging.error(f"Failed to restore previous state for {item_identifier} after missing torrent detection")
-                        # Fallback: Maybe move to wanted or keep in checking? For now, just log.
+                        # No snapshot to restore. Leaving the row in Checking made it reload
+                        # every cycle and re-send the failed-upgrade notification. By now
+                        # move_to_checking has written the failed release into filled_by_*,
+                        # so a plain revert to Collected would describe a file that never
+                        # arrived. Put the old copy back from the upgrading_from* columns the
+                        # upgrade saved; if those are missing, re-scrape it (Wanted) instead.
+                        old_file = item.get('upgrading_from')
+                        if old_file:
+                            from database.database_writing import update_media_item
+                            restore = {
+                                'state': 'Collected',
+                                'upgrading': False,
+                                'filled_by_file': old_file,
+                                'filled_by_title': old_file,
+                                'filled_by_torrent_id': item.get('upgrading_from_torrent_id') or None,
+                                'filled_by_magnet': None,  # the failed release's magnet
+                                'upgrading_from': None,
+                                'upgrading_from_torrent_id': None,
+                                'upgrading_from_version': None,
+                            }
+                            if item.get('upgrading_from_version'):
+                                restore['version'] = item['upgrading_from_version']
+                            logging.error(f"Failed to restore previous state for {item_identifier} after missing torrent detection. Reverting to the previous file {old_file!r}.")
+                            update_media_item(item_id, **restore)
+                        elif item.get('ghostlisted') == 1:
+                            logging.info(f"⛔ Skipping item {item_id} - ghostlisted, not moving back to Wanted (missing torrent, no upgrade snapshot)")
+                        else:
+                            logging.error(f"Failed to restore previous state for {item_identifier} after missing torrent detection and the previous file is unknown. Moving to Wanted.")
+                            queue_manager.move_to_wanted(item, "Checking")
 
                     # Remove the item from the checking queue since state is restored
                     if item in self.items:
@@ -832,6 +890,36 @@ class CheckingQueue:
         except Exception as e:
             logging.warning(f"Could not persist debrid_provider for torrent {torrent_id}: {e}")
 
+    def _promote_queued_handle(self, handle, real_id) -> None:
+        """Persist a resolved TorBox ``queued:<id>`` handle as the real torrent id.
+
+        The provider keeps answering for the handle by looking the torrent up on
+        every call, and the handle is all a restart would find in the row. Once
+        the provider reports a real id, write it to every row sharing the handle.
+        self.items is left alone: callers are mid-pass keyed on the old id, and
+        the next update() reloads the rows under the new one.
+        """
+        handle = str(handle) if handle else ''
+        real_id = str(real_id) if real_id is not None else ''
+        if not handle.startswith('queued:') or not real_id or real_id == handle \
+                or real_id.startswith('queued:') or handle in self._queued_promoted:
+            return
+        try:
+            from database.database_reading import get_media_items_by_torrent_id
+            from database.database_writing import update_media_item
+            rows = get_media_items_by_torrent_id(handle, columns=['id'])
+            failed = [row['id'] for row in rows
+                      if update_media_item(row['id'], filled_by_torrent_id=real_id) is False]
+        except Exception as e:
+            logging.warning(f"Could not persist resolved torrent id {real_id} for {handle}: {e}")
+            return
+        if failed:
+            # Leave the handle unpromoted so the next poll tries the write again.
+            logging.warning(f"Could not persist resolved torrent id {real_id} for {handle} on row(s) {failed}")
+            return
+        self._queued_promoted.add(handle)
+        logging.info(f"Queued handle {handle} resolved to torrent {real_id}; updated {len(rows)} row(s)")
+
     def get_torrent_progress(self, torrent_id: str) -> Union[int, str, None]:
         """
         Get the current progress percentage for a torrent or a status string.
@@ -859,6 +947,7 @@ class CheckingQueue:
 
             if status_result.status == TorrentFetchStatus.OK:
                 if isinstance(status_result.data, dict):
+                    self._promote_queued_handle(torrent_id, status_result.data.get('id'))
                     progress = status_result.data.get('progress', 0)
                     rd_status = status_result.data.get('status', '')
                     # If RD says it's actively downloading but progress hasn't ticked up yet,
@@ -1340,6 +1429,16 @@ class CheckingQueue:
         if not folder or not resolve_nzb_job_dir(mount, folder):
             return 'give_up', f'its folder is not on the mount ({reason})'
         return 'hold', reason
+
+    @staticmethod
+    def _stalled_download_timeout_minutes() -> int:
+        """Scraping > Stalled Download Timeout Minutes: how long a debrid torrent's
+        progress % may stay unchanged before it is removed. Never below 5 (the old fixed window)."""
+        try:
+            minutes = int(get_setting('Scraping', 'stalled_download_timeout_minutes', default=5) or 5)
+        except (TypeError, ValueError):
+            minutes = 5
+        return max(5, minutes)
 
     def _calculate_dynamic_queue_period(self, items):
         """Calculate a dynamic queue period based on the number of items.
@@ -1932,16 +2031,18 @@ class CheckingQueue:
                 if int(current_progress) == 100:
                     continue
                 
-                if current_time - last_check >= 300:  # 5 minutes
+                stall_minutes = self._stalled_download_timeout_minutes()
+                if current_time - last_check >= stall_minutes * 60:
                     if current_progress == last_progress:
-                        logging.info(f"No progress for torrent {torrent_id} in 5 minutes. Handling failed upgrade/download.")
+                        stall_reason = f"No download progress after {stall_minutes} minutes (stalled at {current_progress}%)"
+                        logging.info(f"No progress for torrent {torrent_id} in {stall_minutes} minutes. Handling failed upgrade/download.")
                         if str(torrent_id).startswith('nzb:'):
                             logging.info(f"NZB {torrent_id} stalled — skipping debrid removal")
                         else:
                             try:
                                 self._provider_for_torrent(torrent_id).remove_torrent(
                                     torrent_id,
-                                    removal_reason=f"No download progress after 5 minutes (stalled at {current_progress}%)"
+                                    removal_reason=stall_reason
                                 )
                                 logging.info(f"Removed failed torrent {torrent_id} from debrid service")
                             except Exception as e:
@@ -1969,7 +2070,7 @@ class CheckingQueue:
                                 notification_data = {
                                     'title': item.get('title', 'Unknown Title'),
                                     'year': item.get('year', ''),
-                                    'reason': f'No download progress after 5 minutes (stalled at {current_progress}%)'
+                                    'reason': stall_reason
                                 }
                                 send_upgrade_failed_notification(notification_data)
 
@@ -1977,7 +2078,7 @@ class CheckingQueue:
                                 upgrading_queue.log_failed_upgrade(
                                     item,
                                     item.get('filled_by_title', 'Unknown'),
-                                    f'No download progress after 5 minutes (stalled at {current_progress}%)'
+                                    stall_reason
                                 )
 
                                 # Restore the previous state
@@ -2161,7 +2262,7 @@ class CheckingQueue:
             logging.info(f"Handling ProviderUnavailableError for torrent {torrent_id}. Exception string: '{exc_str}'")
 
             # Explicitly check for 429 first
-            if "429" in exc_str:
+            if has_status(exc_str, 429):
                 logging.warning(
                     f"Rate limit (429) detected for torrent {torrent_id} (ProviderUnavailableError). "
                     f"Details: {exc_str}. Aborting stalled handling for this torrent in this cycle to allow for later retry."
@@ -2169,7 +2270,7 @@ class CheckingQueue:
                 return # This is the key retry mechanism: abort current handling
 
             # Then check for 404
-            elif "404" in exc_str:
+            elif has_status(exc_str, 404):
                 logging.warning(
                     f"Not found (404) detected for torrent {torrent_id} (ProviderUnavailableError). "
                     f"Details: {exc_str}. Continuing with stalled handling as if already removed."

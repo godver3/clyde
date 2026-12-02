@@ -4,6 +4,7 @@ from .torrent_tracking import create_torrent_tracking_table
 from .content_source_retry import create_retry_queue_table
 from .nzb_repair_activity import create_nzb_repair_activity_table
 from .nzb_playback_repair import create_nzb_playback_repair_table
+from .repair_scan import create_repair_scan_table
 from .scraper_grabs import create_scraper_grabs_table
 from .plex_reported_issues import create_plex_reported_issues_table
 import os
@@ -500,12 +501,6 @@ def migrate_schema():
             ''')
             logging.info("Successfully executed CREATE INDEX for idx_media_items_upcoming_releases.")
 
-        # Index for fast state-based queries (get_item_count_by_state)
-        if 'idx_media_items_state' not in existing_indexes:
-            logging.info("Attempting to create index idx_media_items_state...")
-            conn.execute('CREATE INDEX IF NOT EXISTS idx_media_items_state ON media_items(state);')
-            logging.info("Successfully executed CREATE INDEX for idx_media_items_state.")
-
         # Composite index for Blacklisted queries (state + ghostlisted for covering index)
         if 'idx_media_items_state_ghostlisted' not in existing_indexes:
             logging.info("Attempting to create index idx_media_items_state_ghostlisted...")
@@ -609,6 +604,13 @@ def migrate_schema():
             if 'failure_reason' not in columns:
                 conn.execute('ALTER TABLE symlinked_files_verification ADD COLUMN failure_reason TEXT')
                 logging.info("Successfully added failure_reason column to symlinked_files_verification table.")
+
+        # add_symlinked_file_for_verification looks a row up by (media_item_id, full_path) on every
+        # add, and the pending-verification queries filter on (verified, permanently_failed).
+        conn.execute('CREATE INDEX IF NOT EXISTS idx_symlinked_files_verification_item_path '
+                     'ON symlinked_files_verification(media_item_id, full_path)')
+        conn.execute('CREATE INDEX IF NOT EXISTS idx_symlinked_files_verification_status '
+                     'ON symlinked_files_verification(verified, permanently_failed)')
 
         # Fix future timestamps in statistics_summary table
         cursor.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='statistics_summary'")
@@ -878,6 +880,7 @@ def verify_database():
     # create_database() is only used for a brand-new database, so keeping the
     # playback table solely there leaves upgraded databases without it.
     create_nzb_playback_repair_table()
+    create_repair_scan_table()
     create_scraper_grabs_table()
     create_plex_reported_issues_table()
 
@@ -893,13 +896,15 @@ def verify_database():
         logging.error(f"Error ensuring overlay_removal_queue table: {e}")
     
     # Add statistics indexes
-    from .migrations import add_statistics_indexes, add_search_performance_indexes, add_statistics_composite_indexes, add_database_page_indexes, add_library_covering_index
+    from .migrations import add_statistics_indexes, add_search_performance_indexes, add_statistics_composite_indexes, add_database_page_indexes, add_library_covering_index, drop_redundant_media_items_indexes
     add_statistics_indexes()
     add_statistics_composite_indexes()
 
     # PHASE 1.3: Add search performance indexes
     add_search_performance_indexes()
     add_database_page_indexes()
+    # Drop indexes made redundant by wider ones (also removes them from existing installs)
+    drop_redundant_media_items_indexes()
 
     # Library page covering index for GROUP BY query performance
     add_library_covering_index()

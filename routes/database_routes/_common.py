@@ -1,6 +1,7 @@
 """Database blueprint plus path, source-filter and queue helpers shared by the database route modules."""
 
 from flask import Blueprint
+import json
 import logging
 from utilities.settings import get_setting
 from utilities.plex_removal_cache import cache_plex_removal
@@ -246,4 +247,128 @@ def source_filter_clause(db_columns, operator, value):
         return f"{expr} LIKE ?", [f'{value}%']
     if operator == 'ends_with' and value:
         return f"{expr} LIKE ?", [f'%{value}']
+    return None
+
+
+# ─── Episode order columns (computed) ──────────────────────────────────────
+# episode_order: the order Clyde numbers a show's episodes by (Show options /
+# Manual Assign; 'default' = TheTVDB's aired order, or Trakt/TMDB's without a
+# TVDB key). plex_ordering: the show's episode ordering in Plex, as the Plex
+# snapshot in use recorded it ('library default (aired)' = it follows the
+# library). Both are per show; movies have none.
+
+ORDER_COLUMNS = ('episode_order', 'plex_ordering')
+
+
+def episode_order_sql(db_columns):
+    """SQL for a row's episode_order ('' for movies)."""
+    if 'imdb_id' not in db_columns:
+        return None
+    is_show = "\"type\" IN ('episode', 'show', 'season')" if 'type' in db_columns else '1'
+    return (f"(CASE WHEN {is_show} THEN COALESCE((SELECT so.episode_order FROM show_overrides so "
+            f"WHERE so.imdb_id = media_items.imdb_id AND COALESCE(so.episode_order, '') != ''), 'default') "
+            f"ELSE '' END)")
+
+
+def ensure_order_tables(conn):
+    try:
+        from database.show_overrides import ensure_show_overrides_table
+        ensure_show_overrides_table(conn)
+    except Exception as e:
+        logging.debug(f"[Database] show_overrides table: {e}")
+
+
+def plex_ordering_by_imdb():
+    """imdb_id -> Plex ordering label, from the snapshot in use (else the
+    newest snapshot that recorded orderings). Empty without one."""
+    import os
+    import sqlite3 as _sqlite
+    try:
+        from utilities import plex_snapshot
+        path = plex_snapshot._db_path()
+        if not os.path.exists(path):
+            return {}
+        conn = _sqlite.connect(path)
+        try:
+            sid = plex_snapshot.in_use()
+            ids = [sid] if sid else []
+            ids += [r[0] for r in conn.execute("SELECT id FROM snapshots ORDER BY id DESC")]
+            for snap in ids:
+                out = {}
+                for imdb_id, data in conn.execute("SELECT imdb_id, data FROM shows WHERE snapshot_id = ?", (snap,)):
+                    try:
+                        d = json.loads(data or '{}')
+                    except ValueError:
+                        continue
+                    if 'show_ordering' not in d and 'library_ordering' not in d:
+                        continue  # taken before orderings were recorded
+                    out[imdb_id] = d.get('show_ordering') or f"library default ({d.get('library_ordering') or '?'})"
+                if out:
+                    return out
+            return {}
+        finally:
+            conn.close()
+    except Exception as e:
+        logging.debug(f"[Database] Plex orderings from the snapshot: {e}")
+        return {}
+
+
+def _label_matches(label, operator, value):
+    label, value = (label or ''), ('' if value in (None, 'None') else str(value))
+    lo, vo = label.lower(), value.lower()
+    if operator == 'is_null':
+        return not label
+    if operator == 'is_not_null':
+        return bool(label)
+    if operator == 'equals':
+        return lo == vo
+    if operator == 'not_equals':
+        return lo != vo
+    if operator == 'contains':
+        return vo in lo
+    if operator == 'not_contains':
+        return vo not in lo
+    if operator == 'starts_with':
+        return lo.startswith(vo)
+    if operator == 'ends_with':
+        return lo.endswith(vo)
+    return None
+
+
+def order_filter_clause(column, db_columns, operator, value):
+    """(where clause, params) for a filter on episode_order or plex_ordering,
+    or None when it can't apply."""
+    if column == 'episode_order':
+        expr = episode_order_sql(db_columns)
+        if expr is None:
+            return None
+        v = '' if value in (None, 'None') else str(value)
+        if operator == 'is_null':
+            return f"{expr} = ''", []
+        if operator == 'is_not_null':
+            return f"{expr} != ''", []
+        if operator in ('equals', 'not_equals'):
+            return (f"{expr} = ?" if operator == 'equals' else f"{expr} != ?"), [v]
+        if not v:
+            return None
+        pattern = {'contains': f'%{v}%', 'not_contains': f'%{v}%', 'starts_with': f'{v}%', 'ends_with': f'%{v}'}.get(operator)
+        if pattern is None:
+            return None
+        return (f"{expr} NOT LIKE ?" if operator == 'not_contains' else f"{expr} LIKE ?"), [pattern]
+    if column == 'plex_ordering':
+        if 'imdb_id' not in db_columns or operator in ('greater_than', 'less_than'):
+            return None
+        labels = plex_ordering_by_imdb()
+        if _label_matches('x', operator, value) is None:
+            return None
+        if operator in ('is_null', 'not_equals', 'not_contains'):
+            # Rows with no recorded ordering (movies, shows added since) match too
+            excluded = [i for i, lab in labels.items() if not _label_matches(lab, operator, value)]
+            if not excluded:
+                return '1=1', []
+            return f"(imdb_id IS NULL OR imdb_id NOT IN ({','.join('?' * len(excluded))}))", excluded
+        matched = [i for i, lab in labels.items() if _label_matches(lab, operator, value)]
+        if not matched:
+            return '0=1', []
+        return f"imdb_id IN ({','.join('?' * len(matched))})", matched
     return None

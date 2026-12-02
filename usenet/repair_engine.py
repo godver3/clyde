@@ -36,7 +36,8 @@ import logging
 import os
 import re
 import time
-from typing import Optional, Tuple
+from time import time as wall_time
+from typing import NamedTuple, Optional, Tuple
 
 import requests
 
@@ -207,6 +208,361 @@ def fetch_broken_items(annotate_mount: bool = False) -> list:
     return items
 
 
+def _health_check_active(entry):
+    return bool(entry.get('active_run_id')) or entry.get('status') in ('checking', 'repairing')
+
+
+def _scan_health_snapshot(client):
+    entries = client.list_repair_health(timeout=60, status='all')
+    if entries is None:
+        return None
+    return {
+        ((entry.get('protocol') or '').lower(), _entry_name(entry)): entry
+        for entry in entries if _entry_name(entry)
+    }
+
+
+def _supports_single_entry_health(client):
+    from usenet.base import UnsupportedFeaturesMixin
+
+    get_entry = getattr(client, 'get_entry_health', None)
+    if not callable(get_entry):
+        return False
+    return getattr(type(client), 'get_entry_health', None) is not UnsupportedFeaturesMixin.get_entry_health
+
+
+class _PendingHealthCheck(NamedTuple):
+    client: object
+    protocol: str
+    name: str
+    previous_check: Optional[str]
+    retry_after: Optional[float]
+    job_id: str = ''
+
+
+class RollingRepairScan:
+    """Re-check one mount entry at a time across both protocols.
+
+    It only checks: the mount marks a failed file broken, and the established repair
+    paths pick it up (the NZB broken-list watcher, the debrid repair cycle). Each
+    source is (client, on_broken); on_broken(entry) is an optional notification.
+    """
+
+    FALLBACK_SNAPSHOT_INTERVAL = 30
+    window_end = None
+    window_active = None
+
+    def __init__(self):
+        self._pending = None
+        self._pending_run_id = None
+        self._last_fallback_snapshot = {}
+        self._history_window_start = None
+        self._history_window_end = None
+        self._run_id = None
+        self._history_remaining = None
+        self._history_watch = None
+        self._history_finalized = False
+
+    @staticmethod
+    def _write_history(operation, *args):
+        try:
+            return operation(*args)
+        except Exception:
+            logger.exception('[RepairScan] Could not save scan history')
+
+    def _finish_check(self, repairs, listings, window_open):
+        from database.repair_scan import record_repair_scan_check, record_repair_scan_result
+
+        check = self._pending
+        entry = None
+        need_fallback = not _supports_single_entry_health(check.client)
+        if not need_fallback:
+            entry = (check.client.get_entry_health(check.name, job_id=check.job_id)
+                     if check.job_id else check.client.get_entry_health(check.name))
+            if isinstance(entry, dict):
+                if not window_open():
+                    return False
+                current = listings.get(check.client)
+                if isinstance(current, dict):
+                    if check.protocol:
+                        current.pop(('', check.name), None)
+                    current[(check.protocol, check.name)] = entry
+            elif entry is None:
+                if getattr(check.client, 'last_health_status', None) == 404:
+                    if not window_open():
+                        return False
+                    current = listings.get(check.client)
+                    if isinstance(current, dict):
+                        current.pop((check.protocol, check.name), None)
+                        current.pop(('', check.name), None)
+                else:
+                    need_fallback = True
+            else:
+                entry = None
+                need_fallback = True
+
+        if need_fallback:
+            now = time.monotonic()
+            last = self._last_fallback_snapshot.get(check.client)
+            if last is not None and now - last < self.FALLBACK_SNAPSHOT_INTERVAL:
+                return False
+            self._last_fallback_snapshot[check.client] = now
+            entries = _scan_health_snapshot(check.client)
+            if entries is None or not window_open():
+                return False
+            listings[check.client] = entries
+            entry = entries.get((check.protocol, check.name)) or entries.get(('', check.name))
+
+        if entry is not None:
+            if _health_check_active(entry):
+                return False
+            # cli_mount can return the old terminal status just after the POST.
+            # Both adapters expose the provider's completion timestamp.
+            checked = entry.get('last_checked_at')
+            if not checked or checked == check.previous_check:
+                # A dispatched request may have failed before the provider received it.
+                if check.retry_after is not None and time.monotonic() >= check.retry_after:
+                    self._pending = None
+                    self._pending_run_id = None
+                    logger.warning('[RepairScan] No fresh health result for %r', check.name)
+                return False
+            record_repair_scan_check(check.protocol, check.name, checked_at=wall_time())
+            # A result may arrive on a later pass. Attribute it to the dispatch.
+            if self._pending_run_id is not None:
+                self._write_history(record_repair_scan_result, self._pending_run_id, check.protocol,
+                                    entry.get('status') == 'broken')
+                if self._pending_run_id == self._run_id and self._history_remaining is not None:
+                    self._history_remaining.discard((check.protocol, check.name))
+            on_broken = repairs.get(check.protocol)
+            if entry.get('status') == 'broken' and on_broken:
+                try:
+                    on_broken(entry)
+                except Exception as exc:
+                    logger.warning('[RepairScan] Broken-file notification failed: %s', exc)
+            logger.info('[RepairScan] %s: %s', check.name, entry.get('status') or 'unknown')
+        self._pending = None
+        self._pending_run_id = None
+        return True
+
+    def _wait_for_check(self, repairs, listings, window_open):
+        from database.repair_scan import repair_scan_control_lock, repair_scan_blocked
+
+        def can_finish():
+            with repair_scan_control_lock:
+                return window_open() or (
+                    self.window_active is not None and self.window_active()
+                    and repair_scan_blocked(self._history_window_start)
+                )
+
+        while self._pending and can_finish():
+            if self._finish_check(repairs, listings, can_finish):
+                return True
+            if can_finish():
+                time.sleep(3)
+        return False
+
+    @staticmethod
+    def _stop_status(window_end):
+        if window_end is None or time.time() >= window_end:
+            return 'window_closed', 'The repair window closed.'
+        return 'stopped', 'The rolling repair scan was stopped.'
+
+    def _close_history(self, status, message):
+        from database.repair_scan import finish_repair_scan_run
+
+        if self._run_id is None or self._history_finalized:
+            return
+        self._history_finalized = True
+        if self._history_watch is not None:
+            self._history_watch.set()
+        self._write_history(finish_repair_scan_run, self._run_id, status, message)
+
+    def _watch_history_until_close(self, window_open):
+        from database.repair_scan import finish_repair_scan_run, repair_scan_blocked, repair_scan_control_lock
+
+        run_id, window_start, window_end = self._run_id, self._history_window_start, self._history_window_end
+        if (run_id is None or window_end is None or self._history_finalized
+                or self._history_watch is not None):
+            return
+        cancelled = self._history_watch = _threading.Event()
+
+        def watch():
+            # The dispatcher skips closed windows. This watcher only closes the
+            # history row and never dispatches a check or repair.
+            while not cancelled.is_set():
+                with repair_scan_control_lock:
+                    if time.time() >= window_end or not (window_open() or repair_scan_blocked(window_start)):
+                        if not cancelled.is_set():
+                            self._write_history(finish_repair_scan_run, run_id, *self._stop_status(window_end))
+                        return
+                delay = max(0, min(5, window_end - time.time()))
+                if cancelled.wait(delay):
+                    return
+
+        _threading.Thread(target=watch, name='repair-scan-history', daemon=True).start()
+
+    def run(self, sources, window_open, *, window_start, between_checks=None):
+        """Check the entries that still need a check in this window.
+
+        between_checks() runs after each finished check (e.g. to start a repair cycle).
+        """
+        from database.repair_scan import repair_scan_blocked, repair_scan_control_lock
+
+        if self._history_window_start != window_start:
+            self._close_history(*self._stop_status(self._history_window_end))
+            self._history_window_start = window_start
+            self._history_window_end = self.window_end
+            self._last_fallback_snapshot = {}
+            self._run_id = None
+            self._history_remaining = None
+            self._history_watch = None
+            self._history_finalized = False
+
+        try:
+            complete = self._run(sources, window_open, window_start, between_checks)
+        except Exception:
+            with repair_scan_control_lock:
+                if repair_scan_blocked(window_start):
+                    self._watch_history_until_close(window_open)
+                else:
+                    self._close_history('error', 'The scan encountered an error.')
+            raise
+
+        with repair_scan_control_lock:
+            if complete:
+                # Also when paused/skipped during the last in-flight check: every file got checked.
+                self._close_history('finished', 'All listed entries checked for this window.')
+                return True
+            if repair_scan_blocked(window_start):
+                self._watch_history_until_close(window_open)
+                return False
+            if not window_open():
+                self._close_history(*self._stop_status(self._history_window_end))
+            else:
+                self._watch_history_until_close(window_open)
+        return complete
+
+    def _run(self, sources, window_open, window_start, between_checks):
+        from database.repair_scan import (
+            get_active_repair_scan_run, load_repair_scan_checks, repair_scan_control_lock,
+            start_repair_scan_run,
+        )
+
+        if self._run_id is None and window_open():
+            self._run_id = self._write_history(get_active_repair_scan_run, window_start)
+        repairs = {protocol: repair for protocol, (_, repair) in sources.items()}
+        listings = {}
+        self._wait_for_check(repairs, listings, window_open)
+        candidates = []
+        library_total = 0
+        complete = True
+        checks_by_protocol = {}
+        unclassified = {}
+        for protocol, (client, _) in sources.items():
+            if not window_open():
+                return False
+            if client not in listings:
+                listings[client] = _scan_health_snapshot(client)
+            entries = listings[client]
+            if entries is None:
+                complete = False
+                continue
+            # cli_mount clears the protocol during a probe and can leave it blank after a restart.
+            names = {name for kind, name in entries if kind in ('', protocol)}
+            checks = load_repair_scan_checks(protocol, names)
+            checks_by_protocol[protocol] = checks
+            if any(entry.get('status') == 'checking'
+                   or (entry.get('active_run_id') or '').startswith('recheck-')
+                   for entry in entries.values()):
+                # A single-entry probe can survive a Clyde restart.
+                if not getattr(self, '_busy_logged', False):
+                    logger.info('[RepairScan] Mount is already checking a file; waiting for it to finish')
+                    self._busy_logged = True
+                return False
+            self._busy_logged = False
+            for kind, name in entries:
+                if kind == '':
+                    # Keep the first source unless another one already checked this entry.
+                    owner = unclassified.get(name)
+                    if owner is None or (name in checks and name not in checks_by_protocol[owner]):
+                        unclassified[name] = protocol
+
+        for protocol, checks in checks_by_protocol.items():
+            client = sources[protocol][0]
+            for kind, name in listings[client]:
+                if kind == protocol or (kind == '' and unclassified[name] == protocol):
+                    library_total += 1
+                    checked_at = checks.get(name, float('-inf'))
+                    if checked_at < window_start:
+                        candidates.append((checked_at, protocol, name))
+
+        total = len(candidates)
+        if total:
+            logger.info('[RepairScan] Starting: %d file(s) to check in this window', total)
+        done = 0
+
+        def closed():
+            logger.info('[RepairScan] Dispatch stopped after %d check(s); %d remaining',
+                        done, total - done)
+            return False
+
+        for _, protocol, name in sorted(candidates):
+            if not window_open():
+                return closed()
+            client = sources[protocol][0]
+            entries = listings.get(client)
+            if entries is None:
+                complete = False
+                continue
+            entry = entries.get((protocol, name))
+            if entry is None and unclassified.get(name) == protocol:
+                entry = entries.get(('', name))
+            if not entry:
+                continue
+            if _health_check_active(entry):
+                complete = False
+                continue
+            with repair_scan_control_lock:
+                if not window_open():
+                    return closed()
+                if self._history_remaining is None:
+                    active_run = self._run_id or self._write_history(get_active_repair_scan_run, window_start)
+                    self._run_id = self._write_history(
+                        start_repair_scan_run, library_total, total, window_start, active_run,
+                    )
+                    self._history_remaining = {(kind, entry_name) for _, kind, entry_name in candidates}
+            logger.info('[RepairScan] Checking %s (%d/%d)', name, done + 1, total)
+            status = (client.recheck_entry_health(name, timeout=30, job_id=entry['job_id'])
+                      if entry.get('job_id') else client.recheck_entry_health(name, timeout=30))
+            if status is not None and status < 500 and not 200 <= status < 300:
+                logger.warning('[RepairScan] Recheck failed for %r (HTTP %s)', name, status)
+                complete = False
+                continue
+            # A failed transport can still leave a probe running on the mount.
+            # Give up on a probe after 60s if the request failed, or 10 min if the mount
+            # accepted it but never reported a result (e.g. it restarted mid-check).
+            retry_after = time.monotonic() + (60 if status is None or status >= 500 else 600)
+            self._pending = _PendingHealthCheck(
+                client, protocol, name, entry.get('last_checked_at'), retry_after,
+                entry.get('job_id') or '',
+            )
+            self._pending_run_id = (
+                self._run_id if (protocol, name) in self._history_remaining else None
+            )
+            if not self._wait_for_check(repairs, listings, window_open):
+                complete = False
+                if not window_open():
+                    return closed()
+            else:
+                done += 1
+                if between_checks is not None:
+                    between_checks()
+        if total:
+            logger.info('[RepairScan] Pass finished: %d of %d checked%s', done, total,
+                        '' if complete else ' (some will be retried)')
+        return complete
+
+
 def trigger_health_scan(full: bool = False, wait: bool = False, timeout: int = 300) -> bool:
     """Trigger a health scan on the active provider.
     full=True scans all files; full=False scans only unchecked files.
@@ -326,6 +682,112 @@ def _backfill_hash_for_item(item: dict) -> str:
     except Exception as e:
         logger.debug(f'[NZBRepair] _backfill_hash_for_item error: {e}')
     return ''
+
+
+def _count_live_items_for_hash(info_hash: str) -> int:
+    """How many live media_items rows use nzb:{info_hash}. -1 when the lookup fails."""
+    if not info_hash:
+        return 0
+    conn = get_db_connection()
+    try:
+        return conn.execute(
+            "SELECT COUNT(*) FROM media_items WHERE filled_by_torrent_id = ? "
+            "AND state IN ('Collected','Checking','Upgrading','Adding')",
+            (f'nzb:{info_hash}',),
+        ).fetchone()[0]
+    except Exception as e:
+        logger.debug(f'[NZBRepair] live-row count error for {info_hash}: {e}')
+        return -1
+    finally:
+        conn.close()
+
+
+# (job, file) pairs already logged as unused this run of the app, so a mount that
+# won't clear the record (cli_mount refuses some reasons) doesn't log every sweep.
+_unused_reported = set()
+
+
+def _same_file(stored: str, file_name: str) -> bool:
+    """filled_by_file vs the provider's broken file name (basename, no case)."""
+    if not stored or not file_name:
+        return False
+    return os.path.basename(stored).strip().lower() == os.path.basename(file_name).strip().lower()
+
+
+def _row_plays_file(row: dict, file_name: str) -> bool:
+    """The row plays this file under any name it is known by: the recorded
+    file, the symlink source, the original name, the library path itself
+    (Direct Mount) or where its symlink really points. filled_by_file alone is
+    not enough: a few rows record '- 01.mkv' but link to '- 02.mkv', or keep an
+    obfuscated name, and calling such a file unused would hide what plays."""
+    names = [row.get('filled_by_file'), row.get('original_path_for_symlink'),
+             row.get('original_filename'), row.get('location_on_disk')]
+    loc = row.get('location_on_disk')
+    if loc:
+        try:
+            if os.path.islink(loc):
+                names.append(os.readlink(loc))
+        except OSError:
+            pass
+    return any(_same_file(n, file_name) for n in names)
+
+
+def _resolve_broken_file(entry: dict, info_hash: str):
+    """Pin a per-file broken report to the live row that plays that file.
+
+    Returns ('item', row) when exactly one live row of this job plays the
+    broken file, ('unused', rows) when every live row of this job has its file
+    recorded and none of them is the broken one (a leftover of a pack whose
+    episode was already replaced), or None when it can't tell (no file name,
+    no live rows, a row without filled_by_file, several rows on one file):
+    callers then keep the job-level behaviour.
+    """
+    file_name = (entry.get('file_name') or '').strip()
+    if not file_name or not info_hash:
+        return None
+    conn = get_db_connection()
+    try:
+        rows = [dict(r) for r in conn.execute(
+            "SELECT * FROM media_items WHERE filled_by_torrent_id = ? "
+            "AND state IN ('Collected','Checking','Upgrading','Adding')",
+            (f'nzb:{info_hash}',),
+        ).fetchall()]
+    except Exception as e:
+        logger.debug(f'[NZBRepair] broken-file lookup error for {info_hash}: {e}')
+        return None
+    finally:
+        conn.close()
+    if not rows:
+        return None
+    owners = [r for r in rows if _row_plays_file(r, file_name)]
+    cli_id = entry.get('cli_debrid_id')
+    if cli_id:
+        exact = [r for r in owners if str(r.get('id')) == str(cli_id)]
+        if len(exact) == 1:
+            return ('item', exact[0])
+    if len(owners) == 1:
+        return ('item', owners[0])
+    if not owners and all((r.get('filled_by_file') or '').strip() for r in rows):
+        return ('unused', rows)
+    return None
+
+
+def _clear_unused_broken_file(entry: dict, entry_name: str, info_hash: str, rows: list) -> bool:
+    """Ask the mount to hide one broken file no live item plays; the job and
+    its other files stay. The id only guards against a changed registration:
+    the file's own registration when it has one, else a live row of the job."""
+    target = {
+        'entry_name': entry_name,
+        'file_name': entry.get('file_name') or '',
+        'info_hash': info_hash,
+        'cli_debrid_id': entry.get('cli_debrid_id') or rows[0].get('id'),
+        'reason': entry.get('failure_reason') or entry.get('reason') or '',
+    }
+    try:
+        return bool(acknowledge_stale_target(target))
+    except Exception as e:
+        logger.debug(f'[NZBRepair] unused-file ack error for {entry_name!r}: {e}')
+        return False
 
 
 def _find_db_item_by_info_hash(info_hash: str) -> Optional[dict]:
@@ -1926,7 +2388,8 @@ def _repair_single_entry_inner(entry: dict, version_override: str = None) -> dic
 # Main repair loop
 # ---------------------------------------------------------------------------
 
-def run_repair(triggered_by: str = 'scheduled', version_override: str = None) -> dict:
+def run_repair(triggered_by: str = 'scheduled', version_override: str = None,
+               broken_entries=None) -> dict:
     """
     Full repair cycle. Returns summary dict with counts.
     Uses a module-level lock to prevent concurrent runs from the automated
@@ -1943,12 +2406,14 @@ def run_repair(triggered_by: str = 'scheduled', version_override: str = None) ->
         return {'skipped': 'already_running'}
 
     try:
-        return _run_repair_inner(triggered_by=triggered_by, version_override=version_override)
+        return _run_repair_inner(triggered_by=triggered_by, version_override=version_override,
+                                 broken_entries=broken_entries)
     finally:
         _repair_lock.release()
 
 
-def _run_repair_inner(triggered_by: str = 'scheduled', version_override: str = None) -> dict:
+def _run_repair_inner(triggered_by: str = 'scheduled', version_override: str = None,
+                      *, broken_entries=None) -> dict:
     """Inner repair logic — called only when _repair_lock is held."""
     if version_override is None:
         saved = get_repair_version()
@@ -1969,7 +2434,8 @@ def _run_repair_inner(triggered_by: str = 'scheduled', version_override: str = N
         'errors': 0,
     }
 
-    broken_entries = fetch_broken_items()
+    if broken_entries is None:
+        broken_entries = fetch_broken_items()
     summary['broken_found'] = len(broken_entries)
 
     if not broken_entries:
@@ -2007,9 +2473,35 @@ def _run_repair_inner(triggered_by: str = 'scheduled', version_override: str = N
                             playback_target['cli_debrid_id'], info_hash,
                         )
             elif info_hash:
-                single = _find_db_item_by_info_hash(info_hash)
-                if single:
-                    db_items = [single]
+                # Per-file reports (health check) name the broken file: pin it to the
+                # row that plays it, so a pack or a duplicate row isn't "ambiguous" and
+                # a lone remaining row isn't repaired for another episode's file.
+                pinned = _resolve_broken_file(entry, info_hash)
+                if pinned and pinned[0] == 'unused':
+                    _file = entry.get('file_name') or ''
+                    cleared = _clear_unused_broken_file(entry, entry_name, info_hash, pinned[1])
+                    logger.info(
+                        f'[NZBRepair] {entry_name!r} — broken file {_file!r} is not played by any of the '
+                        f'{len(pinned[1])} live item(s) on this job; '
+                        + ('hid it on the mount' if cleared else 'leaving it (mount did not accept the clear)')
+                    )
+                    _key = (info_hash, _file)
+                    if _key not in _unused_reported:
+                        _unused_reported.add(_key)
+                        log_repair_activity(
+                            broken_nzb_id=info_hash,
+                            broken_nzb_title=f'{entry_name} — {_file}' if _file else entry_name,
+                            outcome='unused_file',
+                            triggered_by=triggered_by,
+                        )
+                    summary['unused_files'] = summary.get('unused_files', 0) + 1
+                    continue
+                if pinned:
+                    db_items = [pinned[1]]
+                else:
+                    single = _find_db_item_by_info_hash(info_hash)
+                    if single:
+                        db_items = [single]
 
             # Fuzzy fallback only when hash is not authoritative (nzbdav sets hash_is_authoritative)
             if not playback_target and not db_items and entry_name and not entry.get('hash_is_authoritative'):
@@ -2108,6 +2600,22 @@ def _run_repair_inner(triggered_by: str = 'scheduled', version_override: str = N
                                 f'[NZBPlayback] Skipping provider delete for {info_hash!r} — '
                                 f'{sibling_count} sibling(s) still rely on it'
                             )
+                elif info_hash and _count_live_items_for_hash(info_hash) != 0:
+                    # Several live rows share this job (a season pack, or two versions), or
+                    # the lookup failed. It is not an orphan: deleting it would take every
+                    # sibling's file with it, so leave it for a file-level repair.
+                    logger.warning(
+                        f'[NZBRepair] {entry_name!r} — job {info_hash} is still used by live items; '
+                        f'not deleting it as an orphan'
+                    )
+                    log_repair_activity(
+                        broken_nzb_id=info_hash,
+                        broken_nzb_title=entry_name,
+                        outcome='ambiguous',
+                        triggered_by=triggered_by,
+                    )
+                    summary['errors'] += 1
+                    continue
                 elif info_hash:
                     logger.warning(f'[NZBRepair] No repairable DB items for {entry_name!r} — orphan, deleting from provider')
                     _delete_from_provider(info_hash, entry_name)

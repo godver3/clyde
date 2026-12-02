@@ -128,9 +128,9 @@ func speedFetch(ctx context.Context, pl *pool, id string) (data []byte, took tim
 		}
 		idleFor := time.Since(cn.lastUsed)
 		began := time.Now()
-		data, _, err = cn.body(id)
+		data, _, err = cn.body(id, nil)
 		took = time.Since(began)
-		pl.record(began, cn.lastBytes, err == nil, err)
+		pl.record(began, len(data), err == nil, err, false)
 		var pe *ProtocolError
 		switch {
 		case err == nil, IsNotFound(err), errors.Is(err, ErrTruncated),

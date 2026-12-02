@@ -2724,13 +2724,7 @@ function bindRecommendationsDropdown() {
         if (isOpen) {
             closeAllDropdowns(btn);
             await loadRecommendationSources();
-            if (window.innerWidth <= 768) {
-                const rect = btn.getBoundingClientRect();
-                menu.style.top = (rect.bottom + 8) + 'px';
-                const menuWidth = menu.offsetWidth || 200;
-                const left = Math.min(rect.left, window.innerWidth - menuWidth - 8);
-                menu.style.left = Math.max(8, left) + 'px';
-            }
+            placeDiscoverDropdown(btn, menu);
         }
     });
 
@@ -7377,6 +7371,29 @@ function showMDBListDropdown() {
     }
 }
 
+/**
+ * Place an open Discover tab dropdown. On phones the tab row is a horizontal
+ * touch-scroller, and iOS Safari clips position:fixed children of a scroller
+ * to the scroller's box (one row tall), so the menu opened but was invisible.
+ * Moving the menu to <body> while on a phone avoids that; on desktop it goes
+ * back into its wrapper so the normal absolute positioning applies.
+ */
+function placeDiscoverDropdown(btn, menu) {
+    if (!menu._homeParent) menu._homeParent = menu.parentNode;
+    if (window.innerWidth > 768) {
+        if (menu.parentNode !== menu._homeParent) menu._homeParent.appendChild(menu);
+        menu.style.top = '';
+        menu.style.left = '';
+        return;
+    }
+    if (menu.parentNode !== document.body) document.body.appendChild(menu);
+    const rect = btn.getBoundingClientRect();
+    menu.style.top = (rect.bottom + 8) + 'px';
+    const menuWidth = menu.offsetWidth || 200;
+    const left = Math.min(rect.left, window.innerWidth - menuWidth - 8);
+    menu.style.left = Math.max(8, left) + 'px';
+}
+
 function closeAllDropdowns(except) {
     [
         { btn: 'mdblist-dropdown-btn', menu: 'mdblist-dropdown-menu' },
@@ -7407,13 +7424,7 @@ function bindMDBListEvents() {
             dropdownBtn.classList.toggle('open', isOpen);
             if (isOpen) {
                 closeAllDropdowns(dropdownBtn);
-                if (window.innerWidth <= 768) {
-                    const rect = dropdownBtn.getBoundingClientRect();
-                    dropdownMenu.style.top = (rect.bottom + 8) + 'px';
-                    const menuWidth = dropdownMenu.offsetWidth || 200;
-                    const left = Math.min(rect.left, window.innerWidth - menuWidth - 8);
-                    dropdownMenu.style.left = Math.max(8, left) + 'px';
-                }
+                placeDiscoverDropdown(dropdownBtn, dropdownMenu);
             }
         });
 
@@ -7666,13 +7677,7 @@ function bindFlixPatrolEvents() {
             dropdownBtn.classList.toggle('open', isOpen);
             if (isOpen) {
                 closeAllDropdowns(dropdownBtn);
-                if (window.innerWidth <= 768) {
-                    const rect = dropdownBtn.getBoundingClientRect();
-                    dropdownMenu.style.top = (rect.bottom + 8) + 'px';
-                    const menuWidth = dropdownMenu.offsetWidth || 200;
-                    const left = Math.min(rect.left, window.innerWidth - menuWidth - 8);
-                    dropdownMenu.style.left = Math.max(8, left) + 'px';
-                }
+                placeDiscoverDropdown(dropdownBtn, dropdownMenu);
             }
         });
 
@@ -9920,13 +9925,7 @@ function bindPersonalEvents() {
         if (!isOpen) {
             menu.classList.add('open');
             btn.classList.add('open');
-            if (window.innerWidth <= 768) {
-                const rect = btn.getBoundingClientRect();
-                menu.style.top = (rect.bottom + 8) + 'px';
-                const menuWidth = menu.offsetWidth || 200;
-                const left = Math.min(rect.left, window.innerWidth - menuWidth - 8);
-                menu.style.left = Math.max(8, left) + 'px';
-            }
+            placeDiscoverDropdown(btn, menu);
             await loadPersonalMyLists();
         }
     });

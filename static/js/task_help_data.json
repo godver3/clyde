@@ -80,6 +80,11 @@
       "action": "Run a health scan and repair the broken debrid torrents.",
       "runs": "On by default. Needs cli_mount."
     },
+    "task_rolling_repair_scan": {
+      "description": "Controlled by the repair window (Settings → Library & Files → Repairs); there is nothing to set here. This task only wakes up to see whether the window is open. Inside the window it re-checks mount files one at a time, never-checked first, then the ones checked longest ago, and repairs any that come back broken. It covers both usenet and debrid files on the built-in mount or cli_mount. It stops when the window closes or every file has been checked once, and continues where it left off next window. Setting a window switches off Scheduled repair scan and Repair broken debrid files (and they skip themselves while it is set); clearing it switches them back to how they were.",
+      "action": "Start the rolling check now if the repair window is open.",
+      "runs": "Internal. Runs inside the repair window; clear the window to turn it off."
+    },
     "task_sync_cli_mount_changes": {
       "description": "Pulls changes from cli_mount (renamed folders, new provider IDs, magnets, file names) into the Clyde database so both agree on where each file lives. The first run does a full sync and pauses the queue until it's done.",
       "action": "Fetch the changes from cli_mount since the last sync.",
@@ -309,6 +314,16 @@
       "description": "Finds which TMDB collection (box set) each movie belongs to, creates or updates the matching Plex collections, and sets their posters. With Grab Missing on, it also adds the movies you're missing from each collection to Wanted. Only collections whose owned movies changed are rebuilt.",
       "action": "Sync the movie box set collections in Plex.",
       "runs": "When Plex is the media server. Does nothing unless Plex Movie Box Sets is enabled."
+    },
+    "task_clyde_recommends": {
+      "description": "Clyde Recommends. Refreshes each ticked person's row of unwatched titles already in your library, picked from their watch history. On Plex it's a private collection on each library's Recommended tab; on Jellyfin and Emby it's a playlist in that person's account.",
+      "action": "Refresh everyone's Clyde Recommends rows and remove rows for people no longer ticked.",
+      "runs": "Daily, only when Clyde Recommends is switched on in Settings → Media Server. Does nothing otherwise."
+    },
+    "task_library_cleanup": {
+      "description": "Curtain Call. Flags movies and shows nobody watches (watched long ago, never watched, fully watched) into a Leaving Soon collection, then deletes the ones that were flagged for the whole grace period and still match. Being on a watchlist or other content source doesn't protect a title; titles you excluded are never touched. Each deleted title is blacklisted so no content source adds it back (a new Seerr request lifts that).",
+      "action": "Update the Leaving Soon list and delete expired titles.",
+      "runs": "Daily, only when Curtain Call is switched on in Tools. Does nothing otherwise."
     },
     "task_plex_preset_collections": {
       "description": "Builds the preset Plex collections you switched on (Christmas, Box Office Blockbusters, Trending, decades, genres, award winners, studios) from titles already in your library. Nothing is requested or downloaded. Collections it made are removed again when you switch a preset off.",

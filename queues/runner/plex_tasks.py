@@ -23,6 +23,7 @@ from utilities.plex_functions import claim_plex_mode_scan, plex_mode_scan_due, P
 from utilities import plex_health
 from utilities.paths import media_file_at
 from database.symlink_verification import update_removal_status
+from debrid.base import has_status
 
 
 class _SkipPlexConnect(Exception):
@@ -1008,7 +1009,7 @@ class PlexTasks:
                                                         _dp.remove_torrent(_old_torrent_id, removal_reason='Replaced by upgrade')
                                                         logging.info(f"[PlexCheck] Removed old upgrade torrent {_old_torrent_id} for item {item_id} ({item_title_for_log})")
                                                 except Exception as _ct_err:
-                                                    if '404' in str(_ct_err):
+                                                    if has_status(_ct_err, 404):
                                                         logging.debug(f"[PlexCheck] Old torrent {_old_torrent_id} already removed (404)")
                                                     else:
                                                         logging.warning(f"[PlexCheck] Failed to remove old upgrade torrent {_old_torrent_id}: {_ct_err}")
