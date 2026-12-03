@@ -115,6 +115,7 @@ def list_episode_orders(imdb_id: str, tmdb_id=None) -> list:
 
 # Orders releases are commonly numbered in; the rest are listed as advanced
 COMMON_ORDERS = (DEFAULT, 'tvdb:absolute')
+MIN_AIRED_SHARE = 0.9
 _COUNT_TTL = 3600
 _counts: dict = {}   # (imdb_id, order) -> (read at, aired regular episodes or None)
 _counts_lock = threading.Lock()
@@ -147,9 +148,10 @@ def _aired_episode_count(imdb_id: str, order: str) -> Optional[int]:
 
 def orders_to_offer(imdb_id: str, orders: list, current: Optional[str] = None) -> list:
     """`orders` as the request and show pickers list them: the common ones, then
-    the others with 'advanced': True. An order missing aired episodes (Naruto
+    the others with 'advanced': True. An order missing many aired episodes (Naruto
     Shippuden's DVD order has 26 of 500) is left out, unless it is the show's
-    current one or its episodes can't be counted."""
+    current one or its episodes can't be counted. A few missing are fine: The
+    Office's DVD order has 186 of 195 because it merges two-parters."""
     others = [o['id'] for o in orders if o['id'] != DEFAULT]
     if not others:
         return orders
@@ -158,6 +160,6 @@ def orders_to_offer(imdb_id: str, orders: list, current: Optional[str] = None) -
                           pool.map(lambda order: _aired_episode_count(imdb_id, order), [DEFAULT, *others])))
     aired = counts[DEFAULT]
     kept = [o for o in orders
-            if o['id'] in (DEFAULT, current) or aired is None or counts[o['id']] is None or counts[o['id']] >= aired]
+            if o['id'] in (DEFAULT, current) or aired is None or counts[o['id']] is None or counts[o['id']] >= MIN_AIRED_SHARE * aired]
     kept = [{**o, 'advanced': o['id'] not in COMMON_ORDERS} for o in kept]
     return sorted(kept, key=lambda o: o['advanced'])

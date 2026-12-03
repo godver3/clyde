@@ -38,3 +38,9 @@ def test_uncountable_orders_stay():
     assert len(_offer({'default': _seasons(50)})) == 4
     eo._counts.clear()
     assert len(_offer({'tvdb:dvd': _seasons(1)})) == 4
+
+
+def test_orders_that_merge_a_few_episodes_stay():
+    # The Office's DVD order has 186 of 195 (two-parters merged)
+    seasons = {'default': _seasons(195), 'tvdb:dvd': _seasons(186), 'tvdb:absolute': _seasons(195), 'tmdb_group:arcs': _seasons(170)}
+    assert _offer(seasons) == [('default', False), ('tvdb:absolute', False), ('tvdb:dvd', True)]

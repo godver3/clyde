@@ -139,3 +139,11 @@ def test_xem_accepts_clydes_user_agent():
     assert show.status_code == 200, f"XEM map answered HTTP {show.status_code} to {xem_utils.USER_AGENT!r}"
     data = show.json()
     assert data.get('result') == 'success' and data.get('data'), data
+
+
+def test_a_block_does_not_mark_shows_failed_for_a_day(monkeypatch):
+    xem_utils._reset_state()
+    monkeypatch.setattr(xem_utils, '_blocked_until', xem_utils.time.time() + 60)
+    assert xem_utils.fetch_xem_mapping(KAI_TVDB) is None
+    assert not xem_utils._failed_at
+    xem_utils._reset_state()

@@ -1260,7 +1260,9 @@ class DirectAPI:
                             if tvdb_id:
                                 tvdb_ids_to_fetch[tvdb_id] = item.id
 
-                # Fetch missing XEM mappings
+                # Fetch missing XEM mappings, then store them together: a store locks the
+                # database until the session ends, and requests are seconds apart.
+                fetched_xem = {}
                 for tvdb_id, item_id in tvdb_ids_to_fetch.items():
                     imdb_id_for_xem = items_missing_xem.get(item_id)
                     try:
@@ -1269,9 +1271,14 @@ class DirectAPI:
                             continue
                         if imdb_id_for_xem and imdb_id_for_xem in result:
                             result[imdb_id_for_xem]['xem_mapping'] = xem_data
-                        _store_xem(session, item_id, xem_data)
+                        fetched_xem[item_id] = xem_data
                     except Exception as e:
                         logger.error(f"XEM fetch error for TVDB {tvdb_id}: {e}")
+                for item_id, xem_data in fetched_xem.items():
+                    try:
+                        _store_xem(session, item_id, xem_data)
+                    except Exception as e:
+                        logger.error(f"XEM store error for item {item_id}: {e}")
 
             # Phase 2: fetch missing items from Trakt
             missing = [iid for iid in valid_ids if iid not in result]

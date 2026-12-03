@@ -96,6 +96,14 @@ def _get(url: str, params: dict) -> Optional[dict]:
     return data if isinstance(data, dict) else None
 
 
+def _mark_failed(tvdb_id: int) -> None:
+    """Ask for this show again in a day. Not during a block: the pause covers every
+    show, and they can all be asked once it ends."""
+    with _lock:
+        if time.time() >= _blocked_until:
+            _failed_at[tvdb_id] = time.time()
+
+
 def _shows_with_maps() -> Optional[Set[int]]:
     """TVDB ids XEM has a map for, refreshed daily; None if unknown."""
     global _havemap, _havemap_at
@@ -134,16 +142,14 @@ def fetch_xem_mapping(tvdb_id) -> Optional[List[Dict[str, Any]]]:
 
     have = _shows_with_maps()
     if have is None:
-        with _lock:
-            _failed_at[tvdb_id] = time.time()
+        _mark_failed(tvdb_id)
         return None
     if tvdb_id not in have:
         return []
 
     data = _get(XEM_API_URL, {'id': tvdb_id, 'origin': 'tvdb'})
     if data is None:
-        with _lock:
-            _failed_at[tvdb_id] = time.time()
+        _mark_failed(tvdb_id)
         return None
     if data.get('result') == 'success' and isinstance(data.get('data'), list):
         logger.info(f"TheXEM mapping for TVDB {tvdb_id}: {len(data['data'])} entries")
@@ -152,6 +158,5 @@ def fetch_xem_mapping(tvdb_id) -> Optional[List[Dict[str, Any]]]:
     if 'no show' in message.lower():
         return []
     logger.warning(f"TheXEM gave no mapping for TVDB {tvdb_id}: {message or data.get('result')}")
-    with _lock:
-        _failed_at[tvdb_id] = time.time()
+    _mark_failed(tvdb_id)
     return None
