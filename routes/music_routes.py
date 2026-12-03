@@ -18,13 +18,19 @@ _resumed = False
 logger = logging.getLogger('music.page')  # music.log
 
 
+@music_bp.before_request
+def _only_when_enabled():
+    if not worker.enabled():
+        abort(404)
+
+
 @music_bp.before_app_request
 def _resume_once():
     """After a restart, the first request to Clyde (any page, the mount's link requests) picks up what was interrupted."""
     global _resumed
     if not _resumed:
         _resumed = True
-        if os.path.exists(store._path()):  # no music.db: music is not used
+        if os.path.exists(store._path()) and worker.enabled():  # no music.db: music is not used
             threading.Thread(target=_resume, daemon=True, name='music-resume').start()
 
 

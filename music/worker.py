@@ -10,11 +10,10 @@ import xml.etree.ElementTree as ET
 from concurrent.futures import ThreadPoolExecutor
 from typing import List, Optional
 
-from music import catalog, jellyfin, match, store
+from music import catalog, jellyfin, match, mounts, store
 from utilities.settings import get_setting
 
 logger = logging.getLogger(__name__)
-CATEGORY = 'music'
 SECTION = 'Music'
 TRIES_PER_QUALITY = 3  # so that bad FLACs do not use up the tries for the MP3s
 IMPORT_WAIT = 600
@@ -36,17 +35,26 @@ def settings() -> dict:
 def _debrid() -> Optional[object]:
     """The first debrid account music can be added to (Real-Debrid for now)."""
     from debrid import get_grab_providers
-    from utilities.mount_debrid import engine_holds_debrid
-    if not engine_holds_debrid(get_setting):
+    if not mounts.get():
         return None
     return next((p for p in get_grab_providers() if hasattr(p, 'add_music')), None)
 
 
+def enabled() -> bool:
+    """Settings -> UI Settings -> Enable Music. Never set: on for those who already chose a music folder."""
+    on = get_setting(SECTION, 'enabled', None)
+    return bool(get_setting(SECTION, 'library_path', '')) if on is None else bool(on)
+
+
 def unavailable() -> str:
     """Why music can't be fetched ('' when it can)."""
-    from usenet.builtin_client import BuiltinClient
-    if not BuiltinClient().is_enabled() and not _debrid():
-        return 'Music needs the built-in mount, with usenet or Real-Debrid.'
+    if not enabled():
+        return 'Music is switched off in the settings.'
+    mount = mounts.get()
+    if not mount or not (mount.usenet() or _debrid()):
+        return 'Music needs the built-in mount or cli_mount, with usenet or Real-Debrid.'
+    if mount.problem():
+        return mount.problem()
     path = settings()['library_path']
     if not path:
         return 'Set a music folder first.'
@@ -196,14 +204,14 @@ def search_torrents(artist: str, album: str) -> List[dict]:
     return sorted(out, key=lambda r: -r['seeders'])
 
 
-def _submit(client, mbid: str, r: dict) -> str:
+def _submit(mount, mbid: str, r: dict) -> str:
     """Put a release on the mount. Returns its job id, '' when it can't be had."""
     logger.info('trying %s (%s, %s)', r['name'], r['indexer'], r['quality'])
     if 'magnet' not in r:
         from usenet import indexer_quota
         if not indexer_quota.allow_url(r['url'], 'grab'):
             return ''
-        job = client.add_nzb(r['url'], title=r['name'], category=CATEGORY) or ''
+        job = mount.add_nzb(r['url'], r['name'])
         if job:
             store.update(mbid, job_id=job)
         return job
@@ -217,34 +225,27 @@ def _submit(client, mbid: str, r: dict) -> str:
         logger.warning('%s: %s', r['name'], exc)
         tid = found = None
     job = f'{key}-{tid}' if tid else ''
-    if found:
-        code, _ = mount_debrid._register(client, key, {'id': tid}, job, *found)
-        if code in (201, 409):  # 409: the account sync was faster
-            return job
+    if found and mount.add_torrent(p, tid, found):
+        return job
     if job:
-        _drop(client, job)
+        _drop(mount, job)
     store.update(mbid, job_id='')
     return ''
 
 
-def _drop(client, job: str) -> None:
+def _drop(mount, job: str) -> None:
     """Remove a release from the mount, and from the debrid account when it is a torrent."""
-    from utilities import mount_debrid
-    for p in mount_debrid.providers():
-        key = mount_debrid.provider_key(p) + '-'
-        if job.startswith(key):
-            try:
-                p.remove_torrent(job[len(key):], 'Removed from Music')
-            except Exception as exc:
-                logger.warning('removing %s from the debrid account failed: %s', job, exc)
-            client._call('DELETE', f'/jobs/{job}')
-            return
-    client.remove_nzb_exact(job)
+    p, torrent_id = mounts._torrent(job)
+    if p:
+        try:
+            p.remove_torrent(torrent_id, 'Removed from Music')
+        except Exception as exc:
+            logger.warning('removing %s from the debrid account failed: %s', job, exc)
+    mount.drop(job)
 
 
 def _fetch(mbid: str) -> None:
-    from usenet.builtin_client import BuiltinClient
-    album, cfg, client = store.get(mbid), settings(), BuiltinClient()
+    album, cfg, mount = store.get(mbid), settings(), mounts.get()
     why = unavailable()
     if why:
         return store.update(mbid, state=store.FAILED, error=why)
@@ -256,15 +257,15 @@ def _fetch(mbid: str) -> None:
         store.update(mbid, tracks=info['tracks'])
     old = album['job_id']  # an earlier release of this album, or one a restart interrupted
     if old:
-        if _finish(client, album, old, info, cfg):
+        if _finish(mount, album, old, info, cfg):
             return
         if not album['files']:
-            _drop(client, old)
+            _drop(mount, old)
             old = ''
             store.update(mbid, job_id='')
     tried, seen = album['tried'], 0
     title, results = match.plain(album['title']), []
-    sources = [search_indexers] if client.is_enabled() else []
+    sources = [search_indexers] if mount.usenet() else []
     if _debrid():
         sources.insert(0 if cfg['source'] == 'debrid' else len(sources), search_torrents)
     # The first source's releases in the wanted quality, then everything: a second
@@ -281,17 +282,17 @@ def _fetch(mbid: str) -> None:
         for r in found:
             if not store.get(mbid):
                 return  # removed meanwhile
-            job = _submit(client, mbid, r)
+            job = _submit(mount, mbid, r)
             tried.append(r['key'])
             store.update(mbid, tried=tried)
             if not job:
                 continue
             store.update(mbid, release_name=r['name'], quality=r['quality'])
-            if _finish(client, store.get(mbid) or album, job, info, cfg):
+            if _finish(mount, store.get(mbid) or album, job, info, cfg):
                 if old:
-                    _drop(client, old)
+                    _drop(mount, old)
                 return
-            _drop(client, job)
+            _drop(mount, job)
             store.update(mbid, job_id='', release_name='')
     if old:  # keep what was there
         return store.update(mbid, state=store.READY, job_id=old, release_name=album['release_name'], only=album['before'],
@@ -300,19 +301,16 @@ def _fetch(mbid: str) -> None:
                  error='No complete release found.' if seen else 'No matching release found.')
 
 
-def _finish(client, album: dict, job: str, info: dict, cfg: dict) -> bool:
+def _finish(mount, album: dict, job: str, info: dict, cfg: dict) -> bool:
     """Wait for the import, check it is the whole album, link it. False: try another release."""
-    from debrid.common import is_audio_file
-    deadline = time.time() + IMPORT_WAIT
+    deadline, name = time.time() + IMPORT_WAIT, album['release_name'] or job
     while True:
-        code, body = client._call('GET', f'/jobs/{job}', timeout=15)
-        status = (body or {}).get('status')
-        if code == 200 and status == 'ready' and body.get('path'):
+        state, files = mount.files(job, album['release_name'] or '')
+        if state == mounts.READY:
             break
-        if code == 404 or status == 'failed' or time.time() > deadline:
+        if state == mounts.GONE or time.time() > deadline:
             return False
         time.sleep(0.5)
-    files = [e['path'] for e in body.get('entries') or [] if is_audio_file(e['name'])]
     if album['mbid'].startswith(DIRECT):
         wanted = [t for t in info['tracks'] if not album['only'] or t['title'] in album['only']]
         picked = match.pick_exact(files, wanted, f"{album['artist']} {album['title']}")
@@ -322,12 +320,12 @@ def _finish(client, album: dict, job: str, info: dict, cfg: dict) -> bool:
         missing = [t for t in album['only'] if t not in picked]
         # Adding to what is there must bring the new song; an import takes what a release has.
         if not picked or (missing and album['files']):
-            logger.info('%s: songs not found in it: %s', body.get('name'), ', '.join(missing))
+            logger.info('%s: songs not found in it: %s', name, ', '.join(missing))
             return False
         files = list(picked.values())
         store.update(album['mbid'], only=[t for t in album['only'] if t in picked])
     elif not files or len(files) < info['min_tracks'] * 0.9:
-        logger.info('%s: %d audio files, expected %d', body.get('name'), len(files), info['min_tracks'])
+        logger.info('%s: %d audio files, expected %d', name, len(files), info['min_tracks'])
         return False
     if not store.get(album['mbid']):
         return False  # removed meanwhile; the caller deletes the job
@@ -337,7 +335,7 @@ def _finish(client, album: dict, job: str, info: dict, cfg: dict) -> bool:
             os.unlink(path)
     store.update(album['mbid'], state=store.READY, error='', folder=folder, files=links,
                  songs=[[t, os.path.join(folder, os.path.basename(f))] for t, f in picked.items()])
-    logger.info('%s - %s: ready, %d tracks from %s', album['artist'], album['title'], len(links), body.get('name'))
+    logger.info('%s - %s: ready, %d tracks from %s', album['artist'], album['title'], len(links), name)
     forget_in_plex(set(album['files']) - set(links))
     scan_plex(folder)
     jellyfin.updated(folder)
@@ -381,8 +379,9 @@ def remove(mbid: str) -> None:
         except OSError:
             break
     if album['job_id']:
-        from usenet.builtin_client import BuiltinClient
-        _drop(BuiltinClient(), album['job_id'])
+        mount = mounts.get()
+        if mount:
+            _drop(mount, album['job_id'])
     logger.info('%s - %s: removed', album['artist'], album['title'])
     forget_in_plex(set(album['files']))
     if folder:

@@ -32,7 +32,7 @@ def take(source: str, request_id, mbid: str, requester: str) -> None:
     if not catalog.MBID.match(mbid):
         logger.warning('%s: music request %s has no MusicBrainz album id', source, request_id)
         return
-    if not store.request_seen(source, request_id):
+    if worker.enabled() and not store.request_seen(source, request_id):
         threading.Thread(target=_take, args=(source, request_id, mbid, requester), daemon=True, name='music-seerr').start()
 
 

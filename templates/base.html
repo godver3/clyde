@@ -231,6 +231,8 @@
                 <div class="st-nav-item" id="st-dd-mount">
                     <a class="st-nav-btn" href="{{ url_for('mount.index') }}" style="text-decoration:none">Mount</a>
                 </div>
+                {% endif %}
+                {% if music_available() %}
                 <div class="st-nav-item" id="st-dd-music">
                     <button class="st-nav-btn" onclick="stToggleDD('st-dd-music')">Music <i class="fa-solid fa-chevron-down st-arr"></i></button>
                     <div class="st-nav-dropdown">
@@ -433,6 +435,8 @@
                         <a class="st-nav-mob-item" href="{{ url_for('mount.index') }}"><i class="fa-solid fa-hard-drive"></i> Mount</a>
                     </div>
 
+                    {% endif %}
+                    {% if music_available() %}
                     <!-- Music -->
                     <div class="st-nav-acc-section" id="st-acc-music">
                         <div class="st-nav-acc-hdr" onclick="stToggleAcc('st-acc-music')">
