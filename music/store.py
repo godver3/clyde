@@ -31,7 +31,12 @@ def _connect() -> sqlite3.Connection:
         id INTEGER PRIMARY KEY, name TEXT NOT NULL, state TEXT NOT NULL, error TEXT, plex_key TEXT, added_at REAL)''')
     conn.execute('''CREATE TABLE IF NOT EXISTS import_songs (
         import_id INTEGER NOT NULL, pos INTEGER NOT NULL, title TEXT, artist TEXT, album TEXT, album_artist TEXT, isrc TEXT,
-        mbid TEXT, song TEXT, state TEXT NOT NULL, PRIMARY KEY (import_id, pos))''')
+        mbid TEXT, song TEXT, state TEXT NOT NULL, track INTEGER, disc INTEGER, cover TEXT, year TEXT,
+        PRIMARY KEY (import_id, pos))''')
+    have = {r['name'] for r in conn.execute('PRAGMA table_info(import_songs)')}
+    for name, kind in (('track', 'INTEGER'), ('disc', 'INTEGER'), ('cover', 'TEXT'), ('year', 'TEXT')):
+        if name not in have:
+            conn.execute(f'ALTER TABLE import_songs ADD COLUMN {name} {kind}')
     return conn
 
 
@@ -75,6 +80,16 @@ def all_albums() -> List[dict]:
         return [_row(r) for r in c.execute('SELECT * FROM albums ORDER BY added_at DESC')]
 
 
+def rekey(old: str, new: str, titles: dict, **f) -> None:
+    """Give an album another id; titles: {old song title: new one}."""
+    with closing(_connect()) as c, c:
+        c.execute('UPDATE albums SET mbid=? WHERE mbid=?', (new, old))
+        for a, b in titles.items():
+            c.execute('UPDATE import_songs SET song=? WHERE mbid=? AND song=?', (b, old, a))
+        c.execute('UPDATE import_songs SET mbid=? WHERE mbid=?', (new, old))
+    update(new, **f)
+
+
 def has_job(job_id: str) -> bool:
     with closing(_connect()) as c:
         return c.execute('SELECT 1 FROM albums WHERE job_id=?', (job_id,)).fetchone() is not None
@@ -86,15 +101,16 @@ def delete(mbid: str) -> None:
 
 
 # ---- imported playlists (Exportify) -------------------------------------------
-# import: matching -> matched (waits for the user) -> fetching -> done; or paused
-# song: new -> matched | nomatch; matched -> ready | failed
+# import: matched (waits for the user) -> fetching -> done; or paused. Older ones can still be "matching".
+# song: matched -> ready | failed. mbid: the album it was found on.
 
 def add_import(name: str, songs: List[dict]) -> int:
     with closing(_connect()) as c, c:
-        iid = c.execute("INSERT INTO imports (name, state, added_at) VALUES (?, 'matching', ?)", (name, time.time())).lastrowid
-        c.executemany("INSERT INTO import_songs (import_id, pos, title, artist, album, album_artist, isrc, state) "
-                      "VALUES (?,?,?,?,?,?,?,'new')",
-                      [(iid, n, s['title'], s['artist'], s['album'], s['album_artist'], s['isrc']) for n, s in enumerate(songs)])
+        iid = c.execute("INSERT INTO imports (name, state, added_at) VALUES (?, 'matched', ?)", (name, time.time())).lastrowid
+        c.executemany("INSERT INTO import_songs (import_id, pos, title, artist, album, album_artist, isrc, track, disc, "
+                      "cover, year, state) VALUES (?,?,?,?,?,?,?,?,?,?,?,'matched')",
+                      [(iid, n, s['title'], s['artist'], s['album'], s['album_artist'], s['isrc'],
+                        s.get('track'), s.get('disc'), s.get('cover'), s.get('year')) for n, s in enumerate(songs)])
     return iid
 
 
@@ -104,7 +120,7 @@ def imports() -> List[dict]:
         for i in out:
             i['counts'] = {r[0]: r[1] for r in c.execute(
                 'SELECT state, COUNT(*) FROM import_songs WHERE import_id=? GROUP BY state', (i['id'],))}
-            i['albums'] = c.execute('SELECT COUNT(DISTINCT mbid) FROM import_songs WHERE import_id=? AND mbid IS NOT NULL',
+            i['albums'] = c.execute("SELECT COUNT(DISTINCT COALESCE(NULLIF(album_artist, ''), artist) || '|' || album) FROM import_songs WHERE import_id=?",
                                     (i['id'],)).fetchone()[0]
     return out
 

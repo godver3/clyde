@@ -95,9 +95,13 @@ def album():
             if not found:
                 return _fail('MusicBrainz does not know this album yet.', 404)
             mbid = found[0]['mbid']
+        mine = store.get(mbid)
+        if mine and mbid.startswith(worker.DIRECT):
+            return jsonify({'success': True, 'album': mine, 'mine': mine})
         if not catalog.MBID.match(mbid):
             return _fail('bad id')
-        return jsonify({'success': True, 'album': catalog.details(mbid), 'mine': store.get(mbid)})
+        info = catalog.details(mbid)
+        return jsonify({'success': True, 'album': info, 'mine': mine or worker.same_album(info['artist'], info['title'])})
     except Exception as exc:
         return _fail(f'MusicBrainz did not answer ({type(exc).__name__}).', 502)
 
@@ -126,11 +130,18 @@ def request_album():
         if not found:
             return _fail('MusicBrainz does not know this album yet.', 404)
         mbid = found[0]['mbid']
-    if not catalog.MBID.match(mbid):
+    if not catalog.MBID.match(mbid) and not (mbid.startswith(worker.DIRECT) and store.get(mbid)):
         return _fail('bad id')
     why = worker.unavailable()
     if why:
         return _fail(why)
+    if not store.get(mbid):
+        try:
+            worker.adopt(mbid, catalog.details(mbid))
+        except RuntimeError:
+            return _fail('Still fetching this one. Try again when it is done.')
+        except Exception as exc:
+            return _fail(f'MusicBrainz did not answer ({type(exc).__name__}).', 502)
     mine = store.get(mbid)
     if mine and mine['state'] in (store.WANTED, store.WORKING):
         return _fail('Still fetching this one. Try again when it is done.')
@@ -249,9 +260,11 @@ def import_action(iid, action):
         if why:
             return _fail(why)
         if i['state'] == 'done':  # try the songs that could not be had again
-            store.set_songs(iid, [s['pos'] for s in store.import_songs(iid, 'failed')], 'matched')
+            for state in ('failed', 'nomatch'):
+                store.set_songs(iid, [s['pos'] for s in store.import_songs(iid, state)], 'matched')
         # Paused while matching: some songs were not looked up yet.
-        store.set_import(iid, state='matching' if i['counts'].get('new') else 'fetching', error='')
+        store.set_songs(iid, [s['pos'] for s in store.import_songs(iid, 'new')], 'matched')
+        store.set_import(iid, state='fetching', error='')
         importer.start(iid)
     elif action == 'pause' and i['state'] in ('matching', 'fetching'):
         store.set_import(iid, state='paused', error='Paused.')

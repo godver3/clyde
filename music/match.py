@@ -80,9 +80,50 @@ def bare(title: str) -> List[str]:
     return normalize(t) or normalize(title)
 
 
+_SAME = re.compile(r'\b(feat|ft|featuring|with|remaster(ed)?|explicit|clean|mono|stereo|album version|single version|'
+                   r'deluxe|bonus|expanded|anniversary|edition)\b', re.I)
+
+
+def plain(title: str) -> str:
+    """The title without additions that do not make it another recording or album: "(feat. X)",
+    "- 2017 Remaster", "(Deluxe Edition)", "- EP". "(Live)" and "(X Remix)" stay."""
+    t = re.sub(r'\s*[\(\[]([^)\]]*)[\)\]]', lambda m: '' if _SAME.search(m.group(1)) else m.group(0), title or '')
+    t = re.sub(r'\s+-\s+([^-]*)$', lambda m: '' if _SAME.search(m.group(1)) or m.group(1).strip().lower() in ('ep', 'single')
+               else m.group(0), t)
+    return t.strip() or (title or '')
+
+
+def pick_exact(files: List[str], songs: List[dict], context: str) -> dict:
+    """pick_songs without a catalog track list (a Spotify import). A file is a song only when the rest of its
+    name is numbers, the artist or album (context), or words every file has: "Go" is not "Here We Go"."""
+    files = sorted(files)
+    names = [normalize(re.sub(r'\.\w+$', '', f.replace('\\', '/').rsplit('/', 1)[-1])) for f in files]
+    shared = set.intersection(*map(set, names)) if len(names) > 2 else set()
+    out = {}
+    for s in songs:
+        noise = set(normalize(f"{context} {s.get('artist') or ''}")) | shared | {'track', 'feat', 'ft'}
+
+        def is_noise(words):
+            return all(w.isdigit() or w in noise for w in words)
+        hits = []
+        for want in (normalize(s['title']), normalize(plain(s['title']))):
+            hits = [i for i, n in enumerate(names) if any(
+                n[k:k + len(want)] == want and is_noise(n[:k]) and is_noise(n[k + len(want):])
+                for k in range(len(n) - len(want) + 1))]
+            if hits:
+                break
+        if not hits and s.get('n'):  # "05.flac", "Track 05.flac": the name says nothing else
+            numbers = [next((w.lstrip('0') for w in n if w.isdigit()), '') for n in names]
+            want = (str(s['n']), f"{s.get('disc') or 1}{int(s['n']):02d}")
+            hits = [i for i, x in enumerate(numbers) if x in want] if all(is_noise(n) for n in names) else []
+        if len(hits) == 1:
+            out[s['title']] = files[hits[0]]
+    return out
+
+
 def song_on(tracks: List[dict], title: str) -> str:
     """The catalog's title for a song, '' when it is not on the track list."""
-    for want in (normalize, bare):
+    for want in (normalize, lambda t: normalize(plain(t))):
         hits = [t['title'] for t in tracks if want(t['title']) == want(title)]
         if hits:
             return hits[0]

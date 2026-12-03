@@ -98,22 +98,96 @@ def test_parse_both_exportify_formats_and_zip():
         importer.parse(b'a,b\n1,2\n', 'x.csv')
 
 
-def test_import_matches_first_and_fetches_only_after_start(db, monkeypatch):
-    song = {'title': 'One', 'artist': 'A', 'album': 'B', 'album_artist': '', 'isrc': ''}
-    iid = store.add_import('Liked Songs', [song, {**song, 'title': 'Nope'}])
-    monkeypatch.setattr(importer, '_find_album', lambda s: ('m1', 'One') if s['title'] == 'One' else ('', ''))
-    added = []
-    monkeypatch.setattr(importer, '_add', lambda mbid, titles: added.append((mbid, titles)) or set(titles))
+def _song(title, **k):
+    return {'title': title, 'artist': 'A', 'album': 'B (Deluxe Edition)', 'album_artist': '', 'isrc': '', 'track': 0, 'disc': 0,
+            'cover': '', 'year': '2001', **k}
+
+
+@pytest.fixture
+def quiet_import(db, monkeypatch):
     monkeypatch.setattr(importer, 'build_playlist', lambda i: True)
     monkeypatch.setattr(importer.time, 'sleep', lambda s: None)
     monkeypatch.setattr(worker, 'unavailable', lambda: '')
     monkeypatch.setattr(worker, 'out_of_quota', lambda: False)
+    monkeypatch.setattr(worker, 'adopt', lambda *a, **k: None)
+    monkeypatch.setattr(importer.catalog, 'details', lambda m: {})
+
+
+def test_import_waits_for_start_searches_directly_and_uses_musicbrainz_as_backup(quiet_import, monkeypatch):
+    iid = store.add_import('Liked Songs', [_song('One'), _song('Two'), _song('Gone')])
+    assert store.get_import(iid)['state'] == 'matched' and store.get_import(iid)['albums'] == 1
     importer._run(iid)
-    i = store.get_import(iid)
-    assert i['state'] == 'matched' and i['counts'] == {'matched': 1, 'nomatch': 1} and added == []
+    assert store.all_albums() == []  # not started
+    looked_up = []
+
+    def fetch(aid):  # the direct release has only "One"
+        assert aid.startswith(worker.DIRECT)
+        store.update(aid, state=store.READY, songs=[['One', '/l/1.flac']])
+    monkeypatch.setattr(worker, 'fetch_now', fetch)
+    monkeypatch.setattr(importer, '_find_album', lambda s: looked_up.append(s['title']) or (('m1', 'Two') if s['title'] == 'Two' else ('', '')))
+    monkeypatch.setattr(importer, '_add', lambda mbid, titles: {'Two'})
     store.set_import(iid, state='fetching')
     importer._run(iid)
-    assert store.get_import(iid)['state'] == 'done' and added == [('m1', ['One'])]
+    songs = {s['title']: (s['state'], s['mbid']) for s in store.import_songs(iid)}
+    assert looked_up == ['Two', 'Gone'] and store.get_import(iid)['state'] == 'done'
+    assert songs['One'][0] == 'ready' and songs['Two'] == ('ready', 'm1') and songs['Gone'][0] == 'failed'
+
+
+def test_old_import_keeps_its_matches(quiet_import, monkeypatch):
+    iid = store.add_import('Old', [_song('One'), _song('Two')])
+    store.set_songs(iid, [0], 'matched', 'm1', 'One')
+    store.set_songs(iid, [1], 'new')
+    store.set_import(iid, state='matching')
+    importer._run(iid)
+    assert store.get_import(iid)['state'] == 'matched' and store.get_import(iid)['counts'] == {'matched': 2}
+    added = []
+    monkeypatch.setattr(importer, '_direct', lambda songs: {s['pos']: ('x-1', s['title']) for s in songs})
+    monkeypatch.setattr(importer, '_add', lambda mbid, titles: added.append(mbid) or set(titles))
+    store.set_import(iid, state='fetching')
+    importer._run(iid)
+    assert added == ['m1'] and store.get_import(iid)['counts'] == {'ready': 2}
+
+
+def test_pick_exact_never_takes_another_song():
+    files = ['/m/01 - Here We Go.flac', '/m/02 - Go (Live).flac', '/m/03 - A - Stay.flac', '/m/04 - Heroes.flac']
+    assert match.pick_exact(files, [{'title': 'Go'}], 'A B') == {}
+    got = match.pick_exact(files, [{'title': 'Stay (feat. C)'}, {'title': 'Heroes - 2017 Remaster'}], 'A B')
+    assert got == {'Stay (feat. C)': files[2], 'Heroes - 2017 Remaster': files[3]}
+    scene = ['/m/101-ab-one-grp.mp3', '/m/102-ab-two-grp.mp3', '/m/103-ab-two_more-grp.mp3']
+    assert match.pick_exact(scene, [{'title': 'Two'}], 'Artist Album') == {'Two': scene[1]}
+    bare = ['/m/Track 01.flac', '/m/Track 02.flac', '/m/Track 03.flac']
+    assert match.pick_exact(bare, [{'title': 'X', 'n': 2}], 'A B') == {'X': bare[1]}
+    assert match.pick_exact(files, [{'title': 'X', 'n': 1}], 'A B') == {}  # the name says it is another song
+
+
+def test_plain():
+    assert match.plain('Silver Side Up (Deluxe Edition)') == 'Silver Side Up' and match.plain('Song - EP') == 'Song'
+    assert match.plain('Go (Live)') == 'Go (Live)' and match.plain('Go - X Remix') == 'Go - X Remix'
+
+
+def test_second_source_is_searched_only_when_the_first_fails(db, monkeypatch):
+    asked = []
+    r = {'name': 'A-B-FLAC-2008-X', 'bytes': 3e8, 'url': 'u'}
+    monkeypatch.setattr(worker, 'unavailable', lambda: '')
+    monkeypatch.setattr(worker, '_debrid', lambda: object())
+    monkeypatch.setattr(worker, 'settings', lambda: {'source': 'debrid', 'quality': 'flac', 'library_path': '/l'})
+    for name in ('search_torrents', 'search_indexers'):
+        def search(a, b, name=name):
+            asked.append(name)
+            return [r] if name == 'search_torrents' or not good else []
+        search.__name__ = name
+        monkeypatch.setattr(worker, name, search)
+    monkeypatch.setattr(worker, '_submit', lambda c, m, rel: 'job')
+    monkeypatch.setattr(worker, '_drop', lambda c, job: None)
+    monkeypatch.setattr(worker, '_finish', lambda *a: good)
+    monkeypatch.setattr(worker.catalog, 'details', lambda m: {'tracks': [], 'min_tracks': 1})
+    monkeypatch.setattr('usenet.builtin_client.BuiltinClient.is_enabled', lambda self: True)
+    for good, want in ((True, ['search_torrents']), (False, ['search_torrents', 'search_indexers'])):
+        asked.clear()
+        store.delete('m1')
+        store.add('m1', artist='A', title='B')
+        worker._fetch('m1')
+        assert asked == want
 
 
 def test_forget_in_plex_deletes_only_gone_tracks_of_this_album(tmp_path, monkeypatch):
@@ -215,3 +289,19 @@ def test_artist_pages_and_groups(monkeypatch):
     a = catalog.artist('a1')
     assert a['about'] == 'Group · X · 1988' and calls == [('artist/a1', None), ('release-group', 0), ('release-group', 100)]
     assert [(x['mbid'], x['group'], x['artist_mbid']) for x in a['albums']] == [('g100', 'other', 'a1'), ('g0', 'album', 'a1')]
+
+
+def test_adopt_turns_the_import_album_into_the_musicbrainz_one(db):
+    store.add('x-1', artist='A', title='B (Deluxe Edition)', only=['One - 2017 Remaster'])
+    store.update('x-1', state=store.READY, tracks=[{'title': 'One - 2017 Remaster'}], songs=[['One - 2017 Remaster', '/l/1.flac']])
+    iid = store.add_import('L', [_song('One - 2017 Remaster')])
+    store.set_songs(iid, [0], 'ready', 'x-1', 'One - 2017 Remaster')
+    info = {'artist': 'A', 'title': 'B', 'year': '2001', 'cover': '', 'kind': 'Album', 'tracks': [{'title': 'One'}, {'title': 'Two'}]}
+    worker._active.add('x-1')
+    with pytest.raises(RuntimeError):
+        worker.adopt('m1', info)
+    worker._active.discard('x-1')
+    worker.adopt('m1', info)
+    (a,), (s,) = store.all_albums(), store.import_songs(iid)
+    assert (a['mbid'], a['only'], a['songs']) == ('m1', ['One'], [['One', '/l/1.flac']]) and (s['mbid'], s['song']) == ('m1', 'One')
+    assert 'x-1' not in worker._active

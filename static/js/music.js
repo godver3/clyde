@@ -36,7 +36,8 @@
     // Chart albums have no id: they are recognised by artist and title.
     const nameKey = a => (a.artist + '|' + a.title.replace(/\s*[([][^)\]]*[)\]]|\s+-\s+(EP|Single)$/g, '')).toLowerCase();
     function find(a) {
-        return a.mbid ? mine.get(a.mbid) : [...mine.values()].find(m => nameKey(m) === nameKey(a));
+        // An album from an import can have an id of its own: go by name then.
+        return mine.get(a.mbid) || [...mine.values()].find(m => nameKey(m) === nameKey(a) && (!a.mbid || m.mbid.startsWith('x-')));
     }
     function quick(a, m) {
         const bar = el('div', 'mu-quick');
@@ -50,7 +51,7 @@
         if (!m || m.state === 'failed' || (m.state === 'ready' && m.only.length)) {
             add('fa-plus', m && m.state === 'failed' ? 'Try again' : 'Add album', '', async b => {
                 b.disabled = true;
-                const r = await api('request', m ? { mbid: m.mbid, retry: m.state === 'failed' } : a.mbid ? { mbid: a.mbid } : { artist: a.artist, title: a.title });
+                const r = await api('request', m ? { mbid: a.mbid || m.mbid, retry: m.state === 'failed' } : a.mbid ? { mbid: a.mbid } : { artist: a.artist, title: a.title });
                 if (!r.success) { b.disabled = false; alert(r.error); return; }
                 if (!a.mbid) a.mbid = r.mbid;
                 loadMine();
@@ -213,7 +214,7 @@
         if (m) {
             button('Remove', 'sec', async () => {
                 if (!confirm('Remove "' + al.title + '" from your library and the mount?')) return;
-                await api('remove', { mbid: al.mbid }); close(); loadMine();
+                await api('remove', { mbid: m.mbid }); close(); loadMine();
             });
         }
         button('Close', 'sec', close);
