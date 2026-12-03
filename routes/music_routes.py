@@ -1,15 +1,17 @@
 """Music page: discover and library. Playback is left to Plex / Plexamp."""
 
+import logging
 import os
 
 from flask import Blueprint, jsonify, render_template, request
 
-from music import catalog, store, worker
+from music import catalog, importer, store, worker
 from routes.models import admin_required
 from utilities.settings import set_setting
 
 music_bp = Blueprint('music', __name__)
 _resumed = False
+logger = logging.getLogger('music.page')  # music.log
 
 
 def _fail(message, code=400):
@@ -26,6 +28,12 @@ def index():
 @admin_required
 def library_page():
     return render_template('music.html', page='library')
+
+
+@music_bp.route('/import')
+@admin_required
+def import_page():
+    return render_template('music_import.html')
 
 
 @music_bp.route('/api/discover/<row>')
@@ -81,6 +89,14 @@ def library():
 def request_album():
     data = request.get_json(silent=True) or {}
     mbid, song = data.get('mbid') or '', data.get('song')  # song: a title from the track list; none = the album
+    if not mbid and data.get('artist') and data.get('title'):  # a chart card
+        try:
+            found = catalog.resolve(str(data['artist']), str(data['title']))
+        except Exception as exc:
+            return _fail(f'MusicBrainz did not answer ({type(exc).__name__}).', 502)
+        if not found:
+            return _fail('MusicBrainz does not know this album yet.', 404)
+        mbid = found[0]['mbid']
     if not catalog.MBID.match(mbid):
         return _fail('bad id')
     why = worker.unavailable()
@@ -107,8 +123,10 @@ def request_album():
             only = []
         # A release that is already on the mount is linked again, not fetched again.
         store.update(mbid, only=only, before=mine['only'], state=store.WANTED, error='', tried=[])
+    asked = store.get(mbid)
+    logger.info('requested: %s - %s%s', asked['artist'], asked['title'], f' (song: {song})' if song else '')
     worker.start(mbid)
-    return jsonify({'success': True})
+    return jsonify({'success': True, 'mbid': mbid})
 
 
 @music_bp.route('/api/remove', methods=['POST'])
@@ -116,6 +134,19 @@ def request_album():
 def remove_album():
     worker.remove((request.get_json(silent=True) or {}).get('mbid') or '')
     return jsonify({'success': True})
+
+
+@music_bp.route('/api/plex-libraries')
+@admin_required
+def plex_libraries():
+    try:
+        plex, sections = worker.plex_sections()
+    except Exception as exc:
+        return _fail(f'Plex did not answer ({type(exc).__name__}).', 502)
+    if not plex:
+        return _fail('Plex is not set up in Clyde.')
+    return jsonify({'success': True, 'server': plex.friendlyName, 'libraries': [
+        {'key': str(s.key), 'title': s.title, 'folders': s.locations} for s in sections]})
 
 
 @music_bp.route('/api/settings', methods=['POST'])
@@ -129,7 +160,83 @@ def save_settings():
         return _fail('bad quality')
     if data.get('source') not in ('usenet', 'debrid'):
         return _fail('bad source')
+    library = str(data.get('plex_library') or '')
+    if library:
+        if not path:
+            return _fail('Choose a music folder for the Plex library.')
+        try:
+            library = worker.link_library(library, path)
+        except ValueError as exc:
+            return _fail(str(exc))
+        except Exception as exc:
+            logger.warning('linking the Plex library failed: %s', type(exc).__name__)
+            return _fail(f'Plex refused the change ({type(exc).__name__}). Plex must see the same folder as Clyde.')
+    set_setting(worker.SECTION, 'plex_library', library)
     set_setting(worker.SECTION, 'source', data['source'])
     set_setting(worker.SECTION, 'library_path', path)
     set_setting(worker.SECTION, 'quality', data['quality'])
     return jsonify({'success': True})
+
+
+# ---- Exportify imports ---------------------------------------------------------
+
+@music_bp.route('/api/imports')
+@admin_required
+def imports():
+    global _resumed
+    if not _resumed:
+        _resumed = True
+        worker.resume()
+    return jsonify({'success': True, 'imports': store.imports(), 'unavailable': worker.unavailable()})
+
+
+@music_bp.route('/api/imports', methods=['POST'])
+@admin_required
+def import_upload():
+    f = request.files.get('file')
+    data = f.read(importer.MAX_FILE + 1) if f else b''
+    if not data or len(data) > importer.MAX_FILE:
+        return _fail('Choose an Exportify .csv or .zip file (up to 20 MB).')
+    try:
+        playlists = importer.parse(data, f.filename or 'Playlist')
+    except importer.BadFile as exc:
+        return _fail(str(exc))
+    except Exception:
+        return _fail('That file could not be read.')
+    for name, songs in playlists.items():
+        logger.info('import %s: %d songs', name, len(songs))
+        importer.start(store.add_import(name, songs))
+    return jsonify({'success': True, 'playlists': len(playlists)})
+
+
+@music_bp.route('/api/imports/<int:iid>/<action>', methods=['POST'])
+@admin_required
+def import_action(iid, action):
+    i = store.get_import(iid)
+    if not i:
+        return _fail('not found', 404)
+    if action == 'start' and i['state'] in ('matched', 'paused', 'done'):
+        why = worker.unavailable()
+        if why:
+            return _fail(why)
+        if i['state'] == 'done':  # try the songs that could not be had again
+            store.set_songs(iid, [s['pos'] for s in store.import_songs(iid, 'failed')], 'matched')
+        # Paused while matching: some songs were not looked up yet.
+        store.set_import(iid, state='matching' if i['counts'].get('new') else 'fetching', error='')
+        importer.start(iid)
+    elif action == 'pause' and i['state'] in ('matching', 'fetching'):
+        store.set_import(iid, state='paused', error='Paused.')
+    elif action == 'delete':  # the list only: its albums and the Plex playlist stay
+        store.delete_import(iid)
+    elif action == 'playlist':
+        if not importer.build_playlist(iid):
+            return _fail('Plex does not have all of the songs yet. Try again in a minute.')
+    else:
+        return _fail('not possible now')
+    return jsonify({'success': True})
+
+
+@music_bp.route('/api/imports/<int:iid>/missing')
+@admin_required
+def import_missing(iid):
+    return jsonify({'success': True, 'songs': store.import_songs(iid, 'nomatch') + store.import_songs(iid, 'failed')})

@@ -34,7 +34,8 @@ def logs():
     # it from /api/logs/stream, so rendering 1000 lines here was thrown away.
     client = _get_active_climount_client()
     label = 'Mount' if getattr(client, 'PROVIDER_NAME', '').startswith('Built-in') else 'cli_mount'
-    return render_template('logs.html', logs=[], climount_available=client is not None, mount_log_label=label)
+    return render_template('logs.html', logs=[], climount_available=client is not None, mount_log_label=label,
+                           music_available=label == 'Mount')
 
 @logs_bp.route('/api/logs')
 @admin_required
@@ -91,6 +92,23 @@ def _get_active_climount_client():
     _climount_client_cache['client'] = client
     _climount_client_cache['expires'] = now + _CLIMOUNT_CLIENT_CACHE_TTL
     return client
+
+
+@logs_bp.route('/api/music/logs')
+@admin_required
+def api_music_logs():
+    """music.log in the shape of the mount tab's lines."""
+    lines = max(1, min(request.args.get('lines', default=1000, type=int), 10000))
+    level = request.args.get('level', default='all').upper()
+    path = os.path.join(os.environ.get('USER_LOGS', '/user/logs'), 'music.log')
+    try:
+        with open(path, encoding='utf-8', errors='replace') as f:
+            out = [x.rstrip('\n') for x in f if x.strip() and (level == 'ALL' or f'| {level} |' in x)][-lines:]
+    except FileNotFoundError:
+        out = []
+    resp = jsonify({'lines': out, 'total': len(out)})
+    resp.headers['Cache-Control'] = 'no-store'
+    return resp
 
 
 @logs_bp.route('/api/climount/logs')

@@ -3,7 +3,7 @@
     const $ = id => document.getElementById(id);
     const LABEL = { wanted: 'Queued', working: 'Fetching', ready: 'In library', failed: 'Failed' };
     const LIBRARY = document.querySelector('.mu').dataset.page === 'library';
-    let mine = new Map(), view = 0, timer = null, openId = '';
+    let mine = new Map(), shown = [], view = 0, timer = null, openId = '';
 
     function el(tag, cls, text) {
         const e = document.createElement(tag);
@@ -33,9 +33,50 @@
         }
         return c;
     }
+    // Chart albums have no id: they are recognised by artist and title.
+    const nameKey = a => (a.artist + '|' + a.title.replace(/\s*[([][^)\]]*[)\]]|\s+-\s+(EP|Single)$/g, '')).toLowerCase();
+    function find(a) {
+        return a.mbid ? mine.get(a.mbid) : [...mine.values()].find(m => nameKey(m) === nameKey(a));
+    }
+    function quick(a, m) {
+        const bar = el('div', 'mu-quick');
+        const add = (icon, title, cls, fn) => {
+            const b = el('button', cls);
+            b.type = 'button'; b.title = title; b.setAttribute('aria-label', title + ': ' + a.title);
+            b.append(el('i', 'fa-solid ' + icon));
+            b.onclick = e => { e.stopPropagation(); fn(b); };
+            bar.append(b);
+        };
+        if (!m || m.state === 'failed' || (m.state === 'ready' && m.only.length)) {
+            add('fa-plus', m && m.state === 'failed' ? 'Try again' : 'Add album', '', async b => {
+                b.disabled = true;
+                const r = await api('request', m ? { mbid: m.mbid, retry: m.state === 'failed' } : a.mbid ? { mbid: a.mbid } : { artist: a.artist, title: a.title });
+                if (!r.success) { b.disabled = false; alert(r.error); return; }
+                if (!a.mbid) a.mbid = r.mbid;
+                loadMine();
+            });
+        }
+        if (m) {
+            add('fa-trash', 'Remove', 'del', async b => {
+                if (!b.classList.contains('sure')) {  // the second click removes
+                    b.classList.add('sure'); b.textContent = 'Remove?';
+                    setTimeout(() => { if (b.isConnected && !b.disabled) { b.classList.remove('sure'); b.replaceChildren(el('i', 'fa-solid fa-trash')); } }, 3000);
+                    return;
+                }
+                b.disabled = true;
+                await api('remove', { mbid: m.mbid });
+                loadMine();
+            });
+        }
+        return bar;
+    }
     function draw(albums) {
+        shown = albums;
         $('mu-grid').replaceChildren(...albums.map(a => {
-            const b = el('button', 'mu-card'), c = cover(a), m = mine.get(a.mbid);
+            const b = el('div', 'mu-card'), c = cover(a), m = find(a);
+            b.tabIndex = 0; b.setAttribute('role', 'button');
+            b.onkeydown = e => { if (e.key === 'Enter' && e.target === b) open(a); };
+            c.append(quick(a, m));
             if (m) c.append(el('div', 'mu-badge ' + m.state, label(m)));
             b.append(c, el('b', '', a.title), el('span', '', a.artist), el('span', '', [a.year, a.kind].filter(Boolean).join(' · ')));
             b.onclick = () => open(a);
@@ -48,6 +89,21 @@
         return m.state === 'ready' && n ? n + (n === 1 ? ' song' : ' songs') : LABEL[m.state];
     }
 
+    const state = albums => albums.map(a => a.mbid + a.state + a.only.length).join();
+    let drawn = '', linked = '';
+    async function loadPlex() {
+        const d = await api('plex-libraries'), select = $('mu-plex');
+        if (!d.success) { $('mu-hint').textContent = d.error; return; }
+        const option = (value, text) => { const o = el('option', '', text); o.value = value; return o; };
+        select.replaceChildren(option('', 'Not linked'), ...d.libraries.map(l => option(l.key, l.title + ' (' + d.server + ')')),
+            option('new', 'Create a new Music library'));
+        select.value = d.libraries.some(l => l.key === linked) ? linked : '';
+        $('mu-folders').replaceChildren(...d.libraries.flatMap(l => l.folders).map(f => option(f, f)));
+        select.onchange = () => {  // the library's own folder is the natural choice
+            const l = d.libraries.find(x => x.key === select.value);
+            if (l && !l.folders.includes($('mu-path').value)) $('mu-path').value = l.folders[0] || '';
+        };
+    }
     async function loadMine() {
         const d = await api('library');
         if (!d.success) return;
@@ -58,9 +114,12 @@
                 $('mu-path').value = d.settings.library_path;
                 $('mu-quality').value = d.settings.quality;
                 $('mu-source').value = d.settings.source;
+                linked = d.settings.plex_library;
+                if ([...$('mu-plex').options].some(o => o.value === linked)) $('mu-plex').value = linked;
             }
             drawMine();
-        }
+        } else if (shown.length && state(d.albums) !== drawn) draw(shown);
+        drawn = state(d.albums);
         clearTimeout(timer);
         if (d.albums.some(a => a.state === 'wanted' || a.state === 'working')) timer = setTimeout(poll, 3000);
     }
@@ -145,12 +204,13 @@
     };
     if (LIBRARY) $('mu-set').onsubmit = async e => {
         e.preventDefault();
-        const r = await api('settings', { library_path: $('mu-path').value, quality: $('mu-quality').value, source: $('mu-source').value });
-        if (!r.success) alert(r.error);
+        const r = await api('settings', { library_path: $('mu-path').value, quality: $('mu-quality').value, source: $('mu-source').value, plex_library: $('mu-plex').value });
+        if (!r.success) { alert(r.error); return; }
         document.activeElement.blur();
-        loadMine();
+        await loadMine();
+        loadPlex();
     };
     $('mu-modal').onclick = e => { if (e.target === $('mu-modal')) close(); };
     document.addEventListener('keydown', e => { if (e.key === 'Escape') close(); });
-    loadMine().then(() => { if (!LIBRARY) discover('charts'); });
+    loadMine().then(() => { if (LIBRARY) loadPlex(); else discover('charts'); });
 })();

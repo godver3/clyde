@@ -13,6 +13,7 @@
     <div class="log-source-tabs">
         <button type="button" class="log-source-tab active" data-source="clidebrid">Clyde</button>
         <button type="button" class="log-source-tab" data-source="climount">{{ mount_log_label }}</button>
+        {% if music_available %}<button type="button" class="log-source-tab" data-source="music">Music</button>{% endif %}
     </div>
     {% endif %}
     <div class="log-controls">
