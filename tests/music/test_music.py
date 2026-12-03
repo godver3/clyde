@@ -719,8 +719,9 @@ def test_packs_put_discographies_first():
         ('Redbone Wovoka 1973 FLAC', 3e8, 'a'), ('Redbone Discography [FLAC]', 3e9, 'b'), ('Redbone Discography [FLAC] copy', 3e9, 'b'),
         ('Redbone Live 1080p x264', 3e9, 'c'), ('Various - 70s hits with more people than Redbone', 1e9, 'd')]]
     assert [x['name'] for x in match.packs(r, 'Redbone')] == ['Redbone Discography [FLAC]', 'Redbone Wovoka 1973 FLAC']
-    charts = [{'name': 'Billboard JAPAN Hot 100', 'bytes': 1}, {'name': 'VA - Billboard Hot 100 Year End 2015', 'bytes': 1}]
-    assert [x['name'] for x in match.packs(charts, 'X', charts=True)] == ['VA - Billboard Hot 100 Year End 2015']
+    charts = [{'name': n, 'bytes': b} for n, b in (('Billboard JAPAN Hot 100 2015', 1), ('Billboard Hot 100 15 June 2024', 9), ('Billboard Hot 100 May 2015', 9),
+                                                   ('VA - Billboard Hot 100 Year End 2015', 1))]
+    assert [x['name'] for x in match.packs(charts, 'X', '2015')] == ['VA - Billboard Hot 100 Year End 2015', 'Billboard Hot 100 May 2015']
 
 
 def test_rd_selects_only_the_wanted_song(monkeypatch):
@@ -742,23 +743,43 @@ def test_rd_selects_only_the_wanted_song(monkeypatch):
         assert (got == 'T1') is kept and (removed == []) is kept and (('/torrents/selectFiles/T1', {'files': '3'}) in calls) is kept
 
 
-def test_a_song_comes_out_of_a_pack(db, monkeypatch):
-    tried = []
+def test_a_song_comes_out_of_a_pack_and_packs_are_opened_once(db, monkeypatch):
+    opened, lists = [], {'0': ['/A Discography/09 - Other.flac'], '1': ['/A Discography/01 - One.flac', '/A Discography/02 - Two.flac'], '2': []}
+
+    class P:
+        def add_music(self, magnet, on_added, wanted):
+            n = magnet[-1]
+            opened.append(n)
+            on_added(n)
+            return n if wanted(lists[n]) else None
+
+        def mount_files(self, tid):
+            return 'f', []
+
+        def remove_torrent(self, *a):
+            pass
     monkeypatch.setattr(worker, 'unavailable', lambda: '')
-    monkeypatch.setattr(worker, '_debrid', lambda: object())
-    monkeypatch.setattr(worker.mounts, 'get', lambda: object())
+    monkeypatch.setattr(worker, '_debrid', lambda: P())
+    monkeypatch.setattr(worker, 'ADD_EVERY', 0)
+    monkeypatch.setattr(worker.mounts, 'get', lambda: SimpleNamespace(add_torrent=lambda *a: True, drop=lambda j: None))
     monkeypatch.setattr(importer, '_ms', lambda s: 0)
-    monkeypatch.setattr(worker, 'search_torrents', lambda q, a: [{'name': f'{q} Discography {n}', 'bytes': 9 - n, 'magnet': f'btih:{n}', 'indexer': 'j'} for n in range(3)])
-    monkeypatch.setattr(worker, '_submit', lambda m, mbid, r, wanted: tried.append(r['name']) or ('rd-1' if r['name'].endswith('1') else ''))
+    monkeypatch.setattr(worker, 'search_torrents', lambda q, a: [
+        {'name': f'{q} Discography {n}', 'bytes': 9 - n, 'magnet': f'magnet:?xt=urn:btih:abc{n}', 'indexer': 'j'} for n in range(3)])
 
     def finish(m, album, job, info, cfg):
-        store.update(album['mbid'], state=store.READY, songs=[['One', '/1.flac']])
+        store.update(album['mbid'], state=store.READY, songs=[[album['only'][0], '/1.flac']])
         return True
     monkeypatch.setattr(worker, '_finish', finish)
     aid, title = importer._from_packs(_song('One - Remastered'))
-    assert title == 'One' and tried == ['A Discography 0', 'A Discography 1'] and store.get(aid)['state'] == store.READY and not worker._active
-    monkeypatch.setattr(worker, '_submit', lambda *a: '')
-    assert importer._from_packs(_song('Two')) == ('', '') and len(store.all_albums()) == 1
+    assert title == 'One' and opened == ['0', '1'] and store.get(aid)['state'] == store.READY and not worker._active
+    assert importer._from_packs(_song('Two'))[1] == 'Two' and opened == ['0', '1', '1']  # 0 is known not to have it
+    assert importer._from_packs(_song('Three')) == ('', '') and opened == ['0', '1', '1', '2'] and len(store.all_albums()) == 2
+
+    def busy(*a):
+        raise RuntimeError('429 Too Many Requests')
+    monkeypatch.setattr(P, 'add_music', busy)
+    worker._useless.clear()
+    assert importer._from_packs(_song('One', artist='B')) == ('', '') and not worker._active
 
 
 def test_year_from_isrc():
