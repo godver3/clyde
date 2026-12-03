@@ -220,8 +220,8 @@ def _year(s: dict) -> str:
     return s.get('year') or ''
 
 
-def _from_packs(s: dict) -> tuple:
-    """(album id, title) of the song taken out of a discography, another album or a chart pack."""
+def _song_album(s: dict) -> tuple:
+    """(album id, title) of the entry for a song on its own, new (an old one is replaced) unless the song is in."""
     title, artist = match.plain(s['title']), s['artist']
     aid = worker.DIRECT + hashlib.sha1(repr(('pack', match.normalize(artist), match.normalize(title))).encode()).hexdigest()[:20]
     if title in _in_library(aid):
@@ -229,10 +229,28 @@ def _from_packs(s: dict) -> tuple:
     store.delete(aid)
     store.add(aid, artist=artist, title=title, year=s['year'] or '', cover=s['cover'] or '', kind='Song', only=[title])
     store.update(aid, tracks=[{'title': title, 'n': 0, 'disc': 0, 'artist': artist, 'ms': _ms(s)}], state=store.WORKING)
-    if worker.fetch_from_packs(aid, artist, title, _year(s)):
+    return aid, title
+
+
+def _from_packs(s: dict) -> tuple:
+    """(album id, title) of the song taken out of a discography, another album or a chart pack."""
+    aid, title = _song_album(s)
+    if (store.get(aid) or {}).get('state') == store.READY or worker.fetch_from_packs(aid, s['artist'], title, _year(s)):
         return aid, title
     store.delete(aid)
     return '', ''
+
+
+def _download(s: dict) -> bool:
+    """No one has the song cached: the debrid account downloads it (worker.check_downloads finishes it)."""
+    if not worker.can_download():
+        return False
+    aid, _ = _song_album(s)
+    store.update(aid, state=store.DOWNLOADING, error='Waiting for a free download slot.')
+    store.add_download(aid, s['import_id'], s['pos'])
+    store.set_songs(s['import_id'], [s['pos']], 'downloading')
+    logger.info('%s - %s: not cached anywhere, queued for downloading', s['artist'], s['title'])
+    return True
 
 
 def _searched(s: dict, mbid: str) -> bool:
@@ -301,7 +319,7 @@ def _get_songs(iid: int, songs: List[dict]) -> None:
             ok = bool(mbid)
         if ok:
             store.set_songs(iid, [s['pos']], 'ready', mbid, song)
-        else:
+        elif not _download(s):
             store.set_songs(iid, [s['pos']], 'failed')
     time.sleep(PAUSE)
 

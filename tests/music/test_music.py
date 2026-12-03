@@ -666,13 +666,114 @@ def test_song_length_is_the_middle_one(monkeypatch):
     assert catalog.song_ms('SEUM71301326') == 246000 and catalog.song_ms('') == 0
 
 
-def test_seeders_play_no_part(monkeypatch):
+def test_seeders_only_count_for_downloads(monkeypatch):
     rows = [{'Title': 'A - B', 'Size': 1, 'Seeders': n, 'InfoHash': 'h' * 40} for n in (0, None, 5)] + [{'Title': 'no link', 'Seeders': 9}]
     monkeypatch.setattr(worker, 'get_setting', lambda *a: {'Jackett_1': {'type': 'Jackett', 'enabled': True, 'url': 'http://j', 'api': 'k'}})
     from routes import api_tracker
     monkeypatch.setattr(api_tracker.api, 'get', lambda *a, **k: SimpleNamespace(json=lambda: {'Results': rows}))
     found = worker.search_torrents('A', 'B')
-    assert len(found) == 3 and 'seeders' not in found[0]
+    assert [r['seeders'] for r in found] == [0, 0, 5]  # none are dropped for having no seeders
+    ranked = match.rank([{**r, 'name': f'A-B-FLAC-2008-{n}', 'bytes': 3e8} for n, r in enumerate(found)], 'A', 'B', 1)
+    assert [r['seeders'] for r in ranked] == [0, 0, 5]  # and the ranking does not look at them
+
+
+def test_rd_downloads_only_the_wanted_song_and_keeps_it(monkeypatch):
+    from debrid.real_debrid import client as rd
+    for want, kept in ((['/02.FLAC'], True), ([], False)):
+        calls, removed = [], []
+        states = iter(['magnet_conversion', 'waiting_files_selection'])
+
+        def make_request(method, path, key, data=None, **kw):
+            calls.append((path, data))
+            return {'id': 'T1'} if path == '/torrents/addMagnet' else {'status': next(states), 'files': _FILES} if '/info/' in path else {}
+        p = rd.RealDebridProvider.__new__(rd.RealDebridProvider)
+        p._api_key = 'k'
+        monkeypatch.setattr(rd, 'make_request', make_request)
+        monkeypatch.setattr(rd.time, 'sleep', lambda s: None)
+        monkeypatch.setattr(rd.rd_blocked_hashes, 'is_blocked', lambda h: False)
+        monkeypatch.setattr(rd.RealDebridProvider, 'remove_torrent', lambda s, tid, *a, **k: removed.append(tid))
+        got = p.download_music('magnet:?xt=urn:btih:' + 'a' * 40, lambda t: None, lambda paths: want)
+        assert (got == 'T1') is kept and (removed == []) is kept and (('/torrents/selectFiles/T1', {'files': '3'}) in calls) is kept
+
+
+def test_a_song_no_one_has_cached_is_downloaded_by_the_debrid_account(quiet_import, monkeypatch):
+    added, removed, status, finished = [], [], {}, []
+    lists = {'few': ['/A - One.flac'], 'pack': ['/A Discography/01 - One.flac', '/A Discography/02 - Two.flac'],
+             'single': ['/A - One (Live).flac'], 'other': ['/A Discography 2/05 - Five.flac']}
+
+    class P:
+        def download_music(self, magnet, on_added, wanted):
+            h = magnet.rsplit(':', 1)[1]
+            added.append(h)
+            on_added('T' + h)
+            return 'T' + h if wanted(lists[h]) else None
+
+        def get_torrent_info(self, tid):
+            return {'status': status.get(tid, 'downloading'), 'progress': 40}
+
+        def mount_files(self, tid):
+            return 'f', []
+
+        def remove_torrent(self, tid, *a):
+            removed.append(tid)
+    store.keep_listing('other', lists['other'])  # looked into before: known not to have it
+    monkeypatch.setattr(worker, '_debrid', lambda: P())
+    monkeypatch.setattr(worker, 'settings', lambda: {'download': True, 'quality': 'flac', 'library_path': '/m'})
+    monkeypatch.setattr(worker, 'ADD_EVERY', 0)
+    monkeypatch.setattr(worker.mounts, 'get', lambda: SimpleNamespace(add_torrent=lambda *a: True, drop=lambda j: None))
+    monkeypatch.setattr(importer, '_direct', lambda songs: {})
+    monkeypatch.setattr(importer, '_single', lambda s: ('', ''))
+    monkeypatch.setattr(importer, '_find_album', lambda s: ('', ''))
+    monkeypatch.setattr(importer, '_ms', lambda s: 0)
+    monkeypatch.setattr(worker, 'search_torrents', lambda q, a: [
+        {'name': n, 'bytes': 1, 'magnet': f'magnet:?xt=urn:btih:{h}', 'indexer': 'j', 'seeders': seeds} for n, h, seeds in
+        (('A - One', 'few', 2), ('A Discography', 'pack', 40), ('A - One (Live)', 'single', 9), ('A Discography 2', 'other', 99))])
+
+    def finish(m, album, job, info, cfg):
+        finished.append(job)
+        store.update(album['mbid'], state=store.READY, songs=[[album['only'][0], '/1.flac']])
+        return True
+    monkeypatch.setattr(worker, '_finish', finish)
+    iid = store.add_import('L', [_song('One')])
+    store.set_import(iid, state='fetching')
+    importer._run(iid)
+    (a,) = store.all_albums()
+    assert store.get_import(iid)['counts'] == {'downloading': 1} and a['state'] == store.DOWNLOADING
+    worker.check_downloads()  # named after the song first, then the most seeders; 2 seeders and a known listing are skipped
+    assert added == ['single', 'pack'] and store.get(a['mbid'])['job_id'].endswith('-Tpack')
+    worker.check_downloads()
+    assert finished == [] and store.downloads()[0]['started']  # still downloading
+    status['Tpack'] = 'downloaded'
+    worker.check_downloads()
+    assert len(finished) == 1 and store.downloads() == [] and store.get_import(iid)['counts'] == {'ready': 1}
+
+
+def test_a_download_that_never_finishes_is_replaced_then_given_up(quiet_import, monkeypatch):
+    class P:
+        def download_music(self, magnet, on_added, wanted):
+            return 'T1'
+
+        def get_torrent_info(self, tid):
+            return {'status': 'dead'}
+
+        def remove_torrent(self, *a):
+            pass
+    monkeypatch.setattr(worker, '_debrid', lambda: P())
+    monkeypatch.setattr(worker, 'settings', lambda: {'download': True})
+    monkeypatch.setattr(worker, 'ADD_EVERY', 0)
+    monkeypatch.setattr(worker, 'DOWNLOAD_TRIES', 2)
+    monkeypatch.setattr(worker.mounts, 'get', lambda: SimpleNamespace(drop=lambda j: None))
+    monkeypatch.setattr(importer, '_ms', lambda s: 0)
+    monkeypatch.setattr(worker, 'search_torrents', lambda q, a: [
+        {'name': f'A - One {h}', 'bytes': 1, 'magnet': f'magnet:?xt=urn:btih:{h}', 'indexer': 'j', 'seeders': 9} for h in 'abc'])
+    iid = store.add_import('L', [_song('One')])
+    (s,) = store.import_songs(iid)
+    assert importer._download(s)
+    for _ in range(4):  # start, dead, the next one, dead
+        worker.check_downloads()
+    assert len(store.get(store.downloads()[0]['mbid'])['tried']) == 2 and store.get_import(iid)['counts'] == {'downloading': 1}
+    worker.check_downloads()  # no more tries
+    assert store.all_albums() == [] and store.downloads() == [] and store.get_import(iid)['counts'] == {'failed': 1}
 
 
 def test_the_backup_does_not_repeat_the_search(quiet_import, monkeypatch):

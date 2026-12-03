@@ -27,6 +27,7 @@ def _only_when_enabled():
 @music_bp.record_once
 def _start_background(state):
     threading.Thread(target=_resume, args=(30,), daemon=True, name='music-resume').start()
+    threading.Thread(target=worker.watch_downloads, daemon=True, name='music-downloads').start()
 
 
 def _resume(wait=0):
@@ -353,6 +354,7 @@ def save_settings():
     set_setting(worker.SECTION, 'jellyfin_library', jelly)
     set_setting(worker.SECTION, 'plex_library', library)
     set_setting(worker.SECTION, 'fallback', bool(data.get('fallback', True)))
+    set_setting(worker.SECTION, 'download', bool(data.get('download', False)))
     set_setting(worker.SECTION, 'source', data['source'])
     set_setting(worker.SECTION, 'library_path', path)
     set_setting(worker.SECTION, 'quality', data['quality'])
