@@ -604,3 +604,24 @@ def test_usenet_gets_its_own_tries_after_uncached_torrents(db, monkeypatch):
     store.add('m1', artist='A', title='B')
     worker._fetch('m1')
     assert tried == ['T0', 'T1', 'T2', 'T3', 'T4', 'T5', '-N']
+
+
+def test_guest_before_or_after_the_title():
+    files = ['/m/01. Avicii feat. Sandro Cavazza - Without You.mp3', '/m/02 - Avicii - Lonely Together ft Rita Ora.mp3', '/m/03_avicii_feat._x_-_you_be_love.mp3']
+    got = match.pick_exact(files, [{'title': t} for t in ('Without You (feat. Sandro Cavazza)', 'Lonely Together', 'You Be Love')], 'Avicii (01)')
+    assert list(got.values()) == files
+
+
+def test_debrid_rate_limit_is_waited_out(monkeypatch):
+    waits, answers = [], [RuntimeError('429 Too Many Requests'), 'T1']
+    monkeypatch.setattr(worker.time, 'sleep', waits.append)
+
+    def call():
+        a = answers.pop(0)
+        if isinstance(a, Exception):
+            raise a
+        return a
+    assert worker._patiently(call) == 'T1' and waits == [10]
+    answers[:] = [RuntimeError('404')]
+    with pytest.raises(RuntimeError):
+        worker._patiently(call)

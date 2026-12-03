@@ -183,9 +183,9 @@ def _direct(songs: List[dict]) -> Dict[int, tuple]:
 
 
 def _ms(s: dict) -> int:
-    """The song's length. Only looked up (older imports did not keep it) where a version is in play."""
-    if s.get('ms') or match.bare(s['title']) == match.normalize(s['title']):
-        return s.get('ms') or 0
+    """The song's length, looked up by its ISRC when the import did not keep it. It tells versions apart."""
+    if s.get('ms'):
+        return s['ms']
     try:
         return catalog.song_ms(s['isrc'] or '')
     except Exception:

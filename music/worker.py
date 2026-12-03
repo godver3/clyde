@@ -240,7 +240,7 @@ def _submit(mount, mbid: str, r: dict) -> str:
     p = _debrid()
     key = mount_debrid.provider_key(p)
     try:
-        tid = p.add_music(r['magnet'], lambda t: store.update(mbid, job_id=f'{key}-{t}'))
+        tid = _patiently(lambda: p.add_music(r['magnet'], lambda t: store.update(mbid, job_id=f'{key}-{t}')))
         found = p.mount_files(tid) if tid else None
     except Exception as exc:
         logger.warning('%s: %s', r['name'], exc)
@@ -252,6 +252,18 @@ def _submit(mount, mbid: str, r: dict) -> str:
         _drop(mount, job)
     store.update(mbid, job_id='')
     return ''
+
+
+def _patiently(call):
+    """Wait and try again when the debrid service says too many requests."""
+    for wait in (10, 30, 0):
+        try:
+            return call()
+        except Exception as exc:
+            if '429' not in str(exc) or not wait:
+                raise
+            logger.info('the debrid service wants a pause: waiting %d s', wait)
+            time.sleep(wait)
 
 
 def _drop(mount, job: str) -> None:
@@ -347,7 +359,8 @@ def _finish(mount, album: dict, job: str, info: dict, cfg: dict) -> bool:
         missing = [t for t in album['only'] if t not in picked]
         # Adding to what is there must bring the new song; an import takes what a release has.
         if not picked or (missing and album['files']):
-            logger.info('%s: songs not found in it: %s', name, ', '.join(missing))
+            logger.info('%s: songs not found in it: %s. Its files: %s', name, ', '.join(missing),
+                        '; '.join(os.path.basename(f) for f in sorted(files)[:25]))
             return False
         files = list(picked.values())
         store.update(album['mbid'], only=[t for t in album['only'] if t in picked])

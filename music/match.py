@@ -152,7 +152,9 @@ def pick_exact(files: List[str], songs: List[dict], context: str) -> dict:
     files = sorted(files)
     names = []
     for f in files:
-        n = normalize(plain(_stem(f).replace('_', ' ')))
+        # "Song feat. X" loses the guest; "Artist feat. X - Song" loses the part up to the dash instead.
+        stem = re.sub(r'^(.*?)\b(feat|ft|featuring)\b\.?[^-]*\s-\s', r'\1 - ', _stem(f).replace('_', ' '), flags=re.I)
+        n = normalize(plain(stem))
         cut = next((k for k, w in enumerate(n) if k and w in ('feat', 'ft', 'featuring')), len(n))
         names.append(n[:cut])
     shared = set.intersection(*map(set, names)) if len(names) > 2 else set()
