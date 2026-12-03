@@ -124,8 +124,20 @@ def convert_season_words(title: str) -> str:
     return _SEASON_WORD_RE.sub(lambda m: f"S{int(m.group(1)):02d}", title)
 
 
+# Copies of the cinema file, out during the theatrical run like CAM and TS releases. PTT doesn't know them.
+_CINEMA_RIP_RE = re.compile(r'(?<![a-z0-9])dcp[ ._-]?rip(?![a-z0-9])', re.IGNORECASE)
+
+
 def parse_title_unwrapped(title: str, parse=parse_title) -> Dict[str, Any]:
-    """PTT parse that retries without the wrapper when a bracket-wrapped name yields no title."""
+    """PTT parse that retries without the wrapper when a bracket-wrapped name yields no
+    title, and marks DCPRips as trash."""
+    result = _parse_title_unwrapped(title, parse)
+    if _CINEMA_RIP_RE.search(title or '') and not result.get('trash'):
+        result = {**result, 'trash': True}
+    return result
+
+
+def _parse_title_unwrapped(title: str, parse) -> Dict[str, Any]:
     title = convert_season_words(title)
     result = _drop_group_season(title, parse(title))
     if not result.get('title'):

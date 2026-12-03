@@ -1319,8 +1319,12 @@ def get_release_date(
     if plausible_digital_releases:
         return min(plausible_digital_releases).strftime("%Y-%m-%d")
 
-    old_theatrical_releases = [date for date in theatrical_releases if date < current_date - timedelta(days=180)]
-    if old_theatrical_releases:
+    # A movie with no digital date counts as out 180 days after its theatrical run. The
+    # median decides: one early date is often a festival screening listed as theatrical
+    # (Paper Tiger: 2026-05-16 in France, 2026-11-26 nearly everywhere else).
+    theatrical_cutoff = current_date - timedelta(days=180)
+    old_theatrical_releases = [date for date in theatrical_releases if date < theatrical_cutoff]
+    if old_theatrical_releases and median_theatrical_date < theatrical_cutoff:
         return max(old_theatrical_releases).strftime("%Y-%m-%d")
 
     old_premiere_releases = [date for date in premiere_releases if date < current_date - timedelta(days=730)]  # 24 months
