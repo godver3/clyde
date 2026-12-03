@@ -93,6 +93,16 @@ def _title_part(name: str) -> List[str]:
     return _words(name[m.end():]) if m else []
 
 
+_FILLER = {'a', 'an', 'and', 'the', 'of'}
+
+
+def _worded_within(title: List[str], longer: List[str]) -> bool:
+    """Whether title's words, filler aside, all appear in longer in that order."""
+    rest = iter(longer)
+    key = [w for w in title if w not in _FILLER]
+    return bool(key) and all(w in rest for w in key)
+
+
 class EpisodeTitles:
     """A show's episodes by the titles release names give them.
 
@@ -122,7 +132,9 @@ class EpisodeTitles:
         """The episode a release's title names when that isn't `wanted`.
 
         None when it names none, or a title the wanted one starts with or
-        extends ("Winter Falls" / "Winter Falls (2)": releases write "Part 2")."""
+        extends ("Winter Falls" / "Winter Falls (2)": releases write "Part 2"),
+        or one the wanted title says in full: 24's "Day 6: 5:00 P.M. - 6:00 P.M."
+        is released as "5:00 P.M. - 6:00 P.M.", a season 1 title."""
         named = self.named_in(name)
         if not named or wanted in named:
             return None
@@ -130,7 +142,7 @@ class EpisodeTitles:
             for a in self._titles[pos]:
                 for b in self._titles.get(wanted, ()):
                     n = min(len(a), len(b))
-                    if a[:n] == b[:n]:
+                    if a[:n] == b[:n] or _worded_within(a, b):
                         return None
         return min(named)
 

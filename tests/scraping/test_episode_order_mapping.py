@@ -252,6 +252,19 @@ class EpisodeTitleTests(unittest.TestCase):
         got = eom.titled_first([self._result(n, [5]) for n in names], self.TITLES, (1, 5))
         self.assertEqual([r['original_title'] for r in got], [names[2], names[3], names[0], names[1]])
 
+    def test_wanted_title_that_says_the_other_one_in_full(self):
+        for wanted, other, name, rejected in (
+            ('Day 6: 5:00 P.M. - 6:00 P.M.', '5:00 P.M. - 6:00 P.M.', '24_S06E12_5_00_P_M-6_00_P_M_1080p_WEB-DL', False),
+            ('China Reunion', 'The Reunion', 'Survivor.S06E12.The.Reunion.x264', False),
+            ('Lyle Lovett & His Large Band', 'Lyle Lovett and His Large Band',
+             'Austin.City.Limits.S06E12.Lyle.Lovett.and.His.Large.Band.1080p', False),
+            # The same words in another order are another episode
+            ('Stewie Kills Lois', 'Lois Kills Stewie', 'Family.Guy.S06E12.Lois.Kills.Stewie.1080p', True),
+        ):
+            with self.subTest(name):
+                titles = eom.EpisodeTitles([((6, 12), wanted), ((1, 18), other)])
+                self.assertEqual(titles.other_episode(name, (6, 12)), (1, 18) if rejected else None)
+
 
 class RealReleaseTests(unittest.TestCase):
     """Real release names whose episode is known (12-03): how many the aired
