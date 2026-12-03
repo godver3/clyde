@@ -22,6 +22,8 @@ IMPORT_WAIT = 600
 _pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix='music')
 _active = set()
 _active_lock = threading.Lock()
+_useless = {}  # release -> when the mount or the debrid account had no use for it
+USELESS_FOR = 3600
 DIRECT = 'x-'  # ids of albums known only from an import, not from MusicBrainz
 
 
@@ -208,21 +210,21 @@ def search_torrents(artist: str, album: str) -> List[dict]:
                 if cfg.get('enabled_indexers'):
                     params['Tracker[]'] = [t.strip() for t in cfg['enabled_indexers'].split(',') if t.strip()]
                 rows = api.get(f'{url}/api/v2.0/indexers/all/results', params=params, timeout=60).json().get('Results') or []
-                rows = [(r.get('Title'), r.get('Size'), r.get('Seeders'), r.get('MagnetUri'), r.get('InfoHash')) for r in rows]
+                rows = [(r.get('Title'), r.get('Size'), r.get('MagnetUri'), r.get('InfoHash')) for r in rows]
             else:
                 rows = api.get(f'{url}/api/v1/search', headers={'X-Api-Key': cfg.get('api', '')}, timeout=60,
                                params={'query': q, 'categories': '3000', 'type': 'search'}).json()
-                rows = [(r.get('title'), r.get('size'), r.get('seeders'), r.get('magnetUrl'), r.get('infoHash'))
+                rows = [(r.get('title'), r.get('size'), r.get('magnetUrl'), r.get('infoHash'))
                         for r in rows if r.get('protocol') != 'usenet']
-            for title, size, seeders, magnet, info_hash in rows:
+            for title, size, magnet, info_hash in rows:
                 if not (magnet or '').startswith('magnet:'):
                     magnet = f'magnet:?xt=urn:btih:{info_hash}' if info_hash else ''
-                if magnet:  # seeders do not matter: only what the debrid account has cached is kept
+                if magnet:  # seeders play no part: only what the debrid account has cached is kept
                     out.append({'name': html.unescape(title or '').replace('\xa0', ' ').strip(), 'bytes': int(size or 0),
-                                'magnet': magnet, 'seeders': seeders or 0, 'indexer': name})
+                                'magnet': magnet, 'indexer': name})
         except Exception as exc:
             logger.warning('%s: search failed (%s)', name, type(exc).__name__)
-    return sorted(out, key=lambda r: -r['seeders'])
+    return out
 
 
 def _submit(mount, mbid: str, r: dict) -> str:
@@ -297,7 +299,7 @@ def _fetch(mbid: str) -> None:
             old = ''
             store.update(mbid, job_id='')
     tried, seen = album['tried'], 0
-    title, results = match.plain(album['title']), []
+    title, results, log = match.plain(album['title']), [], []
     sources = [search_indexers] if mount.usenet() else []
     if _debrid():
         sources.insert(0 if cfg['source'] == 'debrid' else len(sources), search_torrents)
@@ -312,7 +314,12 @@ def _fetch(mbid: str) -> None:
         kinds = dict.fromkeys((r['quality'], 'magnet' in r) for r in found)
         found = [r for k in kinds for r in [x for x in found if (x['quality'], 'magnet' in x) == k][:TRIES_PER_QUALITY]]
         seen += len(found)
-        logger.info('%s - %s: %d matching releases (%s)', album['artist'], album['title'], len(found), search.__name__)
+        found = [r for r in found if time.time() - _useless.get(r['key'], 0) > USELESS_FOR]
+        log.append('torrents' if search is search_torrents else 'usenet')
+        torrents = sum('magnet' in r for r in found)
+        if found or n == len(sources):
+            logger.info('%s - %s: searched %s, %s', album['artist'], album['title'], ' and '.join(log),
+                        f'{torrents} torrents and {len(found) - torrents} usenet releases to try' if found else 'nothing to try')
         for r in found:
             if not store.get(mbid):
                 return  # removed meanwhile
@@ -320,6 +327,7 @@ def _fetch(mbid: str) -> None:
             tried.append(r['key'])
             store.update(mbid, tried=tried)
             if not job:
+                _useless[r['key']] = time.time()
                 logger.info('%s: %s', r['name'], 'not cached on the debrid account' if 'magnet' in r else 'could not be added')
                 continue
             store.update(mbid, release_name=r['name'], quality=r['quality'])
@@ -345,6 +353,7 @@ def _finish(mount, album: dict, job: str, info: dict, cfg: dict) -> bool:
             break
         if state == mounts.GONE or time.time() > deadline:
             logger.info('%s: the mount could not use it (incomplete or packed)', name)
+            _useless[(album['tried'] or [''])[-1]] = time.time()
             return False
         time.sleep(0.5)
     if album['mbid'].startswith(DIRECT):

@@ -200,6 +200,17 @@ def _single(s: dict) -> tuple:
     return _direct([{**s, 'album': title, 'album_artist': s['artist'], 'track': 0}]).get(s['pos'], ('', ''))
 
 
+def _searched(s: dict, mbid: str) -> bool:
+    """Whether this album is what _direct or _single already searched for (and it is not here)."""
+    if store.get(mbid):
+        return False
+    info = catalog.details(mbid)
+
+    def name(artist, title):
+        return match.normalize(artist), match.normalize(match.plain(title or ''))
+    return name(info['artist'], info['title']) in [name(s['album_artist'] or s['artist'], s['album']), name(s['artist'], s['title'])]
+
+
 def _in_library(mbid: str) -> set:
     mine = store.get(mbid)
     return {t for t, _ in mine['songs']} if mine and mine['state'] == store.READY else set()
@@ -245,7 +256,8 @@ def _get_songs(iid: int, songs: List[dict]) -> None:
                     logger.info('%s - %s: %s', s['artist'], s['title'], 'found by MusicBrainz' if mbid else 'not found')
                 if mbid:
                     worker.adopt(mbid, catalog.details(mbid), wait=900)
-                ok = bool(mbid) and song in _add(mbid, [song])
+                # The same names were just searched for: MusicBrainz only helps when it knows the song from elsewhere.
+                ok = bool(mbid) and not _searched(s, mbid) and song in _add(mbid, [song])
             except Exception as exc:  # MusicBrainz is down: the song can be retried
                 logger.warning('MusicBrainz lookup of %s - %s failed (%s)', s['artist'], s['title'], type(exc).__name__)
                 ok = False

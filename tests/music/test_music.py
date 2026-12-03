@@ -55,6 +55,7 @@ def test_rank_prefers_quality_and_drops_tiny_and_tried_posts():
 
 @pytest.fixture
 def db(tmp_path, monkeypatch):
+    monkeypatch.setattr(worker, '_useless', {})
     monkeypatch.setenv('USER_DB_CONTENT', str(tmp_path))
     monkeypatch.setattr(worker, 'scan_plex', lambda folder: None)
     return tmp_path
@@ -127,7 +128,8 @@ def quiet_import(db, monkeypatch):
     monkeypatch.setattr(worker, 'unavailable', lambda: '')
     monkeypatch.setattr(worker, 'out_of_quota', lambda: False)
     monkeypatch.setattr(worker, 'adopt', lambda *a, **k: None)
-    monkeypatch.setattr(importer.catalog, 'details', lambda m: {})
+    monkeypatch.setattr(importer.catalog, 'details', lambda m: {'artist': 'Other', 'title': 'Other'})
+    monkeypatch.setattr(worker, '_useless', {})
 
 
 def test_import_waits_for_start_searches_directly_and_uses_musicbrainz_as_backup(quiet_import, monkeypatch):
@@ -379,6 +381,7 @@ def test_bad_flacs_leave_tries_for_mp3(db, monkeypatch):
     for fallback, want in ((True, ['flac'] * 3 + ['mp3']), (False, ['flac'] * 3)):
         monkeypatch.setattr(worker, 'settings', lambda: {'source': 'usenet', 'quality': 'flac', 'library_path': '/l', 'fallback': fallback})
         tried.clear()
+        worker._useless.clear()
         store.delete('m1')
         store.add('m1', artist='A', title='B')
         worker._fetch('m1')
@@ -667,9 +670,36 @@ def test_song_length_is_the_middle_one(monkeypatch):
     assert catalog.song_ms('SEUM71301326') == 246000 and catalog.song_ms('') == 0
 
 
-def test_torrents_without_seeders_are_kept(monkeypatch):
+def test_seeders_play_no_part(monkeypatch):
     rows = [{'Title': 'A - B', 'Size': 1, 'Seeders': n, 'InfoHash': 'h' * 40} for n in (0, None, 5)] + [{'Title': 'no link', 'Seeders': 9}]
     monkeypatch.setattr(worker, 'get_setting', lambda *a: {'Jackett_1': {'type': 'Jackett', 'enabled': True, 'url': 'http://j', 'api': 'k'}})
     from routes import api_tracker
     monkeypatch.setattr(api_tracker.api, 'get', lambda *a, **k: SimpleNamespace(json=lambda: {'Results': rows}))
-    assert [r['seeders'] for r in worker.search_torrents('A', 'B')] == [5, 0, 0]
+    found = worker.search_torrents('A', 'B')
+    assert len(found) == 3 and 'seeders' not in found[0]
+
+
+def test_the_backup_does_not_repeat_the_search(quiet_import, monkeypatch):
+    asked = []
+    monkeypatch.setattr(importer, '_direct', lambda songs: {})
+    monkeypatch.setattr(importer, '_find_album', lambda s: ('m1' if s['title'] == 'Same' else 'm2', s['title']))
+    monkeypatch.setattr(importer.catalog, 'details', lambda m: {'artist': 'A', 'title': 'B' if m == 'm1' else 'Greatest Hits'})
+    monkeypatch.setattr(importer, '_add', lambda mbid, titles: asked.append(mbid) or set())
+    iid = store.add_import('L', [_song('Same'), _song('Else')])
+    store.set_import(iid, state='fetching')
+    importer._run(iid)
+    assert asked == ['m2'] and store.get_import(iid)['counts'] == {'failed': 2}
+
+
+def test_useless_releases_are_not_tried_again_for_an_hour(db, monkeypatch):
+    tried = []
+    monkeypatch.setattr(worker, 'unavailable', lambda: '')
+    monkeypatch.setattr(worker, '_debrid', lambda: None)
+    monkeypatch.setattr(worker, 'search_indexers', lambda a, b: [{'name': 'A-B-FLAC-2008-X', 'bytes': 3e8, 'url': 'u', 'indexer': 'n'}])
+    monkeypatch.setattr(worker, '_submit', lambda c, m, r: tried.append(r['name']) or '')
+    monkeypatch.setattr(worker.catalog, 'details', lambda m: {'tracks': [], 'min_tracks': 1})
+    monkeypatch.setattr(worker.mounts, 'get', lambda: SimpleNamespace(usenet=lambda: True))
+    for mbid in ('m1', 'm2'):
+        store.add(mbid, artist='A', title='B')
+        worker._fetch(mbid)
+    assert len(tried) == 1
