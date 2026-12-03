@@ -468,6 +468,7 @@ def test_cli_mount_finds_the_audio_of_usenet_and_debrid_jobs(tmp_path, monkeypat
         (tmp_path / d / f).write_text('x')
     (tmp_path / 'Artist.Album-GRP' / 'cover.jpg').write_text('x')
     m = mounts.CliMount.__new__(mounts.CliMount)
+    m.since = {}
     state = {'state': 'downloading'}
     m.client = SimpleNamespace(get_job_status=lambda job: state, _call=lambda *a, **k: (200, {'allowed_file_types': ['mkv']}))
     monkeypatch.setattr(mounts, 'get_setting', lambda s, k=None, d=None: str(tmp_path) if k == 'original_files_path' else d)
@@ -477,6 +478,11 @@ def test_cli_mount_finds_the_audio_of_usenet_and_debrid_jobs(tmp_path, monkeypat
     assert m.files('j', 'Artist Album-GRP') == (mounts.READY, [str(tmp_path / 'Artist.Album-GRP' / '01.flac')])
     assert m.files('rd-1') == (mounts.READY, [str(tmp_path / 'Torrent Name' / 'CD1' / '01.mp3')])
     assert m.files('j', '..') == (mounts.WAITING, []) and 'hides audio' in m.problem()
+    (tmp_path / 'Only.Rar').mkdir()
+    (tmp_path / 'Only.Rar' / 'a.rar').write_text('x')
+    assert m.files('k', 'Only.Rar')[0] == mounts.WAITING
+    m.since['k'] -= 20
+    assert m.files('k', 'Only.Rar')[0] == mounts.GONE and m.files('l', 'missing')[0] == mounts.WAITING
     state['state'] = 'failed'
     assert m.files('j', 'x')[0] == mounts.GONE
 
@@ -494,3 +500,63 @@ def test_music_switch(db, monkeypatch):
     assert worker.enabled()  # set up before the switch existed
     conf['enabled'] = False
     assert not worker.enabled()
+
+
+def test_clyde_as_lidarr(db, monkeypatch):
+    from flask import Flask
+    from routes import lidarr_routes as lr
+    conf, started = {'lidarr_key': 'k'}, []
+    monkeypatch.setattr(lr, 'get_setting', lambda s, k, d=None: conf.get(k, d))
+    monkeypatch.setattr(worker, 'enabled', lambda: conf.get('on', True))
+    monkeypatch.setattr(worker, 'unavailable', lambda: '')
+    monkeypatch.setattr(worker, 'start', started.append)
+    monkeypatch.setattr(worker.catalog, 'details', lambda m: {'mbid': m, 'artist': 'A', 'artist_mbid': 'a1', 'title': 'B', 'year': '2008', 'kind': 'Album / Live',
+                                                              'cover': 'https://c', 'tracks': [{'title': 'One'}, {'title': 'Two'}]})
+    app = Flask('t')
+    app.register_blueprint(lr.lidarr_bp, url_prefix='/lidarr')
+
+    def call(path, method='GET', key='k', **kw):
+        r = app.test_client().open('/lidarr/api/v1' + path, method=method, headers={'X-Api-Key': key}, **kw)
+        return r.status_code, r.get_json()
+    assert call('/album', key='x')[0] == call('/album', key='')[0] == 401
+    conf['on'] = False
+    assert call('/album')[0] == 401
+    conf['on'] = True
+    assert call('/system/status')[1]['appName'] == 'Lidarr' and call('/metadataProfile')[1][0]['id'] == 1
+    (found,) = call('/search?term=lidarr:' + _MB)[1]
+    assert found['album']['foreignAlbumId'] == _MB and found['album']['artist']['foreignArtistId'] == 'a1' and found['album']['secondaryTypes'] == ['Live']
+    assert call('/album?foreignAlbumId=' + _MB)[1] == [] and call('/album', 'POST', json={'foreignAlbumId': 'nope'})[0] == 400
+    code, album = call('/album', 'POST', json={'foreignAlbumId': _MB, 'monitored': True})
+    assert code == 201 and started == [_MB] and album['monitored'] and album['statistics']['trackFileCount'] == 0
+    store.update(_MB, state=store.READY, files=['/1', '/2'], tracks=[{'title': 'One'}, {'title': 'Two'}], songs=[['One', '/1']])
+    (mine,) = call('/album')[1]
+    assert mine['statistics']['trackFileCount'] == mine['statistics']['totalTrackCount'] == 2
+    store.update(_MB, only=['One'], files=['/1'])
+    part = call(f"/album/{mine['id']}")[1]
+    assert not part['monitored'] and part['statistics']['trackFileCount'] < part['statistics']['totalTrackCount']
+    assert call(f"/album/{mine['id']}", 'PUT', json={'monitored': True})[0] == 201 and started == [_MB, _MB] and store.get(_MB)['only'] == []
+    assert call('/album/5')[0] == 404 and call('/nothing')[0] == 404
+
+
+def test_songs_show_as_playing_only_with_music_on(db, monkeypatch):
+    from utilities import mount_now_playing as np
+    target = db / 'mnt' / '__all__' / 'Rel-FLAC' / '01.flac'
+    target.parent.mkdir(parents=True)
+    target.write_text('x')
+    link = db / 'lib' / '01.flac'
+    link.parent.mkdir()
+    link.symlink_to(target)
+    other = db / 'own.flac'
+    other.write_text('x')
+    store.add('m1', artist='A', title='B')
+    store.update('m1', state=store.READY, job_id='rd-9', files=[str(link)])
+    monkeypatch.setattr(worker.mounts, '_torrent', lambda job: (object(), '9') if job.startswith('rd-') else (None, ''))
+
+    def session(path, title):
+        return {'sessionKey': '5', 'type': 'track', 'title': title, 'grandparentTitle': 'A', 'parentTitle': 'B', 'duration': 200, 'viewOffset': 50,
+                'Media': [{'Part': [{'file': str(path)}]}]}
+    both = [session(link, 'One'), session(other, 'Mine')]
+    assert np.now_playing(both, [], str(db / 'mnt')) == []
+    (row,) = np.now_playing(both, [], str(db / 'mnt'), music=True)
+    assert (row['title'], row['subtitle'], row['protocol'], row['source'], row['progress']) == ('One', 'A · B', 'debrid', 'Rel-FLAC', 25.0)
+    assert row['music'] and row['buffered'] and not np.has_remembered()

@@ -29,6 +29,14 @@
       <small>The other one is searched when the first has nothing that works in the quality above.</small></label>
     <button class="btn">Save</button>
   </form>
+  <form id="ms-lidarr" style="margin-top:16px">
+    <b>Album requests from SeerrNG</b>
+    <small>SeerrNG only takes music requests with a Lidarr server set up. Clyde can be that server: in SeerrNG, Settings, Services, add a Lidarr server with
+      Clyde's host name and port (<code id="ms-host"></code>), URL base <code>/lidarr</code> and this API key, test it, pick the only profile and folder, and make it the default.
+      Off without a key.</small>
+    <label>API key <input type="text" id="ms-key" readonly placeholder="Off"></label>
+    <div style="display:flex;gap:8px"><button type="button" class="btn" id="ms-key-new">New key</button><button type="button" class="btn" id="ms-key-off" style="background:#3a3a3a">Switch off</button></div>
+  </form>
 </div>
 <script src="{{ url_for('static', filename='js/music_settings.js') }}"></script>
 {% endblock %}
