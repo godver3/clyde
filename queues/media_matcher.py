@@ -19,6 +19,7 @@ class MediaMatcher:
     def __init__(self, relaxed_matching: bool = False):
         self.episode_count_cache: Dict[str, Dict[int, int]] = {}
         self.relaxed_matching = relaxed_matching
+        self.title_conflicts: set = set()  # items with a file refused by _check_titles in their last match
 
     def _get_season_episode_counts_cached(self, tmdb_id: Optional[int]) -> Optional[Dict[int, int]]:
         """Return season→episode-count map cached per tmdb_id."""
@@ -41,9 +42,12 @@ class MediaMatcher:
                       metadata_numbering: bool = True) -> Optional[int]:
         """Absolute episode for S/E of this item's show (see anime_utils.absolute_episode_for).
 
-        metadata_numbering=False for XEM/scene-mapped S/E: only the arithmetic
-        over season counts applies then.
+        metadata_numbering=False for XEM/scene-mapped S/E: the absolute number
+        is then the item's own S/E's, since scene seasons have other lengths.
         """
+        if not metadata_numbering:
+            season = item.get('season') or item.get('season_number')
+            episode = item.get('episode') or item.get('episode_number')
         if season is None or episode is None:
             return None
         return absolute_episode_for(season, episode,
@@ -64,9 +68,7 @@ class MediaMatcher:
             if uses_absolute and detected_absolute:
                 return detected_absolute
 
-            # Callers pass a clone carrying XEM-mapped S/E when a mapping applies
-            return self._absolute_for(item, target_season, target_episode,
-                                      metadata_numbering=not item.get('_xem_mapped'))
+            return self._absolute_for(item, target_season, target_episode)
         except Exception as e:
             logging.debug(f"Could not compute absolute episode for item: {e}")
             return None
@@ -123,7 +125,12 @@ class MediaMatcher:
             positions = mapping.aired_positions(info.get('seasons') or [], info.get('episodes') or [])
             if not positions or not info.get('episodes'):
                 continue
-            if aired in positions:
+            # In a pack, a file whose numbers mean another episode in the show's own
+            # order is only taken when its name has the episode title.
+            ambiguous = len(parsed_files) > 1 and mapping.conflict(
+                os.path.basename(pf.get('path') or ''), info.get('seasons') or [], info.get('episodes') or [],
+                (int(season), int(episode)))
+            if aired in positions and not ambiguous:
                 hit = hit or pf
             else:
                 others.add(id(pf))
@@ -131,6 +138,54 @@ class MediaMatcher:
             logging.info(f"Episode order match for item '{item.get('title')}' S{season}E{episode} "
                          f"(aired S{aired[0]}E{aired[1]}) -> File: {hit['path']}")
         return hit, others
+
+    def _check_titles(self, parsed_files: List[Dict[str, Any]], candidates: List[Dict[str, Any]], item: Dict[str, Any]):
+        """In a pack, (candidates without the files titled as another episode, the file to take by title or None).
+
+        Not every group numbers episodes like TVDB: "S01E46.Sunquake" is TVDB's
+        S01E47. A file is taken by title only when the one carrying the item's own
+        S/E turned out to be another episode and exactly one file names the item's
+        title. Custom orders are handled by _aired_order_match. Direct Mount is left
+        alone: there Plex numbers the episode by the file's own name.
+        """
+        season = item.get('season') or item.get('season_number')
+        episode = item.get('episode') or item.get('episode_number')
+        if len(parsed_files) < 2 or not season or episode is None or not candidates:
+            return candidates, None
+        from utilities.settings import get_setting
+        from scraper.functions.episode_order_mapping import order_mapping, stored_episode_titles
+        if get_setting('File Management', 'file_collection_management') == 'Plex' or order_mapping(item.get('imdb_id')):
+            return candidates, None
+        titles = stored_episode_titles(item.get('imdb_id'))
+        if titles is None:
+            return candidates, None
+        wanted = (int(season), int(episode))
+
+        def name_of(pf):
+            return os.path.splitext(os.path.basename(pf.get('path') or ''))[0]
+
+        kept, own_number_refused = [], False
+        for pf in candidates:
+            info = pf.get('parsed_info', {})
+            episodes = info.get('episodes') or []
+            other = titles.other_episode(name_of(pf), wanted) if len(episodes) == 1 else None
+            if other is None:
+                kept.append(pf)
+                continue
+            logging.info(f"Not S{wanted[0]}E{wanted[1]} of '{item.get('title')}': '{pf['path']}' is titled as S{other[0]}E{other[1]}")
+            self.title_conflicts.add(item.get('id'))
+            if wanted[0] in (info.get('seasons') or []) and wanted[1] in episodes:
+                own_number_refused = True
+        if not own_number_refused:
+            return kept, None
+        titled = [pf for pf in parsed_files
+                  if len(pf.get('parsed_info', {}).get('episodes') or []) == 1
+                  and not pf['parsed_info'].get('is_anime_special_content')
+                  and titles.named_in(name_of(pf), wanted[0]) == {wanted}]
+        if len(titled) != 1:
+            return kept, None
+        logging.info(f"Title match for item '{item.get('title')}' S{wanted[0]}E{wanted[1]} -> File: {titled[0]['path']}")
+        return kept, titled[0]
 
     @staticmethod
     def _seasonless_numbers(parsed_file_info: Dict[str, Any]) -> List[int]:
@@ -209,12 +264,6 @@ class MediaMatcher:
         elif counts:
             abs_target = self._absolute_for(item, season, episode, metadata_numbering=not xem_mapping)
             fits = abs_target is not None and abs_target in numbers
-            if not fits and xem_mapping:
-                # The item's own (metadata) numbering names the same episode
-                own_season = item.get('season') or item.get('season_number')
-                own_episode = item.get('episode') or item.get('episode_number')
-                own_abs = self._absolute_for(item, own_season, own_episode) if own_season else None
-                fits = own_abs is not None and own_abs in numbers
         else:
             pack_season = ctx['pack_season']
             fits = pack_season is None or season == pack_season
@@ -315,14 +364,7 @@ class MediaMatcher:
         _add(by_episode_only.get(target_episode, []))
 
         if is_anime:
-            item_clone = dict(item)
-            if target_season is not None:
-                item_clone['season'] = target_season
-                item_clone['season_number'] = target_season
-            item_clone['episode'] = target_episode
-            item_clone['episode_number'] = target_episode
-            item_clone['_xem_mapped'] = xem_mapping is not None
-            abs_target = self._compute_absolute_episode_for_item(item_clone)
+            abs_target = self._compute_absolute_episode_for_item(item)
             if abs_target is not None and abs_target != target_episode:
                 _add(by_season_episode.get((None, abs_target), []))
                 _add(by_season_episode.get((1, abs_target), []))
@@ -1039,6 +1081,7 @@ class MediaMatcher:
             For episodes, returns the first file that matches season/episode criteria (using XEM if provided).
         """
         item_type = item.get('type')
+        self.title_conflicts.discard(item.get('id'))
 
         # --- Movie Logic (title+year match, largest file among matches) ---
         if item_type == 'movie':
@@ -1170,6 +1213,9 @@ class MediaMatcher:
                     parsed_files, indexes, item, target_season, target_episode,
                     is_anime, xem_mapping, seen_ids,
                 )
+                candidate_files, title_file = self._check_titles(parsed_files, candidate_files, item)
+                if title_file is not None:
+                    return (os.path.basename(title_file['path']), item)
             else:
                 candidate_files = parsed_files  # Fallback if no episode available
 
@@ -1569,6 +1615,11 @@ class MediaMatcher:
                         parsed_torrent_files, indexes, item, target_season, target_episode,
                         candidate_is_anime, candidate_xem_mapping, seen_ids,
                     )
+                    candidate_files, title_file = self._check_titles(parsed_torrent_files, candidate_files, item)
+                    if title_file is not None:
+                        related_matches.append((item, os.path.basename(title_file['path'])))
+                        processed_item_ids.add(item_id)
+                        continue
                 else:
                     # Fallback: if we somehow lack episode number, consider all files (rare)
                     candidate_files = parsed_torrent_files

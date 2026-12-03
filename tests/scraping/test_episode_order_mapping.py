@@ -10,7 +10,9 @@ packs and files through the mapping.
 Here aired order has two seasons of 4 (absolute 1-8) and the show's "DVD"
 order has seasons of 3, 3 and 2.
 """
+import gzip
 import importlib
+import json
 import os
 import sys
 import unittest
@@ -165,10 +167,157 @@ class MatcherTests(unittest.TestCase):
             related = self.m.find_related_items(self.parsed, [], wanted, self._item(1, 1, 0),
                                                 torrent_title='Show S01-S02 1080p')
         got = {(i['season_number'], i['episode_number']): f for i, f in related}
-        self.assertEqual(len(got), 8)
+        # S02E01-03 are other episodes in the show's own order, and untitled
+        self.assertEqual(sorted(got), [(1, 1), (1, 2), (1, 3), (2, 1), (3, 2)])
         for (s, e), filename in got.items():
             aired = MAPPING.aired_of(s, e)
             self.assertIn(f'S{aired[0]:02d}E{aired[1]:02d}', filename)
+
+
+def _titled(counts):
+    seasons = _seasons(counts)
+    for s_data in (v for k, v in seasons.items() if k):
+        for ep in s_data['episodes'].values():
+            ep['title'] = f"Adventure Number {'One Two Three Four Five Six Seven Eight'.split()[ep['absolute'] - 1]}"
+    return seasons
+
+
+class ConflictTests(unittest.TestCase):
+    """Aired S02E01 is the show's S02E02; a DVD-numbered "S02E01" is S02E01."""
+
+    def setUp(self):
+        self.m = eom.OrderMapping(_titled(ORDER_COUNTS), _titled(AIRED_COUNTS))
+
+    def test_untitled_ambiguous_numbers_rejected(self):
+        self.assertIn('different episode', self.m.conflict('Show.S02E01.1080p.WEB', [2], [1], (2, 2)))
+
+    def test_title_decides(self):
+        self.assertIsNone(self.m.conflict('Show.S02E01.Adventure.Number.Five.1080p', [2], [1], (2, 2)))
+        self.assertIn('title', self.m.conflict('Show.S02E01.Adventure.Number.Four.1080p', [2], [1], (2, 2)))
+
+    def test_numbers_only_one_numbering_has_kept(self):
+        self.assertIsNone(self.m.conflict('Show.S01E04.1080p.WEB', [1], [4], (2, 1)))
+        self.assertIsNone(self.m.conflict('Show.S01E02.1080p.WEB', [1], [2], (1, 2)))
+
+    def test_packs(self):
+        self.assertIn('Season(s) [2]', self.m.conflict('Show.S02.1080p', [2], [], (3, None)))
+        self.assertIsNone(self.m.conflict('Show.S01-S02.1080p', [1, 2], [], (2, None)))
+        self.assertIsNone(self.m.conflict('Show.Complete', [], [], (3, None)))
+
+    def test_joined_by_unique_title(self):
+        order, aired = _titled(ORDER_COUNTS), _titled(AIRED_COUNTS)
+        for seasons in (order, aired):
+            for s_data in seasons.values():
+                for ep in s_data['episodes'].values():
+                    ep.pop('tvdb_id', None)
+                    ep.pop('absolute', None)
+        self.assertEqual(eom.OrderMapping(order, aired).aired_of(2, 1), (1, 4))
+
+    def test_split_conflicting(self):
+        def result(name, seasons, episodes):
+            return {'original_title': name, 'parsed_info': {'seasons': seasons, 'episodes': episodes}}
+        kept, rejected = self.m.split_conflicting([
+            result('Show.S02E01.1080p', [2], [1]), result('[Group] Show - 05', [], [5]),
+            result('Show S02E01 (05) 1080p', [2], [1])], (2, 2))
+        self.assertEqual([r['original_title'] for r in kept], ['[Group] Show - 05', 'Show S02E01 (05) 1080p'])
+        self.assertIn('different episode', rejected[0]['filter_reason'])
+
+
+class EpisodeTitleTests(unittest.TestCase):
+    """Firefly's releases are DVD-numbered; TVDB's aired S01E06 is "Shindig"."""
+
+    TITLES = eom.EpisodeTitles([((1, 3), 'Our Mrs. Reynolds'), ((1, 5), 'Out of Gas'), ((1, 6), 'Shindig'),
+                                ((1, 8), 'Winter Falls'), ((1, 9), 'Winter Falls (2)'), ((1, 10), 'Firefly Serenity')],
+                               ['Firefly Serenity Show'])
+
+    @staticmethod
+    def _result(name, episodes):
+        return {'original_title': name, 'parsed_info': {'seasons': [1], 'episodes': episodes}}
+
+    def test_other_episodes_title_rejected(self):
+        names = [('Firefly.S01E06.Our.Mrs.Reynolds.1080p', [6]), ('Firefly.S01E06.Shindig.1080p', [6]),
+                 ('Firefly.S01E06.1080p.BluRay', [6]), ('Firefly.S01.Our.Mrs.Reynolds.1080p', []),
+                 ('Firefly S01E06 Firefly Serenity 1080p', [6])]
+        kept, rejected = eom.split_by_title([self._result(*n) for n in names], self.TITLES, (1, 6))
+        self.assertEqual([r['original_title'] for r in rejected], [names[0][0]])
+        self.assertIn('S1E3', rejected[0]['filter_reason'])
+        self.assertEqual(len(kept), 4)
+
+    def test_two_parters_not_rejected(self):
+        for name, wanted in (('Show.S01E09.Winter.Falls.Part.2.1080p', (1, 9)), ('Show.S01E08.Winter.Falls.2.1080p', (1, 8))):
+            self.assertIsNone(self.TITLES.other_episode(name, wanted))
+
+    def test_wanted_title_first_without_touching_the_rest(self):
+        names = ['Show.S01E05.2160p', 'Show.S01E05.1080p', 'Show.S01E05.Out.of.Gas.1080p', 'Show.S01E05.Out.of.Gas.720p']
+        got = eom.titled_first([self._result(n, [5]) for n in names], self.TITLES, (1, 5))
+        self.assertEqual([r['original_title'] for r in got], [names[2], names[3], names[0], names[1]])
+
+    def test_wanted_title_that_says_the_other_one_in_full(self):
+        for wanted, other, name, rejected in (
+            ('Day 6: 5:00 P.M. - 6:00 P.M.', '5:00 P.M. - 6:00 P.M.', '24_S06E12_5_00_P_M-6_00_P_M_1080p_WEB-DL', False),
+            ('China Reunion', 'The Reunion', 'Survivor.S06E12.The.Reunion.x264', False),
+            ('Lyle Lovett & His Large Band', 'Lyle Lovett and His Large Band',
+             'Austin.City.Limits.S06E12.Lyle.Lovett.and.His.Large.Band.1080p', False),
+            # The same words in another order are another episode
+            ('Stewie Kills Lois', 'Lois Kills Stewie', 'Family.Guy.S06E12.Lois.Kills.Stewie.1080p', True),
+        ):
+            with self.subTest(name):
+                titles = eom.EpisodeTitles([((6, 12), wanted), ((1, 18), other)])
+                self.assertEqual(titles.other_episode(name, (6, 12)), (1, 18) if rejected else None)
+
+    def test_short_titles_count_only_on_their_own(self):
+        titles = eom.EpisodeTitles([((1, 6), 'Shindig'), ((1, 7), 'Jaynestown'), ((1, 8), 'Final'), ((2, 4), 'Nominations')])
+        for name, expected in (('Firefly.S01E06.Jaynestown.1080p.BluRay', (1, 7)),
+                               ('Firefly.S01E06.Jaynestown', (1, 7)),
+                               ('Firefly.S01E06.Shindig.1080p', None),
+                               ('Firefly.S01E06.The.Road.to.Jaynestown.1080p', None),   # part of a longer title
+                               ('Firefly.S01E06.Final.1080p', None),                    # a release tag too
+                               ('Firefly.S01E06.Nominations.1080p', None)):             # another season's
+            with self.subTest(name):
+                self.assertEqual(titles.other_episode(name, (1, 6)), expected)
+
+    def test_wanted_title_spelled_differently_and_one_word_titles(self):
+        titles = eom.EpisodeTitles([((1, 14), 'The Reunion'), ((2, 15), 'The Most Deserving'), ((2, 14), 'Enough Is Enough'),
+                                    ((8, 16), 'The Sole Surviving All-Star'), ((8, 17), 'All-Stars Reunion'),
+                                    ((11, 13), 'Lois Kills Stewie'), ((11, 14), 'Thunder Storms & Sacrifice'),
+                                    ((11, 15), 'Stewie Kills Lois')])
+        for name, wanted, expected in (
+                ('S02E15-The Reunion.avi', (2, 15), None),                        # one real word, another season's
+                ('S11E14-Thunder Storm & Sacrifice + The Reunion.avi', (11, 14), None),
+                ('Survivor.S08E17.the.sole.surviving.all-star.and.reunion.DVDRIP', (8, 17), None),
+                ('S11E15-Lois Kills Stewie.avi', (11, 15), (11, 13)),             # same words, other order
+                ('S02E15-Enough Is Enough.avi', (2, 15), (2, 14))):
+            with self.subTest(name):
+                self.assertEqual(titles.other_episode(name, wanted), expected)
+
+
+class RealReleaseTests(unittest.TestCase):
+    """Real release names whose episode is known (12-03): how many the aired
+    reading gets wrong, and how many of those the check lets through. Most are
+    known by their title, so the honest number is the one with titles hidden."""
+
+    # imdb: (wrong by aired numbers alone, wrong kept with titles hidden)
+    EXPECTED = {'tt1409055': (14, 1), 'tt0168366': (37, 0), 'tt0303461': (87, 0), 'tt0149460': (16, 1)}
+
+    def test_wrong_episodes_rejected(self):
+        fixtures = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                                'fixtures', 'release_numbering')
+        for imdb, (aired_wrong, hidden_wrong) in self.EXPECTED.items():
+            with self.subTest(imdb), gzip.open(os.path.join(fixtures, f'{imdb}.json.gz'), 'rt') as f:
+                fx = json.load(f)
+                m = eom.OrderMapping(fx['numberings'][fx['order']], fx['numberings']['tvdb:official'])
+                wrong = []
+                for r in fx['releases']:
+                    seasons, episodes = r['parsed'].get('seasons') or [], r['parsed'].get('episodes') or []
+                    if 'truth' not in r or not r.get('truth_own') or len(seasons) != 1 or len(episodes) != 1:
+                        continue
+                    got = m.order_of(seasons[0], episodes[0])
+                    if got and got != tuple(r['truth_own']):
+                        wrong.append((r['name'], seasons, episodes, got))
+                self.assertEqual(len(wrong), aired_wrong)
+                self.assertEqual([w for w in wrong if m.conflict(*w) is None], [])
+                with mock.patch.object(m, 'episodes_titled', return_value=set()):
+                    self.assertLessEqual(len([w for w in wrong if m.conflict(*w) is None]), hidden_wrong)
 
 
 if __name__ == '__main__':

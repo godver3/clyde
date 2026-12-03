@@ -1338,10 +1338,21 @@ class AddingQueue:
                 logging.info(f"Media matching failed for {item_identifier}, moving back to Wanted queue. Error: {error}")
                 # Remove torrent if ID is present — but only if no sibling episode sharing this
                 # (season-pack-reused) torrent still actively needs it.
+                could_return = is_nzb  # a cancelled NZB job isn't marked not-wanted
                 if item.get('torrent_id') and not self._torrent_has_other_active_owner(item['torrent_id'], item.get('id')):
                     self.remove_unwanted_torrent(item['torrent_id'])
                 elif item.get('torrent_id'):
+                    could_return = True
                     logging.info(f"Torrent {item['torrent_id']} still needed by other episode(s) sharing this pack — not removing")
+                # A show in another episode order can have a pack whose files don't say
+                # which episode they are, or a pack's file can be titled as another episode:
+                # back in Wanted it would pick that pack again at once.
+                if could_return and item.get('type') == 'episode':
+                    from scraper.functions.episode_order_mapping import order_mapping
+                    if item.get('id') in self.media_matcher.title_conflicts or order_mapping(item.get('imdb_id')):
+                        logging.info(f"{item_identifier} has no file it can use in this release and could pick it again; moving to Sleeping")
+                        queue_manager.move_to_sleeping(item, "Adding")
+                        return
                 queue_manager.move_to_wanted(item, "Adding")
                 # move_to_wanted handles removing from self.items
                 return

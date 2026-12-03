@@ -41,7 +41,7 @@
 
         (async () => {
             try {
-                const response = await fetch(`/magnet/episode_orders?tmdb_id=${encodeURIComponent(tmdbId)}`, {
+                const response = await fetch(`/magnet/episode_orders?tmdb_id=${encodeURIComponent(tmdbId)}&for=request`, {
                     headers: { 'Accept': 'application/json' }
                 });
                 const type = response.headers.get('content-type') || '';
@@ -49,12 +49,18 @@
                 const data = await response.json();
                 if (!data.success || !data.orders || data.orders.length < 2) return;
                 current = data.current || 'default';
+                let advanced = null;
                 data.orders.forEach(order => {
                     plexSupported[order.id] = order.plex_supported;
                     const option = el('option', null, order.id === current ? `${order.name} — current` : order.name);
                     option.value = order.id;
                     if (order.id === current) option.selected = true;
-                    select.appendChild(option);
+                    if (order.advanced && !advanced) {
+                        advanced = el('optgroup');
+                        advanced.label = 'Advanced (fewer releases match automatically)';
+                        select.appendChild(advanced);
+                    }
+                    (order.advanced ? advanced : select).appendChild(option);
                 });
                 if (data.library_episodes > 0) {
                     select.disabled = true;

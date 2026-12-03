@@ -90,7 +90,7 @@ def test_era_boundaries():
 # --- version parsing --------------------------------------------------------
 
 @pytest.mark.parametrize('v,ok', [
-    ('1.0.0', True), ('1.0.0-beta', True), ('v2.1', True), ('10.0', True),
+    ('1.0.0', True), ('1.0.1', True), ('1.0.0-beta', True), ('v2.1', True), ('10.0', True),
     ('0.9.5', False), ('0.9.5d', False), ('', False), (None, False), ('garbage', False),
 ])
 def test_version_parse(v, ok):
