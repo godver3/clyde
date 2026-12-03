@@ -1,0 +1,151 @@
+"""Album data: MusicBrainz (search, artists, track lists), Apple's public album charts (Discover)."""
+
+import re
+import threading
+import time
+from functools import partial
+from typing import Dict, List
+
+import requests
+
+_UA = {'User-Agent': 'music-client/1.0', 'Accept': 'application/json'}
+_MB = 'https://musicbrainz.org/ws/2'
+_cache: Dict[str, tuple] = {}
+_lock = threading.Lock()
+_mb_lock = threading.Lock()
+_mb_last = 0.0
+MBID = re.compile(r'^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$')
+GENRES = {'alternative': 20, 'classical': 5, 'country': 6, 'electronic': 7, 'funk': 15, 'hip hop': 18, 'jazz': 11,
+          'latin': 12, 'metal': 1153, 'pop': 14, 'rock': 21, 'soundtrack': 16}  # Apple chart ids
+NEW_DAYS = 60
+
+
+def _cached(key: str, ttl: float, load):
+    with _lock:
+        hit = _cache.get(key)
+    if hit and hit[0] > time.time():
+        return hit[1]
+    value = load()
+    with _lock:
+        if len(_cache) > 500:
+            _cache.clear()
+        _cache[key] = (time.time() + ttl, value)
+    return value
+
+
+def _get(url: str, **params):
+    r = requests.get(url, params=params, headers=_UA, timeout=15)
+    r.raise_for_status()
+    return r.json()
+
+
+def _mb(path: str, **params):
+    """MusicBrainz allows one request per second."""
+    global _mb_last
+    with _mb_lock:
+        wait = _mb_last + 1.05 - time.time()
+        if wait > 0:
+            time.sleep(wait)
+        for attempt in range(6):
+            try:
+                return _get(f'{_MB}/{path}', fmt='json', **params)
+            except requests.HTTPError as exc:  # 503 "server is busy" comes and goes
+                if exc.response is None or exc.response.status_code != 503 or attempt == 5:
+                    raise
+                time.sleep(1.5 + attempt)
+            finally:
+                _mb_last = time.time()
+
+
+def cover_url(mbid: str) -> str:
+    return f'https://coverartarchive.org/release-group/{mbid}/front-250'
+
+
+def _quote(text: str) -> str:
+    return '"' + re.sub(r'(["\\])', r'\\\1', text) + '"'
+
+
+def _credit(x: dict) -> str:
+    return ''.join(c.get('name', '') + c.get('joinphrase', '') for c in x.get('artist-credit') or [])
+
+
+def _album(g: dict, artist: str = '') -> dict:
+    kinds = [g.get('primary-type') or ''] + list(g.get('secondary-types') or [])
+    return {'mbid': g['id'], 'artist': _credit(g) or artist, 'title': g.get('title', ''),
+            'year': (g.get('first-release-date') or '')[:4], 'kind': ' / '.join(k for k in kinds if k),
+            'cover': cover_url(g['id'])}
+
+
+def search(query: str) -> List[dict]:
+    def load():
+        return [_album(g) for g in _mb('release-group', query=query, limit=40).get('release-groups', [])]
+    return _cached('s:' + query.lower(), 3600, load)
+
+
+def _itunes(path: str) -> List[dict]:
+    entries = _get(f'https://itunes.apple.com/us/rss/topalbums/limit=50/{path}json')['feed'].get('entry') or []
+    return [{'mbid': '', 'artist': e['im:artist']['label'], 'title': e['im:name']['label'], 'kind': 'Album',
+             'year': e['im:releaseDate']['label'][:4], 'released': e['im:releaseDate']['label'][:10],
+             'cover': re.sub(r'/\d+x\d+bb', '/300x300bb', e['im:image'][-1]['label'])}
+            for e in (entries if isinstance(entries, list) else [entries])]
+
+
+def genre(name: str) -> List[dict]:
+    return _cached('g:' + name, 6 * 3600, lambda: _itunes(f'genre={GENRES[name]}/'))
+
+
+def resolve(artist: str, title: str) -> List[dict]:
+    """Chart entries carry no MusicBrainz id: find the album."""
+    bare = re.sub(r'\s*[\(\[][^)\]]*[\)\]]|\s+-\s+(EP|Single)$', '', title).strip() or title
+    q = f'releasegroup:{_quote(bare)} AND artist:{_quote(artist)}'
+    return _cached(f'r:{artist}|{title}'.lower(), 86400,
+                   lambda: [_album(g) for g in _mb('release-group', query=q, limit=5).get('release-groups', [])])
+
+
+def charts() -> List[dict]:
+    def load():
+        try:
+            feed = _get('https://rss.applemarketingtools.com/api/v2/us/music/most-played/50/albums.json')['feed']
+        except requests.RequestException:  # this feed times out now and then
+            return _itunes('')
+        return [{'mbid': '', 'artist': a['artistName'], 'title': a['name'], 'year': (a.get('releaseDate') or '')[:4],
+                 'released': a.get('releaseDate') or '', 'kind': 'Album', 'cover': (a.get('artworkUrl100') or '').replace('100x100', '300x300')}
+                for a in feed['results']]
+    return _cached('charts', 6 * 3600, load)
+
+
+def new_releases() -> List[dict]:
+    """Albums of the last NEW_DAYS days that are on any of the charts, newest first."""
+    def load():
+        since = time.strftime('%Y-%m-%d', time.gmtime(time.time() - NEW_DAYS * 86400))
+        out, failed = {}, 0
+        for source in [charts] + [partial(genre, g) for g in GENRES]:
+            try:
+                for a in source():
+                    if a['released'] >= since:
+                        out.setdefault((a['artist'].lower(), a['title'].lower()), a)
+            except Exception:
+                failed += 1
+        if failed > len(GENRES):
+            raise requests.ConnectionError('no chart answered')
+        return sorted(out.values(), key=lambda a: a['released'], reverse=True)
+    return _cached('new', 6 * 3600, load)
+
+
+def details(mbid: str) -> dict:
+    """The album, its track list, and the smallest official edition's track count."""
+    def load():
+        g = _mb(f'release-group/{mbid}', inc='artist-credits')
+        rel = _mb('release', **{'release-group': mbid, 'inc': 'recordings', 'limit': 25}).get('releases', [])
+        rel = [r for r in rel if r.get('status') == 'Official'] or rel
+        editions = []
+        for r in rel:
+            tracks = [{'disc': m.get('position', 1), 'n': t.get('position'), 'title': t.get('title', ''),
+                       'ms': t.get('length') or 0}
+                      for m in r.get('media') or [] if 'DVD' not in (m.get('format') or '') for t in m.get('tracks') or []]
+            if tracks:
+                editions.append((r.get('date') or '9999', tracks))
+        editions.sort(key=lambda e: e[0])
+        return {**_album(g), 'tracks': editions[0][1] if editions else [],
+                'min_tracks': min((len(t) for _, t in editions), default=0)}
+    return _cached('d:' + mbid, 86400, load)

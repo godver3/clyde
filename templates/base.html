@@ -231,6 +231,9 @@
                 <div class="st-nav-item" id="st-dd-mount">
                     <a class="st-nav-btn" href="{{ url_for('mount.index') }}" style="text-decoration:none">Mount</a>
                 </div>
+                <div class="st-nav-item" id="st-dd-music">
+                    <a class="st-nav-btn" href="{{ url_for('music.index') }}" style="text-decoration:none">Music</a>
+                </div>
                 {% endif %}
 
                 <!-- Tools -->
@@ -421,6 +424,7 @@
                     <!-- Mount -->
                     <div class="st-nav-acc-section" id="st-acc-mount">
                         <a class="st-nav-mob-item" href="{{ url_for('mount.index') }}"><i class="fa-solid fa-hard-drive"></i> Mount</a>
+                        <a class="st-nav-mob-item" href="{{ url_for('music.index') }}"><i class="fa-solid fa-music"></i> Music</a>
                     </div>
                     {% endif %}
 

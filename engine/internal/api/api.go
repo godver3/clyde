@@ -193,7 +193,7 @@ func (a *api) render(j store.Job, detail bool) jobOut {
 		return out
 	}
 	if _, res, err := a.e.Store.Get(j.ID); err == nil && res != nil {
-		out.HiddenByExtension = out.Path == "" && a.e.HiddenByExtension(res)
+		out.HiddenByExtension = out.Path == "" && a.e.HiddenByExtension(j.Category, res)
 		if len(res.Failures) > 0 {
 			out.Failures = res.Failures
 		}

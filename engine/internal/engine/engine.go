@@ -591,7 +591,7 @@ func (e *Engine) buildImport(ctx context.Context, started store.Job) (*job.Resul
 			return res, err
 		}
 	}
-	if e.HiddenByExtension(res) {
+	if e.HiddenByExtension(started.Category, res) {
 		return res, fmt.Errorf("%w (has %s; allowed: %s)", ErrNoAllowedFiles,
 			strings.Join(entryExts(res.Entries), ", "), strings.Join(e.cfg.AllowedExt, ", "))
 	}
@@ -1031,7 +1031,7 @@ func (e *Engine) rebuildTreeWith(becoming string) {
 		if len(e.cfg.AllowedExt) > 0 {
 			shown := entries[:0:0]
 			for _, en := range entries {
-				if extAllowed(e.cfg.AllowedExt, en.Name) {
+				if e.shown(j.Category, en.Name) {
 					shown = append(shown, en)
 				}
 			}
