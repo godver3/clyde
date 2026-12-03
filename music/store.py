@@ -28,6 +28,7 @@ def _connect() -> sqlite3.Connection:
     if 'songs' not in {r['name'] for r in conn.execute('PRAGMA table_info(albums)')}:
         conn.execute('ALTER TABLE albums ADD COLUMN songs TEXT')
     conn.execute('CREATE TABLE IF NOT EXISTS seerr_requests (source TEXT, request_id TEXT, PRIMARY KEY (source, request_id))')
+    conn.execute('CREATE TABLE IF NOT EXISTS listings (hash TEXT PRIMARY KEY, paths TEXT)')  # audio files of torrents looked into
     conn.execute('''CREATE TABLE IF NOT EXISTS imports (
         id INTEGER PRIMARY KEY, name TEXT NOT NULL, state TEXT NOT NULL, error TEXT, plex_key TEXT, added_at REAL)''')
     if 'jellyfin_key' not in {r['name'] for r in conn.execute('PRAGMA table_info(imports)')}:
@@ -96,6 +97,17 @@ def rekey(old: str, new: str, titles: dict, **f) -> None:
 def has_job(job_id: str) -> bool:
     with closing(_connect()) as c:
         return c.execute('SELECT 1 FROM albums WHERE job_id=?', (job_id,)).fetchone() is not None
+
+
+def listing(info_hash: str) -> Optional[List[str]]:
+    with closing(_connect()) as c:
+        r = c.execute('SELECT paths FROM listings WHERE hash=?', (info_hash,)).fetchone()
+    return json.loads(r['paths']) if r else None
+
+
+def keep_listing(info_hash: str, paths: List[str]) -> None:
+    with closing(_connect()) as c, c:
+        c.execute('INSERT OR REPLACE INTO listings VALUES (?, ?)', (info_hash, json.dumps(paths)))
 
 
 def request_seen(source: str, request_id) -> bool:

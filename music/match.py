@@ -124,8 +124,9 @@ def song_files(paths: List[str], artist: str, title: str, most: int = 5) -> List
 _PACK = re.compile(r'\b(discography|complete|collection|anthology|greatest|best of|essential|hits|albums)\b', re.I)
 
 
-def packs(results: List[dict], artist: str, charts: bool = False) -> List[dict]:
-    """Releases that may hold a song of this artist, the fullest first. charts: chart packs, which name no artist."""
+def packs(results: List[dict], artist: str, charts: str = '') -> List[dict]:
+    """Releases that may hold a song of this artist, the fullest first. charts: the year of chart packs, which name
+    no artist; year-end packs first."""
     out, seen = [], set()
     for r in results:
         words, mb = normalize(r['name']), (r.get('bytes') or 0) / 1e6
@@ -133,11 +134,12 @@ def packs(results: List[dict], artist: str, charts: bool = False) -> List[dict]:
         link = re.search(r'btih:([0-9a-zA-Z]+)', r.get('magnet') or '')
         one = link.group(1).lower() if link else key
         at = 0 if charts else _find(words, normalize(artist))
-        if one in seen or _VIDEO.search(' '.join(words)) or not 0 <= at <= 4 or 'japan' in words and charts:
+        if one in seen or _VIDEO.search(' '.join(words)) or not 0 <= at <= 4 or charts and ('japan' in words or charts not in words):
             continue
         seen.add(one)
-        out.append({**r, 'quality': quality(r['name']), 'key': key})
-    return sorted(out, key=lambda r: (not _PACK.search(r['name']), -(r.get('bytes') or 0)))
+        out.append({**r, 'quality': quality(r['name']), 'key': key, 'hash': link.group(1).lower() if link else ''})
+    first = re.compile(r'year.?end', re.I) if charts else _PACK
+    return sorted(out, key=lambda r: (not first.search(r['name']), -(r.get('bytes') or 0)))
 
 
 def pick_tagged(probed: List[dict], songs: List[dict]) -> dict:
