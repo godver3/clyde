@@ -166,7 +166,7 @@ def fetch_now(mbid: str) -> None:
 
 def search_indexers(artist: str, album: str) -> List[dict]:
     """All Newznab indexers at once."""
-    q = ' '.join(match.normalize(f'{artist} {album}'))
+    q = match.query_text(f'{artist} {album}')
     sources = [(n, c) for n, c in (get_setting('Scrapers') or {}).items()
                if c.get('type') == 'Newznab' and c.get('enabled') and c.get('url') and c.get('api_key')]
     if not sources:
@@ -175,17 +175,27 @@ def search_indexers(artist: str, album: str) -> List[dict]:
         return [r for found in pool.map(lambda s: _search_indexer(s[0], s[1], q), sources) for r in found]
 
 
+_resting: dict = {}  # indexer -> until when it is not searched: it said its request limit is reached
+
+
 def _search_indexer(name: str, cfg: dict, q: str) -> List[dict]:
     from routes.api_tracker import api
     from usenet import indexer_quota
     out = []
-    if not indexer_quota.allow(name, 'api'):
+    if not indexer_quota.allow(name, 'api') or time.time() < _resting.get(name, 0):
         return out
     url = cfg['url'].rstrip('/')
     url = url if url.endswith('/api') else url + '/api'
     try:
         r = api.get(url, timeout=30, params={'t': 'search', 'q': q, 'cat': '3000', 'limit': 100,
                                              'apikey': cfg['api_key'].strip()})
+        error = re.search(r'<error\b[^>]*description="([^"]*)"', r.text[:2000])
+        if r.status_code == 429 or error:  # "Request limit reached. Retry in 109 minutes."
+            why = error.group(1) if error else f'HTTP {r.status_code}'
+            wait = re.search(r'(\d+)\s*minute', why)
+            _resting[name] = time.time() + (int(wait.group(1)) if wait else 60) * 60
+            logger.warning('%s: %s; not searched until then', name, why)
+            return out
         for item in ET.fromstring(r.content).iter('item'):
             enc = item.find('enclosure')
             link = (enc.get('url') if enc is not None else '') or item.findtext('link') or ''
@@ -200,7 +210,7 @@ def _search_indexer(name: str, cfg: dict, q: str) -> List[dict]:
 
 def search_torrents(artist: str, album: str) -> List[dict]:
     from routes.api_tracker import api
-    out, q = [], ' '.join(match.normalize(f'{artist} {album}'))
+    out, q = [], match.query_text(f'{artist} {album}')
     for name, cfg in (get_setting('Scrapers') or {}).items():
         kind, url = cfg.get('type'), (cfg.get('url') or '').rstrip('/')
         if kind not in ('Jackett', 'Prowlarr') or not cfg.get('enabled') or not url:

@@ -1096,3 +1096,17 @@ def test_an_edit_falls_back_to_the_album_version(monkeypatch):
     s = {'pos': 3, 'title': 'Freaks - Radio Edit', 'artist': 'Timmy Trumpet', 'ms': 180000, 'isrc': 'X'}
     assert importer._album_version(s, 'Freaks') == ('a1', 'Freaks')
     assert seen == [('direct', 'Freaks', 0), ('single', 'Freaks')]
+
+
+def test_an_indexer_at_its_limit_rests(monkeypatch):
+    from routes import api_tracker
+    calls = []
+
+    class R:
+        status_code, text = 429, '<?xml version="1.0"?><error code="500" description="Request limit reached. Retry in 109 minutes."/>'
+        content = text.encode()
+    monkeypatch.setattr(api_tracker.api, 'get', lambda *a, **k: calls.append(1) or R())
+    monkeypatch.setattr(worker, '_resting', {})
+    cfg = {'url': 'https://x', 'api_key': 'k'}
+    assert worker._search_indexer('X_1', cfg, 'q') == [] and worker._search_indexer('X_1', cfg, 'q') == []
+    assert calls == [1] and 108 * 60 < worker._resting['X_1'] - worker.time.time() <= 109 * 60

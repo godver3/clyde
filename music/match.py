@@ -28,6 +28,13 @@ def normalize(text: str) -> List[str]:
     return re.sub(r'[\W_]+', ' ', t).split()
 
 
+def query_text(text: str) -> str:
+    """Search words for an indexer: like normalize, but "Can't" stays "can't" (indexers find "cant" in neither form)."""
+    t = unicodedata.normalize('NFKD', (text or '').replace('’', "'").replace('&', ' and '))
+    t = ''.join(c for c in t if not unicodedata.combining(c)).lower()
+    return ' '.join(re.sub(r"[^\w']+|(?<!\w)'|'(?!\w)", ' ', t).split())
+
+
 def _find(hay: List[str], needle: List[str], start: int = 0) -> int:
     for i in range(start, len(hay) - len(needle) + 1):
         if hay[i:i + len(needle)] == needle:
