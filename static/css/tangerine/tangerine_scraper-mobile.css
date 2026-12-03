@@ -327,7 +327,10 @@
         min-height: 38px;
     }
 
-    input, select, #search-form button {
+    /* Checkboxes and radios keep their native look: this sheet also loads on the
+       library and Discover pages, where appearance:none plus the padding left
+       them as an empty box (e.g. the "Select files to delete" picker). */
+    input:not([type="checkbox"]):not([type="radio"]), select, #search-form button {
         -webkit-appearance: none;
         appearance: none;
         height: 35px;
