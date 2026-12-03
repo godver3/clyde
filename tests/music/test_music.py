@@ -1,9 +1,11 @@
+import io
 import os
+import zipfile
 
 import pytest
 
 import database  # noqa: F401  (app import order)
-from music import match, store, worker
+from music import importer, match, store, worker
 
 
 @pytest.mark.parametrize('release,artist,album,ok', [
@@ -66,9 +68,66 @@ def test_safe_name_cannot_leave_the_library():
 def test_pick_songs():
     files = ['/m/01-nin-999999.flac', '/m/02-nin-letting_you.flac', '/m/03-nin-letting_you_go.flac']
     tracks = [{'title': '999,999'}, {'title': 'Letting You'}, {'title': 'Letting You Go'}]
-    assert match.pick_songs(files, tracks, ['Letting You']) == [files[1]]
-    assert match.pick_songs(files, tracks, ['999,999']) == [files[0]]  # by position
-    assert match.pick_songs(files[:2], tracks, ['Other']) is None
+    assert match.pick_songs(files, tracks, ['Letting You', '999,999']) == {'Letting You': files[1], '999,999': files[0]}
+    assert match.pick_songs(files[:2], tracks, ['Other']) == {}
+
+
+def test_song_on():
+    tracks = [{'title': 'Heroes'}, {'title': 'Sons of the Silent Age'}]
+    assert match.song_on(tracks, 'Heroes - 2017 Remaster') == 'Heroes'
+    assert match.song_on(tracks, 'Heroes (feat. X)') == 'Heroes' and match.song_on(tracks, 'Blackout') == ''
+
+
+_APP = ('Track URI,Track Name,Artist URI(s),Artist Name(s),Album URI,Album Name,Album Artist URI(s),Album Artist Name(s),ISRC\n'
+        'u,"Song, One",a,"Tyler\\\\, The Creator, Other",b,Igor,c,"Tyler\\\\, The Creator",USQX91901234\n'
+        'u,"Song, One",a,"Tyler\\\\, The Creator, Other",b,Igor,c,"Tyler\\\\, The Creator",USQX91901234\n').replace('\\\\', '\\')
+_NET = 'Track URI,ISRC,Track Name,Album Name,Artist Name(s)\nu,USQX91901234,Two,Igor,"Tyler, The Creator;Other"\n'
+
+
+def test_parse_both_exportify_formats_and_zip():
+    (name, songs), = importer.parse(b'\xef\xbb\xbf' + _APP.encode(), 'liked_songs.csv').items()
+    assert name == 'Liked Songs' and len(songs) == 1
+    assert (songs[0]['title'], songs[0]['artist'], songs[0]['album_artist']) == ('Song, One', 'Tyler, The Creator', 'Tyler, The Creator')
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, 'w') as z:
+        z.writestr('a/road_trip.csv', _NET)
+        z.writestr('saved_albums.csv', 'Album Name\nX\n')
+    out = importer.parse(buf.getvalue(), 'x.zip')
+    assert list(out) == ['Road Trip'] and out['Road Trip'][0]['artist'] == 'Tyler, The Creator'
+    with pytest.raises(importer.BadFile):
+        importer.parse(b'a,b\n1,2\n', 'x.csv')
+
+
+def test_import_matches_first_and_fetches_only_after_start(db, monkeypatch):
+    song = {'title': 'One', 'artist': 'A', 'album': 'B', 'album_artist': '', 'isrc': ''}
+    iid = store.add_import('Liked Songs', [song, {**song, 'title': 'Nope'}])
+    monkeypatch.setattr(importer, '_find_album', lambda s: ('m1', 'One') if s['title'] == 'One' else ('', ''))
+    added = []
+    monkeypatch.setattr(importer, '_add', lambda mbid, titles: added.append((mbid, titles)) or set(titles))
+    monkeypatch.setattr(importer, 'build_playlist', lambda i: True)
+    monkeypatch.setattr(importer.time, 'sleep', lambda s: None)
+    monkeypatch.setattr(worker, 'unavailable', lambda: '')
+    monkeypatch.setattr(worker, 'out_of_quota', lambda: False)
+    importer._run(iid)
+    i = store.get_import(iid)
+    assert i['state'] == 'matched' and i['counts'] == {'matched': 1, 'nomatch': 1} and added == []
+    store.set_import(iid, state='fetching')
+    importer._run(iid)
+    assert store.get_import(iid)['state'] == 'done' and added == [('m1', ['One'])]
+
+
+def test_forget_in_plex_deletes_only_gone_tracks_of_this_album(tmp_path, monkeypatch):
+    from types import SimpleNamespace as N
+    there = tmp_path / 'there.flac'
+    there.write_text('x')
+    deleted = []
+
+    def track(*files):
+        return N(media=[N(parts=[N(file=f) for f in files])], delete=lambda: deleted.append(files))
+    gone, other = str(tmp_path / 'gone.flac'), str(tmp_path / 'other.flac')
+    monkeypatch.setattr(worker, 'plex_tracks', lambda root: (None, [track(gone), track(str(there)), track(other), track(gone, other)]))
+    worker.forget_in_plex({gone, str(there)})
+    assert deleted == [(gone,)]
 
 
 class _RD:
@@ -126,3 +185,14 @@ def test_failed_addition_keeps_the_old_release(db, monkeypatch):
     worker._fetch('m1')
     a = store.get('m1')
     assert (a['state'], a['job_id'], a['only']) == (store.READY, 'old', ['One']) and dropped == ['new']
+
+
+def test_link_library_adds_the_folder_only_when_missing(monkeypatch):
+    from types import SimpleNamespace as N
+    added = []
+    s = N(key=7, title='Music', locations=['/m/Music'], addLocations=added.append)
+    monkeypatch.setattr(worker, 'plex_sections', lambda: (object(), [s]))
+    assert worker.link_library('7', '/m/Music') == '7' and added == []
+    assert worker.link_library('7', '/m/Music2') == '7' and added == ['/m/Music2']
+    with pytest.raises(ValueError):
+        worker.link_library('8', '/m/Music')

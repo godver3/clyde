@@ -56,21 +56,37 @@ def quality(release: str) -> str:
     return 'mp3'
 
 
-def pick_songs(files: List[str], tracks: List[dict], only: List[str]) -> Optional[List[str]]:
-    """The files of the songs in `only`, or None when one can't be told apart."""
-    out, files = [], sorted(files)
+def pick_songs(files: List[str], tracks: List[dict], titles: List[str]) -> dict:
+    """{title: file} for the titles whose file can be told apart."""
+    out, files = {}, sorted(files)
     names = [normalize(re.sub(r'\.\w+$', '', f.replace('\\', '/').rsplit('/', 1)[-1])) for f in files]
-    for title in only:
+    for title in titles:
         want = normalize(title)
         ends = [i for i, n in enumerate(names) if want and n[-len(want):] == want]
         hits = ends or [i for i, n in enumerate(names) if want and _find(n, want) >= 0]
         if len(hits) != 1:
             at = [i for i, t in enumerate(tracks) if t['title'] == title]
             if len(files) != len(tracks) or len(at) != 1:
-                return None
+                continue
             hits = at  # same track count: go by position
-        out.append(files[hits[0]])
+        out[title] = files[hits[0]]
     return out
+
+
+def bare(title: str) -> List[str]:
+    """Title words without "(feat. X)", "- Remastered 2011", "[Deluxe]"..."""
+    t = re.sub(r'\s*[\(\[][^)\]]*[\)\]]', '', title or '')
+    t = re.sub(r'\s+-\s+[^-]*\b(remaster(ed)?|mix|version|edit|mono|stereo|live|deluxe|single|ep)\b.*$', '', t, flags=re.I)
+    return normalize(t) or normalize(title)
+
+
+def song_on(tracks: List[dict], title: str) -> str:
+    """The catalog's title for a song, '' when it is not on the track list."""
+    for want in (normalize, bare):
+        hits = [t['title'] for t in tracks if want(t['title']) == want(title)]
+        if hits:
+            return hits[0]
+    return ''
 
 
 _ORDER = {'flac': ('flac', 'hires', 'mp3'), 'hires': ('hires', 'flac', 'mp3'), 'mp3': ('mp3', 'flac', 'hires')}
