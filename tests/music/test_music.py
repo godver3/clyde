@@ -2,6 +2,7 @@ import os
 
 import pytest
 
+import database  # noqa: F401  (app import order)
 from music import match, store, worker
 
 
@@ -60,3 +61,68 @@ def test_link_and_remove_only_touch_symlinks(db):
 
 def test_safe_name_cannot_leave_the_library():
     assert worker.safe_name('..') == '_' and '/' not in worker.safe_name('../../etc')
+
+
+def test_pick_songs():
+    files = ['/m/01-nin-999999.flac', '/m/02-nin-letting_you.flac', '/m/03-nin-letting_you_go.flac']
+    tracks = [{'title': '999,999'}, {'title': 'Letting You'}, {'title': 'Letting You Go'}]
+    assert match.pick_songs(files, tracks, ['Letting You']) == [files[1]]
+    assert match.pick_songs(files, tracks, ['999,999']) == [files[0]]  # by position
+    assert match.pick_songs(files[:2], tracks, ['Other']) is None
+
+
+class _RD:
+    """RealDebridProvider.add_music against a scripted API."""
+
+    def __init__(self, monkeypatch, statuses, files):
+        from debrid.real_debrid import client as rd
+        self.calls, self.removed, self.added = [], [], []
+        p = rd.RealDebridProvider.__new__(rd.RealDebridProvider)
+        p._api_key = 'k'
+        statuses = iter(statuses)
+
+        def make_request(method, path, key, data=None, **kw):
+            self.calls.append((path, data))
+            if path == '/torrents/addMagnet':
+                return {'id': 'T1'}
+            if '/info/' in path:
+                return {'status': next(statuses), 'files': files}
+            return {}
+        monkeypatch.setattr(rd, 'make_request', make_request)
+        monkeypatch.setattr(rd.time, 'sleep', lambda s: None)
+        monkeypatch.setattr(rd.rd_blocked_hashes, 'is_blocked', lambda h: False)
+        monkeypatch.setattr(rd.RealDebridProvider, 'remove_torrent', lambda s, tid, *a, **k: self.removed.append(tid))
+        self.result = p.add_music('magnet:?xt=urn:btih:' + 'a' * 40, self.added.append)
+
+
+_FILES = [{'id': 1, 'path': '/cover.jpg'}, {'id': 2, 'path': '/01.flac'}, {'id': 3, 'path': '/02.FLAC'}]
+
+
+def test_rd_selects_audio_files_and_keeps_cached(monkeypatch):
+    r = _RD(monkeypatch, ['waiting_files_selection', 'downloaded'], _FILES)
+    assert r.result == 'T1' and r.removed == [] and r.added == ['T1']
+    assert ('/torrents/selectFiles/T1', {'files': '2,3'}) in r.calls
+
+
+@pytest.mark.parametrize('statuses,files', [(['waiting_files_selection', 'downloading'], _FILES),
+                                            (['waiting_files_selection'], _FILES[:1])])
+def test_rd_removes_uncached_or_audioless_torrents(monkeypatch, statuses, files):
+    r = _RD(monkeypatch, statuses, files)
+    assert r.result is None and r.removed == ['T1']
+
+
+def test_failed_addition_keeps_the_old_release(db, monkeypatch):
+    store.add('m1', artist='A', title='B', only=['One'])
+    store.update('m1', job_id='old', release_name='Old', files=['/x'], only=['One', 'Two'], before=['One'])
+    dropped = []
+    monkeypatch.setattr(worker, 'unavailable', lambda: '')
+    monkeypatch.setattr(worker, '_debrid', lambda: None)
+    monkeypatch.setattr(worker, 'search_indexers', lambda a, b: [{'name': 'A-B-FLAC-2008-X', 'bytes': 3e8, 'url': 'u'}])
+    monkeypatch.setattr(worker, '_submit', lambda c, m, r: 'new')
+    monkeypatch.setattr(worker, '_finish', lambda *a: False)
+    monkeypatch.setattr(worker, '_drop', lambda c, job: dropped.append(job))
+    monkeypatch.setattr(worker.catalog, 'details', lambda m: {'tracks': [], 'min_tracks': 1})
+    monkeypatch.setattr('usenet.builtin_client.BuiltinClient.is_enabled', lambda self: True)
+    worker._fetch('m1')
+    a = store.get('m1')
+    assert (a['state'], a['job_id'], a['only']) == (store.READY, 'old', ['One']) and dropped == ['new']

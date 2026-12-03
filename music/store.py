@@ -8,7 +8,8 @@ from contextlib import closing
 from typing import List, Optional
 
 WANTED, WORKING, READY, FAILED = 'wanted', 'working', 'ready', 'failed'
-_JSON = ('tracks', 'files', 'tried')
+_JSON = ('tracks', 'files', 'tried', 'only', 'before')  # only: song titles to link ([] = the whole album);
+# before: what `only` was, to go back to when an addition can't be had
 _FIELDS = frozenset({'artist', 'title', 'year', 'kind', 'cover', 'state', 'error', 'job_id', 'release_name', 'folder',
                      'quality', *_JSON})
 
@@ -23,7 +24,7 @@ def _connect() -> sqlite3.Connection:
     conn.execute('''CREATE TABLE IF NOT EXISTS albums (
         mbid TEXT PRIMARY KEY, artist TEXT NOT NULL, title TEXT NOT NULL, year TEXT, kind TEXT, cover TEXT,
         state TEXT NOT NULL, error TEXT, job_id TEXT, release_name TEXT, folder TEXT, quality TEXT,
-        tracks TEXT, files TEXT, tried TEXT, added_at REAL, updated_at REAL)''')
+        tracks TEXT, files TEXT, tried TEXT, only TEXT, before TEXT, added_at REAL, updated_at REAL)''')
     return conn
 
 
@@ -39,9 +40,10 @@ def add(mbid: str, **f) -> bool:
     now = time.time()
     with closing(_connect()) as c, c:
         return c.execute(
-            'INSERT OR IGNORE INTO albums (mbid, artist, title, year, kind, cover, state, added_at, updated_at) '
-            'VALUES (?,?,?,?,?,?,?,?,?)',
-            (mbid, f['artist'], f['title'], f.get('year', ''), f.get('kind', ''), f.get('cover', ''), WANTED, now, now)
+            'INSERT OR IGNORE INTO albums (mbid, artist, title, year, kind, cover, state, only, added_at, updated_at) '
+            'VALUES (?,?,?,?,?,?,?,?,?,?)',
+            (mbid, f['artist'], f['title'], f.get('year', ''), f.get('kind', ''), f.get('cover', ''), WANTED,
+             json.dumps(f.get('only') or []), now, now)
         ).rowcount > 0
 
 
@@ -64,6 +66,11 @@ def get(mbid: str) -> Optional[dict]:
 def all_albums() -> List[dict]:
     with closing(_connect()) as c:
         return [_row(r) for r in c.execute('SELECT * FROM albums ORDER BY added_at DESC')]
+
+
+def has_job(job_id: str) -> bool:
+    with closing(_connect()) as c:
+        return c.execute('SELECT 1 FROM albums WHERE job_id=?', (job_id,)).fetchone() is not None
 
 
 def delete(mbid: str) -> None:

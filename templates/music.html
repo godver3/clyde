@@ -31,6 +31,7 @@
 .mu-tracks{list-style:none;margin:14px 0 0;padding:0}
 .mu-tracks li{display:flex;gap:10px;padding:7px 4px;border-bottom:1px solid #2a2a2a}
 .mu-tracks .t{flex:1;min-width:0;overflow-wrap:anywhere}
+.mu-tracks button{padding:3px 10px;font-size:13px}
 .mu-set{display:flex;gap:8px;flex-wrap:wrap;align-items:center;background:#1e1e1e;border:1px solid #333;border-radius:8px;padding:12px;margin-bottom:14px}
 .mu-set input{flex:1;min-width:220px}
 @media(max-width:600px){.mu-grid{grid-template-columns:repeat(2,1fr);gap:12px}.mu-head .mu-cover{width:96px}}
@@ -54,6 +55,7 @@
     <label for="mu-path">Music folder</label>
     <input id="mu-path" placeholder="/mnt/symlinked/Music">
     <select id="mu-quality" aria-label="Preferred quality"><option value="flac">FLAC first</option><option value="hires">24-bit FLAC first</option><option value="mp3">MP3 first</option></select>
+    <select id="mu-source" aria-label="Preferred source"><option value="usenet">Usenet first</option><option value="debrid">Debrid first</option></select>
     <button class="mu-btn">Save</button>
     <span class="mu-muted">Albums are linked here as Artist/Album. Add the folder to a Plex Music library to play them in Plexamp.</span>
   </form>

@@ -56,6 +56,23 @@ def quality(release: str) -> str:
     return 'mp3'
 
 
+def pick_songs(files: List[str], tracks: List[dict], only: List[str]) -> Optional[List[str]]:
+    """The files of the songs in `only`, or None when one can't be told apart."""
+    out, files = [], sorted(files)
+    names = [normalize(re.sub(r'\.\w+$', '', f.replace('\\', '/').rsplit('/', 1)[-1])) for f in files]
+    for title in only:
+        want = normalize(title)
+        ends = [i for i, n in enumerate(names) if want and n[-len(want):] == want]
+        hits = ends or [i for i, n in enumerate(names) if want and _find(n, want) >= 0]
+        if len(hits) != 1:
+            at = [i for i, t in enumerate(tracks) if t['title'] == title]
+            if len(files) != len(tracks) or len(at) != 1:
+                return None
+            hits = at  # same track count: go by position
+        out.append(files[hits[0]])
+    return out
+
+
 _ORDER = {'flac': ('flac', 'hires', 'mp3'), 'hires': ('hires', 'flac', 'mp3'), 'mp3': ('mp3', 'flac', 'hires')}
 _MIN_MB_PER_TRACK = {'flac': 6, 'hires': 12, 'mp3': 1.5}
 

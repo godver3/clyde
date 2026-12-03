@@ -466,11 +466,22 @@ def _removals(key: str, have: set, on_account: set, now: float) -> List[str]:
     return sorted(ready)
 
 
+def _category(jid: str) -> str:
+    """'music' for the Music page's torrents: the engine shows their audio files."""
+    try:
+        from music import store
+        return 'music' if store.has_job(jid) else ''
+    except Exception as exc:
+        logging.debug(f'[mount debrid] music lookup failed: {exc}')
+        return ''
+
+
 def _register(engine, key: str, t: dict, jid: str, folder: str, files: List[Dict]):
     """POST one torrent's files to the engine under mount names that are
     unique within the folder (see unique_names)."""
     files = unique_names([f for f in files if int(f.get('size') or 0) > 0])
-    body = {'id': jid, 'name': folder, 'provider': key, 'hash': str(t.get('hash') or '').lower(), 'files': [
+    category = _category(jid)
+    body = {'id': jid, 'name': folder, **({'category': category} if category else {}), 'provider': key, 'hash': str(t.get('hash') or '').lower(), 'files': [
         {'name': f['name'], 'size': int(f['size']), 'ref': f"{key}:{t['id']}:{f['file_id']}",
          # a byte range of a provider file (member of a TorBox stored zip)
          **({'offset': int(f['offset']), 'source_size': int(f['source_size'])} if f.get('source_size') else {})}
