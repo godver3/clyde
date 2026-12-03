@@ -402,3 +402,52 @@ def test_interrupted_work_resumes_once_and_only_when_music_is_used(db, monkeypat
         if t.name == 'music-resume':
             t.join(5)
     assert calls == [1]
+
+
+_MB = '5990b23f-6412-3eaf-989c-a4831f4f95f7'
+
+
+@pytest.fixture
+def seerr_on(db, monkeypatch):
+    from music import seerr
+    conf = {'Overseerr_1': {'enabled': True, 'music_requests': True, 'url': 'http://s', 'api_key': 'k', 'allowed_requesters': ['Ann']}}
+    started = []
+    monkeypatch.setattr(seerr, 'get_setting', lambda s, *a: conf)
+    monkeypatch.setattr(worker, 'unavailable', lambda: '')
+    monkeypatch.setattr(worker, 'start', started.append)
+    monkeypatch.setattr(seerr.catalog, 'details', lambda m: {'artist': 'A', 'title': 'B', 'year': '', 'kind': '', 'cover': '', 'tracks': []})
+
+    def settle():
+        for t in __import__('threading').enumerate():
+            if t.name == 'music-seerr':
+                t.join(5)
+        return started
+    return seerr, conf, settle
+
+
+def test_seerr_webhook_takes_approved_album_requests_once(seerr_on):
+    seerr, conf, settle = seerr_on
+
+    def hook(kind='MEDIA_AUTO_APPROVED', user='Ann', rid='7'):
+        seerr.webhook({'notification_type': kind, 'media': {'media_type': 'music', 'mbId': _MB}, 'request': {'request_id': rid, 'requestedBy_username': user}})
+        return len(settle())
+    assert hook('MEDIA_PENDING') == 0 and hook(user='Bob') == 0
+    assert hook() == 1 and hook() == 1  # the same request again
+    worker.remove(_MB)
+    assert hook() == 1 and hook(rid='8') == 2  # removed stays removed until a new request
+    conf['Overseerr_1']['music_requests'] = False
+    assert hook(rid='9') == 2
+
+
+def test_seerr_source_run_takes_music_only_when_switched_on(seerr_on, monkeypatch):
+    seerr, conf, settle = seerr_on
+    from content_checkers import overseerr
+    rows = [{'id': 7, 'media': {'mediaType': 'music', 'mbId': _MB}, 'requestedBy': {'displayName': 'Ann'}},
+            {'id': 8, 'media': {'mediaType': 'movie', 'tmdbId': 5}, 'requestedBy': {'displayName': 'Ann'}}]
+    monkeypatch.setattr(overseerr, 'get_all_settings', lambda: {'Content Sources': conf})
+    monkeypatch.setattr(overseerr, 'fetch_overseerr_wanted_content', lambda *a: rows)
+    monkeypatch.setattr(overseerr, '_clear_overseerr_auth_failure', lambda *a: None)
+    for on, want in ((False, 0), (True, 1), (True, 1)):
+        conf['Overseerr_1']['music_requests'] = on
+        ((items, _),) = overseerr.get_wanted_from_overseerr({'Default': True}, 'Overseerr_1')
+        assert [i['tmdb_id'] for i in items] == [5] and len(settle()) == want

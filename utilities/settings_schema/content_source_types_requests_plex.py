@@ -8,6 +8,7 @@ TYPES = {
         "versions": {"type": "dict", "default": {"Default": True}},
         "media_type": {"type": "string", "default": "All", "choices": ["All", "Movies", "Shows"]},
         "display_name": {"type": "string", "default": "Overseerr"},
+        "music_requests": {"type": "boolean", "default": False, "description": "Also take album requests and add them to Clyde's Music library. Needs a Seerr with music (SeerrNG) and a music folder in Music -> Settings."},
         "allow_partial_requests": {"type": "boolean", "default": False, "description": "Only add the seasons that were requested in Seerr instead of the whole show."},
         "allow_specials": {
             "type": "boolean",
