@@ -123,7 +123,12 @@ class MediaMatcher:
             positions = mapping.aired_positions(info.get('seasons') or [], info.get('episodes') or [])
             if not positions or not info.get('episodes'):
                 continue
-            if aired in positions:
+            # In a pack, a file whose numbers mean another episode in the show's own
+            # order is only taken when its name has the episode title.
+            ambiguous = len(parsed_files) > 1 and mapping.conflict(
+                os.path.basename(pf.get('path') or ''), info.get('seasons') or [], info.get('episodes') or [],
+                (int(season), int(episode)))
+            if aired in positions and not ambiguous:
                 hit = hit or pf
             else:
                 others.add(id(pf))

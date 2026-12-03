@@ -147,11 +147,17 @@
             if (!data.success) throw new Error(data.error || 'Could not list episode orders');
             currentOrder = data.current || 'default';
             orderSelect.replaceChildren();
+            let advanced = null;
             data.orders.forEach(function (order) {
                 const option = el('option', order.name + (order.id === currentOrder ? ' — current' : ''));
                 option.value = order.id;
                 option.selected = order.id === currentOrder;
-                orderSelect.appendChild(option);
+                if (order.advanced && !advanced) {
+                    advanced = el('optgroup');
+                    advanced.label = 'Advanced (fewer releases match automatically)';
+                    orderSelect.appendChild(advanced);
+                }
+                (order.advanced ? advanced : orderSelect).appendChild(option);
             });
             orderSelect.disabled = data.orders.length < 2;
             previewBtn.disabled = orderSelect.disabled;

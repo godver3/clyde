@@ -10,6 +10,10 @@ switch it to another order (database/show_overrides.py, episode_order):
 seasons_in_show_order() is applied wherever cli_battery stores a show's
 seasons, so every refresh keeps the chosen order.
 """
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
 from typing import Optional
 
 from .logger_config import logger
@@ -107,3 +111,53 @@ def list_episode_orders(imdb_id: str, tmdb_id=None) -> list:
         except Exception as e:
             logger.warning(f"Could not list TMDB episode groups for {imdb_id}: {e}")
     return orders
+
+
+# Orders releases are commonly numbered in; the rest are listed as advanced
+COMMON_ORDERS = (DEFAULT, 'tvdb:absolute')
+_COUNT_TTL = 3600
+_counts: dict = {}   # (imdb_id, order) -> (read at, aired regular episodes or None)
+_counts_lock = threading.Lock()
+
+
+def _aired_episode_count(imdb_id: str, order: str) -> Optional[int]:
+    """Regular episodes already aired in an order; None if it can't be fetched."""
+    key = (imdb_id, order)
+    with _counts_lock:
+        hit = _counts.get(key)
+    if hit and time.monotonic() - hit[0] < _COUNT_TTL:
+        return hit[1]
+    today = datetime.now(timezone.utc).date().isoformat()
+    try:
+        seasons = fetch_seasons_for_order(imdb_id, order)
+    except Exception as e:
+        logger.warning(f"Could not count episodes of order {order} for {imdb_id}: {e}")
+        return None
+    if not seasons:
+        return None
+    count = sum(1 for number, season in seasons.items() if int(number) > 0
+                for ep in (season.get('episodes') or {}).values()
+                if not ep.get('first_aired') or str(ep['first_aired'])[:10] <= today)
+    with _counts_lock:
+        if len(_counts) > 500:
+            _counts.clear()
+        _counts[key] = (time.monotonic(), count)
+    return count
+
+
+def orders_to_offer(imdb_id: str, orders: list, current: Optional[str] = None) -> list:
+    """`orders` as the request and show pickers list them: the common ones, then
+    the others with 'advanced': True. An order missing aired episodes (Naruto
+    Shippuden's DVD order has 26 of 500) is left out, unless it is the show's
+    current one or its episodes can't be counted."""
+    others = [o['id'] for o in orders if o['id'] != DEFAULT]
+    if not others:
+        return orders
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        counts = dict(zip([DEFAULT, *others],
+                          pool.map(lambda order: _aired_episode_count(imdb_id, order), [DEFAULT, *others])))
+    aired = counts[DEFAULT]
+    kept = [o for o in orders
+            if o['id'] in (DEFAULT, current) or aired is None or counts[o['id']] is None or counts[o['id']] >= aired]
+    kept = [{**o, 'advanced': o['id'] not in COMMON_ORDERS} for o in kept]
+    return sorted(kept, key=lambda o: o['advanced'])

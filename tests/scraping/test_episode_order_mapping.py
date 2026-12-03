@@ -10,7 +10,9 @@ packs and files through the mapping.
 Here aired order has two seasons of 4 (absolute 1-8) and the show's "DVD"
 order has seasons of 3, 3 and 2.
 """
+import gzip
 import importlib
+import json
 import os
 import sys
 import unittest
@@ -165,10 +167,89 @@ class MatcherTests(unittest.TestCase):
             related = self.m.find_related_items(self.parsed, [], wanted, self._item(1, 1, 0),
                                                 torrent_title='Show S01-S02 1080p')
         got = {(i['season_number'], i['episode_number']): f for i, f in related}
-        self.assertEqual(len(got), 8)
+        # S02E01-03 are other episodes in the show's own order, and untitled
+        self.assertEqual(sorted(got), [(1, 1), (1, 2), (1, 3), (2, 1), (3, 2)])
         for (s, e), filename in got.items():
             aired = MAPPING.aired_of(s, e)
             self.assertIn(f'S{aired[0]:02d}E{aired[1]:02d}', filename)
+
+
+def _titled(counts):
+    seasons = _seasons(counts)
+    for s_data in (v for k, v in seasons.items() if k):
+        for ep in s_data['episodes'].values():
+            ep['title'] = f"Adventure Number {'One Two Three Four Five Six Seven Eight'.split()[ep['absolute'] - 1]}"
+    return seasons
+
+
+class ConflictTests(unittest.TestCase):
+    """Aired S02E01 is the show's S02E02; a DVD-numbered "S02E01" is S02E01."""
+
+    def setUp(self):
+        self.m = eom.OrderMapping(_titled(ORDER_COUNTS), _titled(AIRED_COUNTS))
+
+    def test_untitled_ambiguous_numbers_rejected(self):
+        self.assertIn('different episode', self.m.conflict('Show.S02E01.1080p.WEB', [2], [1], (2, 2)))
+
+    def test_title_decides(self):
+        self.assertIsNone(self.m.conflict('Show.S02E01.Adventure.Number.Five.1080p', [2], [1], (2, 2)))
+        self.assertIn('title', self.m.conflict('Show.S02E01.Adventure.Number.Four.1080p', [2], [1], (2, 2)))
+
+    def test_numbers_only_one_numbering_has_kept(self):
+        self.assertIsNone(self.m.conflict('Show.S01E04.1080p.WEB', [1], [4], (2, 1)))
+        self.assertIsNone(self.m.conflict('Show.S01E02.1080p.WEB', [1], [2], (1, 2)))
+
+    def test_packs(self):
+        self.assertIn('Season(s) [2]', self.m.conflict('Show.S02.1080p', [2], [], (3, None)))
+        self.assertIsNone(self.m.conflict('Show.S01-S02.1080p', [1, 2], [], (2, None)))
+        self.assertIsNone(self.m.conflict('Show.Complete', [], [], (3, None)))
+
+    def test_joined_by_unique_title(self):
+        order, aired = _titled(ORDER_COUNTS), _titled(AIRED_COUNTS)
+        for seasons in (order, aired):
+            for s_data in seasons.values():
+                for ep in s_data['episodes'].values():
+                    ep.pop('tvdb_id', None)
+                    ep.pop('absolute', None)
+        self.assertEqual(eom.OrderMapping(order, aired).aired_of(2, 1), (1, 4))
+
+    def test_split_conflicting(self):
+        def result(name, seasons, episodes):
+            return {'original_title': name, 'parsed_info': {'seasons': seasons, 'episodes': episodes}}
+        kept, rejected = self.m.split_conflicting([
+            result('Show.S02E01.1080p', [2], [1]), result('[Group] Show - 05', [], [5]),
+            result('Show S02E01 (05) 1080p', [2], [1])], (2, 2))
+        self.assertEqual([r['original_title'] for r in kept], ['[Group] Show - 05', 'Show S02E01 (05) 1080p'])
+        self.assertIn('different episode', rejected[0]['filter_reason'])
+
+
+class RealReleaseTests(unittest.TestCase):
+    """Real release names whose episode is known (12-03): how many the aired
+    reading gets wrong, and how many of those the check lets through. Most are
+    known by their title, so the honest number is the one with titles hidden."""
+
+    # imdb: (wrong by aired numbers alone, wrong kept with titles hidden)
+    EXPECTED = {'tt1409055': (14, 1), 'tt0168366': (37, 0), 'tt0303461': (87, 0), 'tt0149460': (16, 1)}
+
+    def test_wrong_episodes_rejected(self):
+        fixtures = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                                'fixtures', 'release_numbering')
+        for imdb, (aired_wrong, hidden_wrong) in self.EXPECTED.items():
+            with self.subTest(imdb), gzip.open(os.path.join(fixtures, f'{imdb}.json.gz'), 'rt') as f:
+                fx = json.load(f)
+                m = eom.OrderMapping(fx['numberings'][fx['order']], fx['numberings']['tvdb:official'])
+                wrong = []
+                for r in fx['releases']:
+                    seasons, episodes = r['parsed'].get('seasons') or [], r['parsed'].get('episodes') or []
+                    if 'truth' not in r or not r.get('truth_own') or len(seasons) != 1 or len(episodes) != 1:
+                        continue
+                    got = m.order_of(seasons[0], episodes[0])
+                    if got and got != tuple(r['truth_own']):
+                        wrong.append((r['name'], seasons, episodes, got))
+                self.assertEqual(len(wrong), aired_wrong)
+                self.assertEqual([w for w in wrong if m.conflict(*w) is None], [])
+                with mock.patch.object(m, 'episodes_titled', return_value=set()):
+                    self.assertLessEqual(len([w for w in wrong if m.conflict(*w) is None]), hidden_wrong)
 
 
 if __name__ == '__main__':

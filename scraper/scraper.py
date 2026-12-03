@@ -783,11 +783,12 @@ def scrape(imdb_id: str, tmdb_id: str, title: str, year: int, content_type: str,
         # names in the order's own numbering aren't accepted as a fallback
         # (aired "S15E01" is another episode than DVD S15E01).
         order_aired = None
-        if (content_type.lower() == 'episode' and not multi and not movie_episode
-                and original_season is not None and original_episode is not None):
+        _order_map = None
+        if content_type.lower() == 'episode' and not movie_episode and original_season is not None:
             from scraper.functions.episode_order_mapping import order_mapping
             _order_map = order_mapping(imdb_id)
-            order_aired = _order_map.aired_of(original_season, original_episode) if _order_map else None
+        if _order_map and not multi and original_episode is not None:
+            order_aired = _order_map.aired_of(original_season, original_episode)
             if order_aired:
                 season, episode = order_aired
                 if episode_formats and episode_formats.get('absolute'):
@@ -1378,6 +1379,13 @@ def scrape(imdb_id: str, tmdb_id: str, title: str, year: int, content_type: str,
         # Deduplicate final results while preserving order
         logging.debug(f"[scrape_main] Before final deduplication: all_filtered_results: {len(all_filtered_results)}")
         deduplicated_results = dedupe_passed_results(all_filtered_results, is_anime, episode_formats)
+
+        # Not every group uses aired numbers: for a show in another episode order,
+        # drop results that may be another episode (or season) than the one wanted.
+        if _order_map:
+            deduplicated_results, conflicting = _order_map.split_conflicting(
+                deduplicated_results, (original_season, original_episode))
+            all_filtered_out_results.extend(conflicting)
 
         logging.debug(f"[scrape_main] After final deduplication (these are 'passed' results): deduplicated_results: {len(deduplicated_results)}")
 
