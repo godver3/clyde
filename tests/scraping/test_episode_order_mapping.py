@@ -223,6 +223,36 @@ class ConflictTests(unittest.TestCase):
         self.assertIn('different episode', rejected[0]['filter_reason'])
 
 
+class EpisodeTitleTests(unittest.TestCase):
+    """Firefly's releases are DVD-numbered; TVDB's aired S01E06 is "Shindig"."""
+
+    TITLES = eom.EpisodeTitles([((1, 3), 'Our Mrs. Reynolds'), ((1, 5), 'Out of Gas'), ((1, 6), 'Shindig'),
+                                ((1, 8), 'Winter Falls'), ((1, 9), 'Winter Falls (2)'), ((1, 10), 'Firefly Serenity')],
+                               ['Firefly Serenity Show'])
+
+    @staticmethod
+    def _result(name, episodes):
+        return {'original_title': name, 'parsed_info': {'seasons': [1], 'episodes': episodes}}
+
+    def test_other_episodes_title_rejected(self):
+        names = [('Firefly.S01E06.Our.Mrs.Reynolds.1080p', [6]), ('Firefly.S01E06.Shindig.1080p', [6]),
+                 ('Firefly.S01E06.1080p.BluRay', [6]), ('Firefly.S01.Our.Mrs.Reynolds.1080p', []),
+                 ('Firefly S01E06 Firefly Serenity 1080p', [6])]
+        kept, rejected = eom.split_by_title([self._result(*n) for n in names], self.TITLES, (1, 6))
+        self.assertEqual([r['original_title'] for r in rejected], [names[0][0]])
+        self.assertIn('S1E3', rejected[0]['filter_reason'])
+        self.assertEqual(len(kept), 4)
+
+    def test_two_parters_not_rejected(self):
+        for name, wanted in (('Show.S01E09.Winter.Falls.Part.2.1080p', (1, 9)), ('Show.S01E08.Winter.Falls.2.1080p', (1, 8))):
+            self.assertIsNone(self.TITLES.other_episode(name, wanted))
+
+    def test_wanted_title_first_without_touching_the_rest(self):
+        names = ['Show.S01E05.2160p', 'Show.S01E05.1080p', 'Show.S01E05.Out.of.Gas.1080p', 'Show.S01E05.Out.of.Gas.720p']
+        got = eom.titled_first([self._result(n, [5]) for n in names], self.TITLES, (1, 5))
+        self.assertEqual([r['original_title'] for r in got], [names[2], names[3], names[0], names[1]])
+
+
 class RealReleaseTests(unittest.TestCase):
     """Real release names whose episode is known (12-03): how many the aired
     reading gets wrong, and how many of those the check lets through. Most are

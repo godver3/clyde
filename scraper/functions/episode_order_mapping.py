@@ -93,6 +93,76 @@ def _title_part(name: str) -> List[str]:
     return _words(name[m.end():]) if m else []
 
 
+class EpisodeTitles:
+    """A show's episodes by the titles release names give them.
+
+    titles: [((season, episode), title)], several per episode allowed. A title
+    that is part of one of the show's own names ("My Hero Academia")
+    is left out: release names repeat the show's name."""
+
+    def __init__(self, titles: Iterable[Tuple[Position, Optional[str]]], show_names: Iterable[Optional[str]] = ()):
+        names = [_words(n) for n in show_names if n]
+        self._titles: Dict[Position, List[List[str]]] = {}
+        for pos, title in titles:
+            words = _words(title)
+            if (_title_usable(words) and words not in self._titles.setdefault(pos, [])
+                    and not any(_contains(n, words) for n in names)):
+                self._titles[pos].append(words)
+
+    def named_in(self, name: str) -> Set[Position]:
+        """The episodes whose title a release names. A title inside a longer
+        one also named doesn't count."""
+        words = _title_part(name)
+        found = {pos: max(hits, key=len) for pos, titles in self._titles.items()
+                 if (hits := [t for t in titles if _contains(words, t)])}
+        return {p for p, t in found.items()
+                if not any(len(o) > len(t) and _contains(o, t) for o in found.values())}
+
+    def other_episode(self, name: str, wanted: Position) -> Optional[Position]:
+        """The episode a release's title names when that isn't `wanted`.
+
+        None when it names none, or a title the wanted one starts with or
+        extends ("Winter Falls" / "Winter Falls (2)": releases write "Part 2")."""
+        named = self.named_in(name)
+        if not named or wanted in named:
+            return None
+        for pos in named:
+            for a in self._titles[pos]:
+                for b in self._titles.get(wanted, ()):
+                    n = min(len(a), len(b))
+                    if a[:n] == b[:n]:
+                        return None
+        return min(named)
+
+
+def split_by_title(results: List[Dict[str, Any]], titles: EpisodeTitles,
+                   wanted: Position) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+    """(kept, rejected): single-episode results whose title is another
+    episode's are rejected. "Firefly.S01E06.Our.Mrs.Reynolds" is DVD-numbered;
+    TVDB's aired S01E06 is "Shindig"."""
+    kept, rejected = [], []
+    for result in results:
+        info = result.get('parsed_info') or {}
+        name = result.get('original_title') or result.get('title') or ''
+        other = titles.other_episode(name, wanted) if len(info.get('episodes') or []) == 1 else None
+        if other is None:
+            kept.append(result)
+            continue
+        result['filter_reason'] = f"Episode title is another episode's (S{other[0]}E{other[1]})"
+        logging.info(f"Rejected: {result['filter_reason']}, wanted S{wanted[0]}E{wanted[1]}, for '{name}'")
+        rejected.append(result)
+    return kept, rejected
+
+
+def titled_first(results: List[Dict[str, Any]], titles: EpisodeTitles, wanted: Position) -> List[Dict[str, Any]]:
+    """Results that name the wanted episode's title before the rest, order
+    otherwise kept. Only the order changes: scores decide upgrades."""
+    named = [wanted in titles.named_in(r.get('original_title') or r.get('title') or '') for r in results]
+    if all(named) or not any(named):
+        return results
+    return [r for r, n in zip(results, named) if n] + [r for r, n in zip(results, named) if not n]
+
+
 class OrderMapping:
     """Regular-season episodes joined between aired numbering and the show's order."""
 
@@ -134,12 +204,9 @@ class OrderMapping:
             self.order_to_aired.setdefault(order, aired)
         self.order_positions: Set[Position] = set(order_eps)
         # The show's episode -> its titles, as either list writes them
-        self._titles: Dict[Position, List[List[str]]] = {}
-        for pos, ep in [*order_eps.items(),
-                        *((self.aired_to_order[a], ep) for a, ep in aired_eps.items() if a in self.aired_to_order)]:
-            words = _words(ep.get('title'))
-            if _title_usable(words) and words not in self._titles.setdefault(pos, []):
-                self._titles[pos].append(words)
+        self.titles = EpisodeTitles(
+            [(pos, ep.get('title')) for pos, ep in order_eps.items()]
+            + [(self.aired_to_order[a], ep.get('title')) for a, ep in aired_eps.items() if a in self.aired_to_order])
 
     def order_of(self, season: int, episode: int) -> Optional[Position]:
         """The show's (season, episode) for aired S/E; None if aired has no such episode."""
@@ -160,13 +227,8 @@ class OrderMapping:
         return positions
 
     def episodes_titled(self, name: str) -> Set[Position]:
-        """The show's episodes whose title a release names. A title inside a
-        longer one also named doesn't count."""
-        words = _title_part(name)
-        found = {pos: max(hits, key=len) for pos, titles in self._titles.items()
-                 if (hits := [t for t in titles if _contains(words, t)])}
-        return {p for p, t in found.items()
-                if not any(len(o) > len(t) and _contains(o, t) for o in found.values())}
+        """The show's episodes whose title a release names."""
+        return self.titles.named_in(name)
 
     def conflict(self, name: str, seasons: Iterable[int], episodes: Iterable[int],
                  wanted: Position) -> Optional[str]:
@@ -180,9 +242,10 @@ class OrderMapping:
         episodes = [e for e in episodes or [] if isinstance(e, int)]
         titled = self.episodes_titled(name) if len(episodes) == 1 else set()
         if titled:
-            if wanted in titled:
+            other = self.titles.other_episode(name, wanted) if wanted[1] is not None else min(titled)
+            if other is None:
                 return None
-            return f"Episode title is another episode's (S{min(titled)[0]}E{min(titled)[1]} in the show's order)"
+            return f"Episode title is another episode's (S{other[0]}E{other[1]} in the show's order)"
         seasons = [s for s in seasons or [] if isinstance(s, int)]
         if not episodes:
             # A pack holds the wanted season in both readings, or its season isn't the

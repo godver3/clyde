@@ -181,6 +181,7 @@ def scrape(imdb_id: str, tmdb_id: str, title: str, year: int, content_type: str,
             return excluded_alias_key is not None and provider_title_search_key(alias, year) == excluded_alias_key
 
         ranking_title = title
+        item_aliases = {}
         if aliases_disabled:
             logging.info("Alias usage is temporarily disabled")
             preferred_alias = None
@@ -192,7 +193,6 @@ def scrape(imdb_id: str, tmdb_id: str, title: str, year: int, content_type: str,
                 logging.info(f"Found preferred alias: {preferred_alias}")
 
             # Get all available aliases
-            item_aliases = {}
             if content_type.lower() == 'movie':
                 item_aliases, _ = direct_api.get_movie_aliases(imdb_id)
             else:
@@ -1396,6 +1396,27 @@ def scrape(imdb_id: str, tmdb_id: str, title: str, year: int, content_type: str,
                 deduplicated_results, (original_season, original_episode))
             all_filtered_out_results.extend(conflicting)
 
+        # Groups don't all number episodes like the metadata does, so a single episode
+        # whose title is another episode's is dropped, in any order. One such result also
+        # shows that this S/E is numbered differently by some groups: see titled_first below.
+        episode_titles = None
+        if (content_type.lower() == 'episode' and not multi and not movie_episode
+                and original_season and original_episode is not None):
+            try:
+                show_md, _ = direct_api.get_show_metadata(imdb_id)
+                from scraper.functions.episode_order_mapping import EpisodeTitles, split_by_title, titled_first
+                titles = EpisodeTitles(
+                    [((int(s), int(e)), ep.get('title')) for s, s_data in ((show_md or {}).get('seasons') or {}).items()
+                     if int(s) > 0 for e, ep in (s_data.get('episodes') or {}).items()],
+                    [title, *(a for names in (item_aliases or {}).values() for a in names or [])])
+                deduplicated_results, mistitled = split_by_title(
+                    deduplicated_results, titles, (original_season, original_episode))
+                all_filtered_out_results.extend(mistitled)
+                if mistitled:
+                    episode_titles = titles
+            except Exception as e:
+                logging.error(f"Episode title check failed for '{title}': {e}", exc_info=True)
+
         logging.debug(f"[scrape_main] After final deduplication (these are 'passed' results): deduplicated_results: {len(deduplicated_results)}")
 
         # Parse scraping settings for final sorting
@@ -1465,6 +1486,10 @@ def scrape(imdb_id: str, tmdb_id: str, title: str, year: int, content_type: str,
             if initial_count != final_count:
                  logging.info(f"Applied minimum scrape score filter ({minimum_scrape_score_setting}): {initial_count} -> {final_count} results. Added {len(score_filtered_out_results)} to filtered out results.")
         # --- End Minimum Scrape Score Filter ---
+
+        if episode_titles is not None:
+            deduplicated_results = titled_first(
+                deduplicated_results, episode_titles, (original_season, original_episode))
 
         # --- SeaDex Priority: move the SeaDex-confirmed-best release (if present) to
         # the front, after every other sort/filter has already run. This deliberately
