@@ -27,6 +27,7 @@ def _connect() -> sqlite3.Connection:
         tracks TEXT, files TEXT, tried TEXT, only TEXT, before TEXT, added_at REAL, updated_at REAL)''')
     if 'songs' not in {r['name'] for r in conn.execute('PRAGMA table_info(albums)')}:
         conn.execute('ALTER TABLE albums ADD COLUMN songs TEXT')
+    conn.execute('CREATE TABLE IF NOT EXISTS seerr_requests (source TEXT, request_id TEXT, PRIMARY KEY (source, request_id))')
     conn.execute('''CREATE TABLE IF NOT EXISTS imports (
         id INTEGER PRIMARY KEY, name TEXT NOT NULL, state TEXT NOT NULL, error TEXT, plex_key TEXT, added_at REAL)''')
     if 'jellyfin_key' not in {r['name'] for r in conn.execute('PRAGMA table_info(imports)')}:
@@ -95,6 +96,16 @@ def rekey(old: str, new: str, titles: dict, **f) -> None:
 def has_job(job_id: str) -> bool:
     with closing(_connect()) as c:
         return c.execute('SELECT 1 FROM albums WHERE job_id=?', (job_id,)).fetchone() is not None
+
+
+def request_seen(source: str, request_id) -> bool:
+    with closing(_connect()) as c:
+        return c.execute('SELECT 1 FROM seerr_requests WHERE source=? AND request_id=?', (source, str(request_id))).fetchone() is not None
+
+
+def mark_request(source: str, request_id) -> None:
+    with closing(_connect()) as c, c:
+        c.execute('INSERT OR IGNORE INTO seerr_requests VALUES (?, ?)', (source, str(request_id)))
 
 
 def delete(mbid: str) -> None:
