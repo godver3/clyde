@@ -35,7 +35,19 @@ def _find(hay: List[str], needle: List[str], start: int = 0) -> int:
     return -1
 
 
-def matches(release: str, artist: str, album: str) -> bool:
+_JOIN = {'feat', 'ft', 'featuring', 'and', 'with', 'x', 'vs'}
+
+
+def primary_artist(credit: str) -> str:
+    """The first artist of a credit: "Marshmello feat. Khalid" -> "Marshmello", "Fat Joe, Remy Ma, JAY Z featuring
+    French Montana" -> "Fat Joe". "Simon & Garfunkel" stays: "&" joins duos as often as guests."""
+    first = re.split(r'\s*(?:,|;|\s(?:feat\.?|ft\.?|featuring|with|vs\.?|x)\s)\s*', credit or '', maxsplit=1, flags=re.I)[0]
+    return first.strip() or (credit or '')
+
+
+def matches(release: str, artist: str, album: str, credit: str = '') -> bool:
+    """credit: the song's full artist credit, when artist is only its first artist; its other names may stand
+    between the artist and the title ("Marshmello Khalid-Silence")."""
     # RuTracker: "(Thrash Metal) [16/44] [WEB] Artist - Album - 2008, FLAC". Only when the artist is named after it.
     rest = re.sub(r'^(\s*(\([^)]*\)|\[[^\]]*\]))+\s*(?=\S)', '', release or '')
     if _find(normalize(rest), normalize(artist)) >= 0:
@@ -51,15 +63,22 @@ def matches(release: str, artist: str, album: str) -> bool:
     i = at + len(a)
     if words[i:i + len(a)] == a and words[i:i + len(b)] != b:
         i += len(a)  # "Artist - Artist - Album"
-    if words[i:i + 1] and words[i] in ('feat', 'ft', 'featuring', 'and', 'with', 'x', 'vs') and words[i:i + len(b)] != b:
+    if words[i:i + 1] and words[i] in _JOIN and words[i:i + len(b)] != b:
         i = next((k for k in range(i + 1, min(i + 8, len(words))) if words[k:k + len(b)] == b), i)  # "Artist & Other - Song"
+    guests = set(normalize(credit)) - set(a) - {'the'}
+    if guests and words[i:i + len(b)] != b:  # "Marshmello Khalid - Silence": the credit's other names
+        k = i
+        while k < min(i + 8, len(words)) and words[k:k + len(b)] != b and (words[k] in guests or words[k] in _JOIN):
+            k += 1
+        if words[k:k + len(b)] == b:
+            i = k
     while i < len(words) and re.fullmatch(r'(19|20)\d\d', words[i]) and words[i:i + len(b)] != b:
         i += 1  # "Artist - 2008 - Album"
     if words[i:i + len(b)] != b:
         return False
     catalog = False
     for w in words[i + len(b):]:  # "Ghosts V" is not "Ghosts"
-        if _MARK.match(w):
+        if _MARK.match(w) or w in ('feat', 'ft', 'featuring'):  # "Song (feat. X) - Single-FLAC": guests follow
             return True
         # "756792112-2", "B01N308TZ9"
         catalog = catalog or bool(re.fullmatch(r'\d{5,}|(?=.*\d.*\d)(?=.*[a-z])[a-z0-9]{8,}', w))
@@ -157,6 +176,13 @@ def packs(results: List[dict], artist: str, charts: str = '') -> List[dict]:
     return sorted(out, key=lambda r: (not first.search(r['name']), -(r.get('bytes') or 0)))
 
 
+def obfuscated(path: str) -> bool:
+    """A hash for a name: "26898700d3fd90d03b639b9682ab55af.flac", "HqifhbykXeoPfbfQ12yydNF0ulkU.mp3"."""
+    base = re.sub(r'\.\w+$', '', path.replace('\\', '/').rsplit('/', 1)[-1])
+    return bool(re.fullmatch(r'[0-9a-f]{16,}', base, re.I) or (
+        re.fullmatch(r'[A-Za-z0-9]{20,}', base) and re.search(r'\d', base) and re.search(r'[a-z]', base) and re.search(r'[A-Z]', base)))
+
+
 def pick_tagged(probed: List[dict], songs: List[dict]) -> dict:
     """{title: file} by what the files say about themselves: probed is [{'file', 'title', 'ms'}] from their tags.
     The length tells versions apart: a song of a known length is never matched to one 15 seconds off."""
@@ -178,6 +204,9 @@ def pick_tagged(probed: List[dict], songs: List[dict]) -> dict:
             hits = sorted((hits[i] for i in best), key=off)
             if not ms or off(hits[0]) == off(hits[1]):
                 hits = hits[:1] if len({p['ms'] // 2000 for p in hits}) == 1 else []
+        if not hits and ms:  # an obfuscated, untagged file: only its length can say, and only when one file has it
+            near = [p for p in probed if not p['title'] and p['ms'] and obfuscated(p['file']) and off(p) <= 2000]
+            hits = near if len(near) == 1 and not any(abs(p['ms'] - near[0]['ms']) <= 4000 for p in probed if p is not near[0]) else []
         if hits:
             out[s['title']] = hits[0]['file']
     return out
@@ -255,14 +284,14 @@ _MIN_MB_PER_TRACK = {'flac': 6, 'hires': 12, 'mp3': 1.5}
 
 
 def rank(results: List[dict], artist: str, album: str, tracks: int = 0, prefer: str = 'flac',
-         tried: Optional[list] = None) -> List[dict]:
+         tried: Optional[list] = None, credit: str = '') -> List[dict]:
     """Matching releases, best first. Incomplete posts (too small for the track count) are left out."""
     order, out, seen = _ORDER.get(prefer, _ORDER['flac']), [], set(tried or [])
     for r in results:
         name, mb = r.get('name') or '', (r.get('bytes') or 0) / 1e6
         q = quality(name)
         key = f'{name}|{round(mb)}'
-        if key in seen or not matches(name, artist, album) or (mb and mb < _MIN_MB_PER_TRACK[q] * max(1, tracks) * 0.5):
+        if key in seen or not matches(name, artist, album, credit) or (mb and mb < _MIN_MB_PER_TRACK[q] * max(1, tracks) * 0.5):
             continue
         seen.add(key)
         out.append({**r, 'quality': q, 'key': key})
