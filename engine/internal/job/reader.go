@@ -134,6 +134,22 @@ func (r *EntryReader) ReadAtCtx(ctx context.Context, prio nntp.Priority, p []byt
 	if r.pk != nil {
 		return r.pk.readAt(ctx, prio, p, off)
 	}
+	if pre := int64(len(r.e.Prefix)); pre > 0 {
+		if off >= r.e.Size {
+			return 0, io.EOF
+		}
+		n := 0
+		if off < pre {
+			n = copy(p, r.e.Prefix[off:])
+		}
+		if n == len(p) {
+			return n, nil
+		}
+		body := EntryReader{fs: r.fs, e: r.e}
+		body.e.Prefix, body.e.Size = nil, r.e.Size-pre
+		m, err := body.ReadAtCtx(ctx, prio, p[n:], max(off-pre, 0))
+		return n + m, err
+	}
 	if off >= r.e.Size {
 		return 0, io.EOF
 	}

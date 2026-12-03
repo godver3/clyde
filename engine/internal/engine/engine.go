@@ -588,6 +588,15 @@ func (e *Engine) buildImport(ctx context.Context, started store.Job) (*job.Resul
 			}
 		}
 	}
+	if started.Category == MusicCategory {
+		// A CD image with its cue sheet: a file per track (cuesplit.go). Music only.
+		if files, err := job.Open(res, parsed, e.Client, e.Cache, e.cfg.readAhead(), e.links); err == nil {
+			if n := e.splitCueImages(ctx, res, files); n > 0 {
+				e.log.Info("import: CD image split into tracks", "job", started.ID, "tracks", n)
+			}
+			files.Close()
+		}
+	}
 	if e.cfg.ImportSample > 0 {
 		if err := e.importSample(ctx, parsed, res); err != nil {
 			return res, err

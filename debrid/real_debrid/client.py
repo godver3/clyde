@@ -915,6 +915,9 @@ class RealDebridProvider(DebridProvider):
                     if wanted:
                         keep = set(wanted([f['path'] for f in audio]))
                         audio = [f for f in audio if f['path'] in keep]
+                    elif any(f.get('path', '').lower().endswith('.flac') for f in audio):
+                        # A disc image's cue sheet: the mount cuts the image into its tracks.
+                        audio += [f for f in info.get('files') or [] if f.get('path', '').lower().endswith('.cue')]
                     ids = [str(f['id']) for f in audio]
                     if not ids:
                         return None
