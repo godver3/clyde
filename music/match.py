@@ -65,7 +65,8 @@ def quality(release: str) -> str:
 
 
 def _stem(path: str) -> str:
-    return re.sub(r'\.\w+$', '', path.replace('\\', '/').rsplit('/', 1)[-1])
+    name = re.sub(r'\.\w+$', '', path.replace('\\', '/').rsplit('/', 1)[-1])
+    return re.sub(r'-other$', '', name)  # the mounts mark a release's small files that way
 
 
 def _best_format(files: List[str], hits: List[int]) -> List[int]:

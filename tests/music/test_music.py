@@ -1,6 +1,7 @@
 import io
 import os
 import zipfile
+from types import SimpleNamespace
 
 import pytest
 
@@ -169,6 +170,11 @@ def test_pick_exact_never_takes_another_song():
     assert match.pick_exact(files, [{'title': 'X', 'n': 1}], 'A B') == {}  # the name says it is another song
 
 
+def test_the_mounts_other_suffix_is_ignored():
+    files = ['/m/01 - Intro-other.flac', '/m/02 - Song.flac']
+    assert match.pick_songs(files, [], ['Intro']) == {'Intro': files[0]} == match.pick_exact(files, [{'title': 'Intro'}], '')
+
+
 def test_plain():
     assert match.plain('Silver Side Up (Deluxe Edition)') == 'Silver Side Up' and match.plain('Song - EP') == 'Song'
     assert match.plain('Go (Live)') == 'Go (Live)' and match.plain('Go - X Remix') == 'Go - X Remix'
@@ -190,7 +196,7 @@ def test_second_source_is_searched_only_when_the_first_fails(db, monkeypatch):
     monkeypatch.setattr(worker, '_drop', lambda c, job: None)
     monkeypatch.setattr(worker, '_finish', lambda *a: good)
     monkeypatch.setattr(worker.catalog, 'details', lambda m: {'tracks': [], 'min_tracks': 1})
-    monkeypatch.setattr('usenet.builtin_client.BuiltinClient.is_enabled', lambda self: True)
+    monkeypatch.setattr(worker.mounts, 'get', lambda: SimpleNamespace(usenet=lambda: True))
     for good, want in ((True, ['search_torrents']), (False, ['search_torrents', 'search_indexers'])):
         asked.clear()
         store.delete('m1')
@@ -265,7 +271,7 @@ def test_failed_addition_keeps_the_old_release(db, monkeypatch):
     monkeypatch.setattr(worker, '_finish', lambda *a: False)
     monkeypatch.setattr(worker, '_drop', lambda c, job: dropped.append(job))
     monkeypatch.setattr(worker.catalog, 'details', lambda m: {'tracks': [], 'min_tracks': 1})
-    monkeypatch.setattr('usenet.builtin_client.BuiltinClient.is_enabled', lambda self: True)
+    monkeypatch.setattr(worker.mounts, 'get', lambda: SimpleNamespace(usenet=lambda: True))
     worker._fetch('m1')
     a = store.get('m1')
     assert (a['state'], a['job_id'], a['only']) == (store.READY, 'old', ['One']) and dropped == ['new']
@@ -361,7 +367,7 @@ def test_bad_flacs_leave_tries_for_mp3(db, monkeypatch):
     worker.search_indexers.__name__ = 'search_indexers'
     monkeypatch.setattr(worker, '_submit', lambda c, m, r: tried.append(r['quality']) or '')
     monkeypatch.setattr(worker.catalog, 'details', lambda m: {'tracks': [], 'min_tracks': 1})
-    monkeypatch.setattr('usenet.builtin_client.BuiltinClient.is_enabled', lambda self: True)
+    monkeypatch.setattr(worker.mounts, 'get', lambda: SimpleNamespace(usenet=lambda: True))
     for fallback, want in ((True, ['flac'] * 3 + ['mp3']), (False, ['flac'] * 3)):
         monkeypatch.setattr(worker, 'settings', lambda: {'source': 'usenet', 'quality': 'flac', 'library_path': '/l', 'fallback': fallback})
         tried.clear()
@@ -392,6 +398,7 @@ def test_interrupted_work_resumes_once_and_only_when_music_is_used(db, monkeypat
     calls = []
     monkeypatch.setattr(music_routes, '_resume', lambda: calls.append(1))
     monkeypatch.setattr(music_routes, '_resumed', False)
+    monkeypatch.setattr(worker, 'enabled', lambda: True)
     music_routes._resume_once()
     assert calls == [] and not os.path.exists(store._path())  # no database made for people who do not use music
     store.all_albums()
@@ -412,6 +419,7 @@ def seerr_on(db, monkeypatch):
     from music import seerr
     conf = {'Overseerr_1': {'enabled': True, 'music_requests': True, 'url': 'http://s', 'api_key': 'k', 'allowed_requesters': ['Ann']}}
     started = []
+    monkeypatch.setattr(worker, 'enabled', lambda: True)
     monkeypatch.setattr(seerr, 'get_setting', lambda s, *a: conf)
     monkeypatch.setattr(worker, 'unavailable', lambda: '')
     monkeypatch.setattr(worker, 'start', started.append)
@@ -451,3 +459,38 @@ def test_seerr_source_run_takes_music_only_when_switched_on(seerr_on, monkeypatc
         conf['Overseerr_1']['music_requests'] = on
         ((items, _),) = overseerr.get_wanted_from_overseerr({'Default': True}, 'Overseerr_1')
         assert [i['tmdb_id'] for i in items] == [5] and len(settle()) == want
+
+
+def test_cli_mount_finds_the_audio_of_usenet_and_debrid_jobs(tmp_path, monkeypatch):
+    from music import mounts
+    for d, f in (('Artist.Album-GRP', '01.flac'), ('Torrent Name', 'CD1/01.mp3')):
+        os.makedirs(os.path.dirname(tmp_path / d / f))
+        (tmp_path / d / f).write_text('x')
+    (tmp_path / 'Artist.Album-GRP' / 'cover.jpg').write_text('x')
+    m = mounts.CliMount.__new__(mounts.CliMount)
+    state = {'state': 'downloading'}
+    m.client = SimpleNamespace(get_job_status=lambda job: state, _call=lambda *a, **k: (200, {'allowed_file_types': ['mkv']}))
+    monkeypatch.setattr(mounts, 'get_setting', lambda s, k=None, d=None: str(tmp_path) if k == 'original_files_path' else d)
+    monkeypatch.setattr(mounts, '_torrent', lambda job: (SimpleNamespace(mount_files=lambda i: ('Torrent Name.zip', [])), '1') if job == 'rd-1' else (None, ''))
+    assert m.files('j', 'Artist Album-GRP') == (mounts.WAITING, [])
+    state.update(state='unknown', name='')  # cli_mount's pausedUP
+    assert m.files('j', 'Artist Album-GRP') == (mounts.READY, [str(tmp_path / 'Artist.Album-GRP' / '01.flac')])
+    assert m.files('rd-1') == (mounts.READY, [str(tmp_path / 'Torrent Name' / 'CD1' / '01.mp3')])
+    assert m.files('j', '..') == (mounts.WAITING, []) and 'hides audio' in m.problem()
+    state['state'] = 'failed'
+    assert m.files('j', 'x')[0] == mounts.GONE
+
+
+def test_music_switch(db, monkeypatch):
+    from flask import Flask
+    from routes import music_routes
+    conf = {}
+    monkeypatch.setattr(worker, 'get_setting', lambda s, k=None, d=None: conf.get(k, d))
+    monkeypatch.setattr(music_routes, '_resumed', True)
+    app = Flask('t')
+    app.register_blueprint(music_routes.music_bp, url_prefix='/music')
+    assert not worker.enabled() and app.test_client().get('/music/api/imports').status_code == 404 and 'switched off' in worker.unavailable()
+    conf['library_path'] = '/m'
+    assert worker.enabled()  # set up before the switch existed
+    conf['enabled'] = False
+    assert not worker.enabled()
