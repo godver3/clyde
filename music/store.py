@@ -11,7 +11,7 @@ WANTED, WORKING, READY, FAILED = 'wanted', 'working', 'ready', 'failed'
 DOWNLOADING = 'downloading'  # a song no one had cached: the debrid account is downloading it (see worker.check_downloads)
 _JSON = ('tracks', 'files', 'tried', 'only', 'before', 'songs')  # only: song titles to link ([] = the whole album);
 # before: what `only` was, to go back to when an addition can't be had; songs: [title, link] pairs
-_FIELDS = frozenset({'artist', 'title', 'year', 'kind', 'cover', 'state', 'error', 'job_id', 'release_name', 'folder',
+_FIELDS = frozenset({'artist', 'credit', 'title', 'year', 'kind', 'cover', 'state', 'error', 'job_id', 'release_name', 'folder',
                      'quality', *_JSON})
 
 
@@ -26,8 +26,11 @@ def _connect() -> sqlite3.Connection:
         mbid TEXT PRIMARY KEY, artist TEXT NOT NULL, title TEXT NOT NULL, year TEXT, kind TEXT, cover TEXT,
         state TEXT NOT NULL, error TEXT, job_id TEXT, release_name TEXT, folder TEXT, quality TEXT,
         tracks TEXT, files TEXT, tried TEXT, only TEXT, before TEXT, added_at REAL, updated_at REAL)''')
-    if 'songs' not in {r['name'] for r in conn.execute('PRAGMA table_info(albums)')}:
+    album_cols = {r['name'] for r in conn.execute('PRAGMA table_info(albums)')}
+    if 'songs' not in album_cols:
         conn.execute('ALTER TABLE albums ADD COLUMN songs TEXT')
+    if 'credit' not in album_cols:  # every artist of the song or album ("Marshmello, Khalid"); artist is the first
+        conn.execute("ALTER TABLE albums ADD COLUMN credit TEXT DEFAULT ''")
     conn.execute('CREATE TABLE IF NOT EXISTS seerr_requests (source TEXT, request_id TEXT, PRIMARY KEY (source, request_id))')
     conn.execute('CREATE TABLE IF NOT EXISTS listings (hash TEXT PRIMARY KEY, paths TEXT)')  # audio files of torrents looked into
     # Songs the debrid account downloads; started: when the torrent was added (0: waits for a free slot). The import song to
@@ -44,7 +47,8 @@ def _connect() -> sqlite3.Connection:
         mbid TEXT, song TEXT, state TEXT NOT NULL, track INTEGER, disc INTEGER, cover TEXT, year TEXT, ms INTEGER,
         PRIMARY KEY (import_id, pos))''')
     have = {r['name'] for r in conn.execute('PRAGMA table_info(import_songs)')}
-    for name, kind in (('track', 'INTEGER'), ('disc', 'INTEGER'), ('cover', 'TEXT'), ('year', 'TEXT'), ('ms', 'INTEGER')):
+    for name, kind in (('track', 'INTEGER'), ('disc', 'INTEGER'), ('cover', 'TEXT'), ('year', 'TEXT'), ('ms', 'INTEGER'),
+                       ('credit', 'TEXT'), ('album_credit', 'TEXT')):
         if name not in have:
             conn.execute(f'ALTER TABLE import_songs ADD COLUMN {name} {kind}')
     return conn
@@ -62,10 +66,10 @@ def add(mbid: str, **f) -> bool:
     now = time.time()
     with closing(_connect()) as c, c:
         return c.execute(
-            'INSERT OR IGNORE INTO albums (mbid, artist, title, year, kind, cover, state, only, added_at, updated_at) '
-            'VALUES (?,?,?,?,?,?,?,?,?,?)',
+            'INSERT OR IGNORE INTO albums (mbid, artist, title, year, kind, cover, state, only, added_at, updated_at, credit) '
+            'VALUES (?,?,?,?,?,?,?,?,?,?,?)',
             (mbid, f['artist'], f['title'], f.get('year', ''), f.get('kind', ''), f.get('cover', ''), WANTED,
-             json.dumps(f.get('only') or []), now, now)
+             json.dumps(f.get('only') or []), now, now, f.get('credit') or '')
         ).rowcount > 0
 
 
@@ -162,9 +166,10 @@ def add_import(name: str, songs: List[dict]) -> int:
     with closing(_connect()) as c, c:
         iid = c.execute("INSERT INTO imports (name, state, added_at) VALUES (?, 'matched', ?)", (name, time.time())).lastrowid
         c.executemany("INSERT INTO import_songs (import_id, pos, title, artist, album, album_artist, isrc, track, disc, "
-                      "cover, year, ms, state) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,'matched')",
+                      "cover, year, ms, credit, album_credit, state) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,'matched')",
                       [(iid, n, s['title'], s['artist'], s['album'], s['album_artist'], s['isrc'],
-                        s.get('track'), s.get('disc'), s.get('cover'), s.get('year'), s.get('ms')) for n, s in enumerate(songs)])
+                        s.get('track'), s.get('disc'), s.get('cover'), s.get('year'), s.get('ms'), s.get('credit') or '',
+                        s.get('album_credit') or '') for n, s in enumerate(songs)])
     return iid
 
 

@@ -1039,3 +1039,54 @@ def test_usenet_holders_are_opened_first_even_without_debrid(db, monkeypatch):
     store.add('s2', artist='Eiffel 65', title='Blue', only=['Blue (Da Ba Dee) - Gabry Ponte Ice Pop Radio'])
     assert not worker.fetch_from_packs('s2', 'Eiffel 65', 'Blue (Da Ba Dee) - Gabry Ponte Ice Pop Radio')
     assert opened == ['u1', 'u2', 'u3']  # u0 did not have it last time; still no more than USENET_LOOKS
+
+
+def test_exportify_keeps_every_artist(tmp_path):
+    data = ('Track Name,Artist Name(s),Album Name,Album Artist Name(s),ISRC\n'
+            'Silence,"Marshmello, Khalid",Silence,"Marshmello, Khalid",USX\n'
+            'September,"Earth\\, Wind & Fire",September,"Earth\\, Wind & Fire",USY\n').encode()
+    songs = importer._songs(data, 'x.csv')
+    assert [(s['artist'], s['credit'], s['album_credit']) for s in songs] == [
+        ('Marshmello', 'Marshmello, Khalid', 'Marshmello, Khalid'),
+        ('Earth, Wind & Fire', 'Earth, Wind & Fire', 'Earth, Wind & Fire')]
+
+
+def test_the_import_files_credit_is_searched_and_matched(db, monkeypatch):
+    asked, tried = [], []
+
+    def search(a, b):
+        asked.append((a, b))
+        return [{'name': 'Marshmello Khalid-Silence-16BIT-WEBFLAC-2017-STASIAUDIO', 'bytes': 3e7, 'url': 'u', 'indexer': 'n'}]
+    search.__name__ = 'search_indexers'
+    monkeypatch.setattr(worker, 'unavailable', lambda: '')
+    monkeypatch.setattr(worker, '_debrid', lambda: None)
+    monkeypatch.setattr(worker, 'search_indexers', search)
+    monkeypatch.setattr(worker, '_submit', lambda c, m, r: tried.append(r['name']) or '')
+    monkeypatch.setattr(worker.catalog, 'details', lambda m: {'tracks': [], 'min_tracks': 1})
+    monkeypatch.setattr(worker.mounts, 'get', lambda: SimpleNamespace(usenet=lambda: True))
+    store.add('m1', artist='Marshmello', title='Silence', credit='Marshmello, Khalid')
+    worker._fetch('m1')
+    assert asked == [('Marshmello, Khalid', 'Silence')] and tried == ['Marshmello Khalid-Silence-16BIT-WEBFLAC-2017-STASIAUDIO']
+
+
+@pytest.mark.parametrize('title,base', [('Freaks - Radio Edit', 'Freaks'), ('Come and Get Your Love - Single Version', 'Come and Get Your Love'),
+                                        ('Song (Radio Edit)', 'Song'), ('Blue (Da Ba Dee) - Gabry Ponte Ice Pop Radio', ''),
+                                        ('Edit', '')])
+def test_edit_base(title, base):
+    assert match.edit_base(title) == base
+
+
+def test_other_recordings_never_pass_for_the_song():
+    files = ['/m/01. Redbone - Come And Get Your Love (Re-Recorded - 2024 Remaster).flac']
+    assert match.pick_exact(files, [{'title': 'Come and Get Your Love'}], 'Redbone') == {}
+    probed = [{'file': '/m/01.mp3', 'title': 'Freaks (Live)', 'ms': 200000}, {'file': '/m/02.mp3', 'title': 'Freaks (Original Mix)', 'ms': 270000}]
+    assert match.pick_tagged(probed, [{'title': 'Freaks', 'ms': 0}]) == {'Freaks': '/m/02.mp3'}
+
+
+def test_an_edit_falls_back_to_the_album_version(monkeypatch):
+    seen = []
+    monkeypatch.setattr(importer, '_direct', lambda songs: seen.append(('direct', songs[0]['title'], songs[0]['ms'])) or {})
+    monkeypatch.setattr(importer, '_single', lambda s: seen.append(('single', s['title'])) or ('a1', s['title']))
+    s = {'pos': 3, 'title': 'Freaks - Radio Edit', 'artist': 'Timmy Trumpet', 'ms': 180000, 'isrc': 'X'}
+    assert importer._album_version(s, 'Freaks') == ('a1', 'Freaks')
+    assert seen == [('direct', 'Freaks', 0), ('single', 'Freaks')]

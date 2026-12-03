@@ -228,8 +228,8 @@ def search_torrents(artist: str, album: str) -> List[dict]:
     return out
 
 
-def _queries(artist: str, title: str) -> List[tuple]:
-    first, short = match.primary_artist(artist), ' '.join(match.bare(title))
+def _queries(artist: str, title: str, first: str = '') -> List[tuple]:
+    first, short = first or match.primary_artist(artist), ' '.join(match.bare(title))
     out, seen = [], set()
     for q in ((artist, title), (first, title), (first, short)):
         key = tuple(match.normalize(' '.join(q)))
@@ -317,13 +317,15 @@ def _fetch(mbid: str) -> None:
         sources.insert(0 if cfg['source'] == 'debrid' else len(sources), search_torrents)
     # The first source's releases in the wanted quality, then everything: a second
     # search (time, indexer API hits) only when the first had nothing that works.
-    first = match.primary_artist(album['artist'])
+    # credit: every artist, when the import file named them; artist is then exactly the first ("Earth, Wind & Fire").
+    credit = album.get('credit') or album['artist']
+    first = album['artist'] if album.get('credit') else match.primary_artist(album['artist'])
     for n, search in enumerate(sources, 1):
         # The credit as the catalog spells it, then its first artist, then without "(...)" and "- X Remix":
         # releases name fewer guests and indexers want every word. Each wording only when the last found nothing.
-        for query in _queries(album['artist'], title):
+        for query in _queries(credit, title, first):
             results += search(*query)
-            found = match.rank(results, first, title, info['min_tracks'], cfg['quality'], tried, credit=album['artist'])
+            found = match.rank(results, first, title, info['min_tracks'], cfg['quality'], tried, credit=credit)
             if found:
                 break
         if n < len(sources) or not cfg.get('fallback', True):
