@@ -250,6 +250,7 @@ def request_album():
             only = list(dict.fromkeys(only + [song]))
         elif not song and not data.get('retry'):
             only = []
+        worker._useless.clear()  # asked for by hand: nothing is skipped
         # A release that is already on the mount is linked again, not fetched again.
         store.update(mbid, only=only, before=mine['only'], state=store.WANTED, error='', tried=[])
     asked = store.get(mbid)
@@ -378,6 +379,7 @@ def import_action(iid, action):
         if why:
             return _fail(why)
         if i['state'] == 'done':  # try the songs that could not be had again
+            worker._useless.clear()
             for state in ('failed', 'nomatch'):
                 store.set_songs(iid, [s['pos'] for s in store.import_songs(iid, state)], 'matched')
         # Paused while matching: some songs were not looked up yet.
