@@ -207,6 +207,14 @@ def by_isrc(isrc: str) -> List[str]:
     return _albums_with(f'isrc:{isrc}') if re.fullmatch(r'[A-Za-z0-9]{12}', isrc) else []
 
 
+def song_ms(isrc: str) -> int:
+    """The recording's length, 0 when unknown."""
+    if not re.fullmatch(r'[A-Za-z0-9]{12}', isrc or ''):
+        return 0
+    return _cached('ms:' + isrc, 86400, lambda: next((r['length'] for r in _mb('recording', query=f'isrc:{isrc}', limit=5).get('recordings', [])
+                                                      if r.get('length')), 0))
+
+
 def by_song(artist: str, title: str) -> List[str]:
     return _albums_with(f'recording:{_quote(title)} AND artist:{_quote(artist)} AND status:official')
 
