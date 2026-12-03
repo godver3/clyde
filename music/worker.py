@@ -217,9 +217,9 @@ def search_torrents(artist: str, album: str) -> List[dict]:
             for title, size, seeders, magnet, info_hash in rows:
                 if not (magnet or '').startswith('magnet:'):
                     magnet = f'magnet:?xt=urn:btih:{info_hash}' if info_hash else ''
-                if magnet and seeders:
+                if magnet:  # seeders do not matter: only what the debrid account has cached is kept
                     out.append({'name': html.unescape(title or '').replace('\xa0', ' ').strip(), 'bytes': int(size or 0),
-                                'magnet': magnet, 'seeders': seeders, 'indexer': name})
+                                'magnet': magnet, 'seeders': seeders or 0, 'indexer': name})
         except Exception as exc:
             logger.warning('%s: search failed (%s)', name, type(exc).__name__)
     return sorted(out, key=lambda r: -r['seeders'])
