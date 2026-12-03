@@ -31,6 +31,8 @@ def _connect() -> sqlite3.Connection:
     conn.execute('CREATE TABLE IF NOT EXISTS listings (hash TEXT PRIMARY KEY, paths TEXT)')  # audio files of torrents looked into
     conn.execute('''CREATE TABLE IF NOT EXISTS imports (
         id INTEGER PRIMARY KEY, name TEXT NOT NULL, state TEXT NOT NULL, error TEXT, plex_key TEXT, added_at REAL)''')
+    if 'kind' not in {r['name'] for r in conn.execute('PRAGMA table_info(imports)')}:
+        conn.execute("ALTER TABLE imports ADD COLUMN kind TEXT DEFAULT ''")  # 'requests': single songs, no playlist
     if 'jellyfin_key' not in {r['name'] for r in conn.execute('PRAGMA table_info(imports)')}:
         conn.execute('ALTER TABLE imports ADD COLUMN jellyfin_key TEXT')
     conn.execute('''CREATE TABLE IF NOT EXISTS import_songs (
@@ -137,6 +139,30 @@ def add_import(name: str, songs: List[dict]) -> int:
                       [(iid, n, s['title'], s['artist'], s['album'], s['album_artist'], s['isrc'],
                         s.get('track'), s.get('disc'), s.get('cover'), s.get('year'), s.get('ms')) for n, s in enumerate(songs)])
     return iid
+
+
+def add_request(song: dict) -> int:
+    """Put a song on the list of single requests; returns the list's id."""
+    with closing(_connect()) as c, c:
+        c.execute('BEGIN IMMEDIATE')
+        row = c.execute("SELECT id FROM imports WHERE kind='requests'").fetchone()
+        iid = row['id'] if row else c.execute(
+            "INSERT INTO imports (name, state, added_at, kind) VALUES ('Requested songs', 'done', ?, 'requests')", (time.time(),)).lastrowid
+        same = c.execute('SELECT pos FROM import_songs WHERE import_id=? AND lower(artist)=lower(?) AND lower(title)=lower(?)',
+                         (iid, song['artist'], song['title'])).fetchone()
+        if same:
+            c.execute("UPDATE import_songs SET state='matched' WHERE import_id=? AND pos=?", (iid, same['pos']))
+        else:
+            c.execute("INSERT INTO import_songs (import_id, pos, title, artist, album, album_artist, isrc, cover, year, state) SELECT ?, "
+                      "COALESCE(MAX(pos), -1) + 1, ?, ?, ?, '', '', ?, ?, 'matched' FROM import_songs WHERE import_id=?",
+                      (iid, song['title'], song['artist'], song.get('album') or '', song.get('cover') or '', song.get('year') or '', iid))
+        c.execute("UPDATE imports SET state='fetching', error='' WHERE id=?", (iid,))
+    return iid
+
+
+def requested() -> List[list]:
+    with closing(_connect()) as c:
+        return [list(r) for r in c.execute("SELECT s.artist, s.title, s.state FROM import_songs s JOIN imports i ON i.id = s.import_id WHERE i.kind='requests'")]
 
 
 def imports() -> List[dict]:

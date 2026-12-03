@@ -15,7 +15,6 @@ from routes.models import admin_required
 from utilities.settings import get_setting, set_setting
 
 music_bp = Blueprint('music', __name__)
-_resumed = False
 logger = logging.getLogger('music.page')  # music.log
 
 
@@ -25,19 +24,17 @@ def _only_when_enabled():
         abort(404)
 
 
-@music_bp.before_app_request
-def _resume_once():
-    """After a restart, the first request to Clyde (any page, the mount's link requests) picks up what was interrupted."""
-    global _resumed
-    if not _resumed:
-        _resumed = True
-        if os.path.exists(store._path()) and worker.enabled():  # no music.db: music is not used
-            threading.Thread(target=_resume, daemon=True, name='music-resume').start()
+@music_bp.record_once
+def _start_background(state):
+    threading.Thread(target=_resume, args=(30,), daemon=True, name='music-resume').start()
 
 
-def _resume():
+def _resume(wait=0):
+    """After a restart, pick up what was interrupted (once Clyde is up: the mount asks it for debrid links)."""
+    time.sleep(wait)
     try:
-        worker.resume()
+        if os.path.exists(store._path()) and worker.enabled():  # no music.db: music is not used
+            worker.resume()
     except Exception:
         logger.exception('resuming after the restart failed')
 
@@ -166,6 +163,12 @@ def discover(row):
             albums = catalog.charts()
         elif row == 'new':
             albums = catalog.new_releases()
+        elif row == 'songs':
+            albums = catalog.popular_songs()
+        elif row == 'singles':
+            albums = catalog.top_singles()
+        elif row == 'genre-songs' and request.args.get('q') in catalog.GENRES:
+            albums = catalog.genre_songs(request.args['q'])
         elif row == 'genre' and request.args.get('q') in catalog.GENRES:
             albums = catalog.genre(request.args['q'])
         elif row == 'search' and request.args.get('q', '').strip():
@@ -202,7 +205,7 @@ def album():
 @music_bp.route('/api/library')
 @admin_required
 def library():
-    return jsonify({'success': True, 'albums': store.all_albums(), 'settings': worker.settings(),
+    return jsonify({'success': True, 'albums': store.all_albums(), 'requested': store.requested(), 'settings': worker.settings(),
                     'unavailable': worker.unavailable()})
 
 
@@ -257,6 +260,21 @@ def request_album():
     logger.info('requested: %s - %s%s', asked['artist'], asked['title'], f' (song: {song})' if song else '')
     worker.start(mbid)
     return jsonify({'success': True, 'mbid': mbid})
+
+
+@music_bp.route('/api/request-song', methods=['POST'])
+@admin_required
+def request_song():
+    data = request.get_json(silent=True) or {}
+    song = {k: str(data.get(k) or '').strip()[:300] for k in ('artist', 'title', 'album', 'cover', 'year')}
+    if not song['artist'] or not song['title']:
+        return _fail('artist and title are needed')
+    why = worker.unavailable()
+    if why:
+        return _fail(why)
+    worker._useless.clear()  # asked for by hand: nothing is skipped
+    importer.request_song(song)
+    return jsonify({'success': True})
 
 
 @music_bp.route('/api/remove', methods=['POST'])

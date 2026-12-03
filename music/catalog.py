@@ -182,12 +182,34 @@ def artist(mbid: str) -> dict:
     return _cached('a:' + mbid, 86400, load)
 
 
-def _itunes(path: str) -> List[dict]:
-    entries = _get(f'https://itunes.apple.com/us/rss/topalbums/limit=50/{path}json')['feed'].get('entry') or []
-    return [{'mbid': '', 'artist': e['im:artist']['label'], 'title': e['im:name']['label'], 'kind': 'Album',
-             'year': e['im:releaseDate']['label'][:4], 'released': e['im:releaseDate']['label'][:10],
-             'cover': re.sub(r'/\d+x\d+bb', '/300x300bb', e['im:image'][-1]['label'])}
-            for e in (entries if isinstance(entries, list) else [entries])]
+def _itunes(path: str, what: str = 'topalbums') -> List[dict]:
+    entries = _get(f'https://itunes.apple.com/us/rss/{what}/limit={50 if what == "topalbums" else 100}/{path}json')['feed'].get('entry') or []
+    out = []
+    for e in entries if isinstance(entries, list) else [entries]:
+        released = (e.get('im:releaseDate') or {}).get('label', '')  # missing now and then
+        a = {'mbid': '', 'artist': e['im:artist']['label'], 'title': e['im:name']['label'], 'kind': 'Album', 'year': released[:4],
+             'released': released[:10], 'cover': re.sub(r'/\d+x\d+bb', '/300x300bb', e['im:image'][-1]['label'])}
+        if what == 'topsongs':
+            a.update(kind='Song', song=True, album=((e.get('im:collection') or {}).get('im:name') or {}).get('label', ''))
+        out.append(a)
+    return out
+
+
+def top_singles() -> List[dict]:
+    return _listed('singles', 6 * 3600, lambda: _itunes('', 'topsongs'))
+
+
+def popular_songs() -> List[dict]:
+    """The most played songs. This feed names no album; it is often slow, so the first time the singles stand in."""
+    def load():
+        feed = _get('https://rss.applemarketingtools.com/api/v2/us/music/most-played/100/songs.json')['feed']
+        return [{'mbid': '', 'artist': a['artistName'], 'title': a['name'], 'year': (a.get('releaseDate') or '')[:4], 'kind': 'Song', 'song': True,
+                 'album': '', 'cover': (a.get('artworkUrl100') or '').replace('100x100', '300x300')} for a in feed['results']]
+    return _listed('songs', 6 * 3600, load, quick=lambda: _itunes('', 'topsongs'))
+
+
+def genre_songs(name: str) -> List[dict]:
+    return _listed('gs:' + name, 6 * 3600, lambda: _itunes(f'genre={GENRES[name]}/', 'topsongs'))
 
 
 def genre(name: str) -> List[dict]:
