@@ -904,3 +904,14 @@ def test_itunes_songs_and_missing_dates(monkeypatch):
     a, b = catalog._itunes('', 'topsongs')
     assert (a['album'], a['year'], a['song'], a['cover']) == ('B', '', True, 'https://x/300x300bb.png') and (b['album'], b['year']) == ('', '2020')
     assert 'song' not in catalog._itunes('')[0]
+
+
+def test_song_files_ignore_format_tags_and_guests_before_the_dash():
+    found = ['/Marshmello Featuring Khalid - Silence [VBR0].mp3', '/Lupe Fiasco & Guy Sebastian - Battle Scars [Single 2012].mp3',
+             '/A - Song (Explicit) [320].mp3']
+    assert match.song_files(found[:1], 'Marshmello', 'Silence') == found[:1]
+    assert match.song_files(found[1:2], 'Lupe Fiasco', 'Battle Scars') == found[1:2]
+    assert match.song_files(found[2:], 'A', 'Song') == found[2:]
+    for other in ('/Marshmello, Khalid & Illenium - Silence (Remix).mp3', '/Lupe Fiasco - Battle Scars and Wounds.mp3', '/A - Song (Live) [320].mp3'):
+        assert match.song_files([other], other[1:].split(' ')[0].rstrip(','), 'Silence' if 'Silence' in other else
+                                'Battle Scars' if 'Scars' in other else 'Song') == []

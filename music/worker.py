@@ -503,7 +503,7 @@ def _start_download(p, album: dict) -> Optional[bool]:
         except Exception as exc:
             store.update(mbid, job_id='')
             if '429' in str(exc) or 'active' in str(exc).lower():
-                logger.info('%s - %s: the debrid service is busy, downloading later', artist, title)
+                logger.info('%s - %s: the debrid service is busy, downloading later (%s)', artist, title, str(exc)[:120])
                 return None
             logger.info('%s: %s', r['name'], exc)
             tid = None

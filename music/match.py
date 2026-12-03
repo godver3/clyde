@@ -77,9 +77,21 @@ def quality(release: str) -> str:
     return 'mp3'
 
 
+_TAG_WORD = re.compile(r'(19|20)\d\d|v\d|vbr\d?|\d{2,4}k(bps)?|\d{2}bit|\d{2,3}khz|\d{1,3}')
+
+
+def _tags(name: str) -> str:
+    """A file name without bracketed groups that only name the format or year: "Silence [VBR0]",
+    "Song [320]", "Song (Explicit)", "Song [Single 2012]". "(Live)" and "(Remix)" stay."""
+    def drop(m):
+        words = normalize(m.group(1))
+        return '' if words and all(w in _QUALIFIERS or _TAG_WORD.fullmatch(w) for w in words) else m.group(0)
+    return re.sub(r'\s*[\(\[]([^)\]]*)[\)\]]', drop, name).strip() or name
+
+
 def _stem(path: str) -> str:
     name = re.sub(r'\.\w+$', '', path.replace('\\', '/').rsplit('/', 1)[-1])
-    return re.sub(r'-other$', '', name)  # the mounts mark a release's small files that way
+    return _tags(re.sub(r'-other$', '', name))  # the mounts mark a release's small files that way
 
 
 def _best_format(files: List[str], hits: List[int]) -> List[int]:
@@ -113,9 +125,12 @@ def song_files(paths: List[str], artist: str, title: str, most: int = 5) -> List
     """The files of a big pack that can be this song, FLAC first. Each is judged by its own name (and, in a pack of
     several artists, must name the artist there or in its folders); tags and length decide between them later."""
     who, out = normalize(artist), []
+    guests = re.compile(r'^(\W*' + r'\W+'.join(map(re.escape, who)) + r')\s*(&|,|\b(and|x|with|vs)\b)[^-]*\s-\s', re.I) if who else None
     for p in paths:
         folder, _, name = p.replace('\\', '/').rpartition('/')
-        if pick_exact([p], [{'title': title, 'artist': artist}], '') and (
+        # "Artist & Guest - Song": the guest is not part of the song's name
+        bare_name = guests.sub(r'\1 - ', name.replace('_', ' ')) if guests else name
+        if pick_exact([f'{folder}/{bare_name}'], [{'title': title, 'artist': artist}], '') and (
                 _find(normalize(name.replace('_', ' ')), who) >= 0 or _find(normalize(folder.replace('_', ' ')), who) >= 0):
             out.append(p)
     return sorted(out, key=lambda p: not p.lower().endswith('.flac'))[:most]
