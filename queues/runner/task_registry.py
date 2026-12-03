@@ -53,7 +53,7 @@ class TaskSpec:
     controlled_by: str = ''           # settings location shown on the Automation page
     setting: Optional[Tuple[str, str]] = None  # on/off is this setting alone (toggle writes it)
     destructive: bool = False
-    executor: str = 'default'         # APScheduler pool: 'queue' or 'default'
+    executor: str = 'default'         # APScheduler pool: 'queue', 'repair' or 'default'
 
     def default_enabled(self, get_setting) -> bool:
         if self.kind == MANUAL:
@@ -222,8 +222,8 @@ _SPECS = [
 
     # Usenet & mount
     TaskSpec('task_nzb_health_check', 'Watch usenet downloads', 'usenet', 10, executor='queue'),
-    TaskSpec('task_nzb_playback_repair_completion', 'Finish playback repairs', 'usenet', 15),
-    TaskSpec('task_nzb_playback_cleanup_retry', 'Retry old-file cleanup after repairs', 'usenet', 20 * 60),
+    TaskSpec('task_nzb_playback_repair_completion', 'Finish playback repairs', 'usenet', 15, executor='repair'),
+    TaskSpec('task_nzb_playback_cleanup_retry', 'Retry old-file cleanup after repairs', 'usenet', 20 * 60, executor='repair'),
     # The broken-list watcher handles day-to-day NZB repairs. These scans retain
     # their legacy cadence when no repair window is configured. The windowed
     # scanner checks both protocols on one worker.

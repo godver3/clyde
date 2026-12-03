@@ -18,11 +18,13 @@ Upgrade types supported:
 """
 
 import functools
+import itertools
 import json
 import logging
 import re
 import threading
-from collections import defaultdict
+import time
+from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime
 from typing import Any, Dict, List, Optional, Tuple
@@ -492,9 +494,46 @@ def _setting_float(version_settings: Dict, key: str, unlimited: float) -> float:
         return unlimited
 
 
+def _item_label(title: str, season: Optional[int], episode: Optional[int]) -> str:
+    label = title or ''
+    if season is not None:
+        label += f' S{season}'
+        if episode is not None:
+            label += f'E{episode}'
+    return label
+
+
+# Scoring is pure Python, so more threads don't make it faster. With 100 of them, every
+# other thread also queued behind them for each log line it wrote, and scheduled jobs
+# ran minutes late.
+_SCORING_WORKERS = 2
+_SCORING_BATCH = 200
+_SCORING_PAUSE_SECONDS = 0.05
+
+
+def _run_scoring(jobs, network_workers: int, on_done) -> None:
+    """Run (needs_network, key, fn, args) jobs, a batch at a time with a short pause
+    between batches. Jobs that must ask Zilean themselves get their own, larger pool.
+    Calls on_done(key, future) for each finished job, on the calling thread.
+    """
+    jobs = iter(jobs)
+    with ThreadPoolExecutor(max_workers=_SCORING_WORKERS) as cpu_pool, \
+            ThreadPoolExecutor(max_workers=max(1, network_workers)) as network_pool:
+        while True:
+            batch = list(itertools.islice(jobs, _SCORING_BATCH))
+            if not batch:
+                return
+            futures = {(network_pool if needs_network else cpu_pool).submit(fn, *args): key
+                       for needs_network, key, fn, args in batch}
+            for future in as_completed(futures):
+                on_done(futures[future], future)
+            time.sleep(_SCORING_PAUSE_SECONDS)
+
+
 def _apply_version_hard_filters(candidates: List[Dict], version_settings: Dict,
                                 runtime_minutes: Optional[float] = None,
-                                pack_episodes: Optional[int] = None) -> List[Dict]:
+                                pack_episodes: Optional[int] = None,
+                                label: str = '') -> List[Dict]:
     """
     Apply hard gates from version settings to upgrade candidates.
 
@@ -563,6 +602,7 @@ def _apply_version_hard_filters(candidates: List[Dict], version_settings: Dict,
         return candidates
 
     kept = []
+    dropped: Counter = Counter()  # reason -> releases; logged once, not per release
     for r in candidates:
         title_str    = r.get('title', '') or ''
         filename_str = (r.get('additional_metadata') or {}).get('filename') or title_str
@@ -573,10 +613,7 @@ def _apply_version_hard_filters(candidates: List[Dict], version_settings: Dict,
         # 1. Resolution ceiling
         detected_res = (r.get('parsed_info') or {}).get('resolution', 'Unknown')
         if not resolution_filter(detected_res, max_resolution, resolution_wanted):
-            logger.debug(
-                f"[UPGRADE_HUB] Hard filter: resolution '{detected_res}' rejected "
-                f"(want {resolution_wanted} {max_resolution}) for '{title_str}'"
-            )
+            dropped[f"resolution {detected_res}"] += 1
             continue
 
         # 2. filter_out — hard reject on raw title/filename (pre-normalization)
@@ -584,9 +621,7 @@ def _apply_version_hard_filters(candidates: List[Dict], version_settings: Dict,
             rejected = False
             for pattern in filter_out_patterns:
                 if smart_search(pattern, title_str) or smart_search(pattern, filename_str):
-                    logger.debug(
-                        f"[UPGRADE_HUB] Hard filter: filter_out '{pattern}' matched '{title_str}'"
-                    )
+                    dropped[f"filter_out '{pattern}'"] += 1
                     rejected = True
                     break
             if rejected:
@@ -601,9 +636,7 @@ def _apply_version_hard_filters(candidates: List[Dict], version_settings: Dict,
                 for p in filter_in_patterns
             )
             if not matched:
-                logger.debug(
-                    f"[UPGRADE_HUB] Hard filter: no filter_in pattern matched '{title_str}'"
-                )
+                dropped['no filter_in match'] += 1
                 continue
 
         # 4. Size and bitrate limits (per episode for a season pack)
@@ -615,19 +648,13 @@ def _apply_version_hard_filters(candidates: List[Dict], version_settings: Dict,
             if pack_episodes and pack_episodes > 1:
                 item_size /= pack_episodes
             if size_limited and not (min_size_gb <= item_size <= max_size_gb):
-                logger.debug(
-                    f"[UPGRADE_HUB] Hard filter: size {item_size:.2f}GB outside "
-                    f"{min_size_gb}-{max_size_gb}GB for '{title_str}'"
-                )
+                dropped['size'] += 1
                 continue
             if bitrate_limited and item_size > 0:
                 from scraper.functions.file_processing import calculate_bitrate
                 mbps = calculate_bitrate(item_size, runtime) / 1000  # returns kbps, as in filter_results
                 if not (min_bitrate <= mbps <= max_bitrate):
-                    logger.debug(
-                        f"[UPGRADE_HUB] Hard filter: bitrate {mbps:.2f}Mbps outside "
-                        f"{min_bitrate}-{max_bitrate}Mbps for '{title_str}'"
-                    )
+                    dropped['bitrate'] += 1
                     continue
 
         # 5. Provider-scoped filters: block those providers for this release; drop it
@@ -638,12 +665,17 @@ def _apply_version_hard_filters(candidates: List[Dict], version_settings: Dict,
                 lambda pat: smart_search(pat, title_str) or smart_search(pat, filename_str))
             if _blocked:
                 if _adding_keys and _adding_keys <= _blocked:
-                    logger.debug(f"[UPGRADE_HUB] Hard filter: provider filters block every provider for '{title_str}'")
+                    dropped['provider filters'] += 1
                     continue
                 r['blocked_providers'] = sorted(_blocked)
 
         kept.append(r)
 
+    if dropped:
+        logger.debug(
+            f"[UPGRADE_HUB] Hard filters dropped {sum(dropped.values())} of {len(candidates)} "
+            f"release(s) for '{label}': " + ', '.join(f'{k} x{n}' for k, n in dropped.most_common())
+        )
     return kept
 
 
@@ -755,7 +787,8 @@ def _score_results_with_current(
     # preferred_filter_in / preferred_filter_out are scoring adjustments handled by
     # rank_result_key() and are intentionally not hard gates.
     candidates = _apply_version_hard_filters(list(candidates), version_settings,
-                                             runtime_minutes=runtime_minutes, pack_episodes=pack_episodes)
+                                             runtime_minutes=runtime_minutes, pack_episodes=pack_episodes,
+                                             label=_item_label(title, season, episode))
 
     # Reject candidates that are the same release as the current file.
     # Normalize by lowercasing and stripping non-alphanumeric chars so that
@@ -1779,9 +1812,8 @@ def scan_for_upgrades(max_workers: int = 20, scan_limit: Optional[int] = None,
             _scan_progress.update({'phase': 'scoring', 'done': 0, 'total': ep_pack_total})
             logger.info(f"[UPGRADE_HUB] Scoring {len(episodes)} episodes, "
                         f"{len(unique_seasons)} packs (CPU-only)…")
-            cpu_workers = min(100, ep_pack_total)
-            cpu_futures: Dict = {}
-            with ThreadPoolExecutor(max_workers=cpu_workers) as cpu_pool:
+
+            def _scoring_jobs():
                 for ep in episodes:
                     season = ep.get('season_number')
                     episode_num = ep.get('episode_number')
@@ -1792,10 +1824,9 @@ def scan_for_upgrades(max_workers: int = 20, scan_limit: Optional[int] = None,
                         pf = _filter_rest_cache_for_episode(rest_season_cache, ep['imdb_id'], season, episode_num)
                     else:
                         pf = None
-                    f = cpu_pool.submit(_scan_episode, ep, zilean_instance, zilean_settings,
-                                        threshold, default_version, None, pf, after_date,
-                                        _not_wanted_hashes)
-                    cpu_futures[f] = ('episode', ep)
+                    yield pf is None, ('episode', ep), _scan_episode, (
+                        ep, zilean_instance, zilean_settings, threshold, default_version,
+                        None, pf, after_date, _not_wanted_hashes)
 
                 for (imdb_id, season_num), eps in unique_seasons:
                     if show_prefetch is not None:
@@ -1805,29 +1836,29 @@ def scan_for_upgrades(max_workers: int = 20, scan_limit: Optional[int] = None,
                         pf = rest_season_cache.get((imdb_id, season_num))
                     else:
                         pf = None
-                    f = cpu_pool.submit(_scan_season_pack, imdb_id, season_num, eps,
-                                        zilean_instance, zilean_settings,
-                                        pack_threshold, default_version, None, pf, after_date,
-                                        _not_wanted_hashes)
-                    cpu_futures[f] = ('pack', (imdb_id, season_num))
+                    yield pf is None, ('pack', (imdb_id, season_num)), _scan_season_pack, (
+                        imdb_id, season_num, eps, zilean_instance, zilean_settings,
+                        pack_threshold, default_version, None, pf, after_date, _not_wanted_hashes)
 
-                for future in as_completed(cpu_futures):
-                    ftype, item = cpu_futures[future]
-                    try:
-                        r = future.result()
-                        if r:
-                            if ftype == 'pack':
-                                pack_candidates.append(r)
-                            else:
-                                upgrade_candidates.append(r)
-                    except Exception as e:
-                        if ftype == 'episode':
-                            errors.append(f"Ep '{item.get('title')}' S{item.get('season_number')}E{item.get('episode_number')}: {e}")
+            def _scoring_done(key, future):
+                ftype, item = key
+                try:
+                    r = future.result()
+                    if r:
+                        if ftype == 'pack':
+                            pack_candidates.append(r)
                         else:
-                            errors.append(f"Pack {item}: {e}")
-                    with _state_lock:
-                        _scan_progress['done'] = _scan_progress.get('done', 0) + 1
-                        _scan_progress['errors'] = len(errors)
+                            upgrade_candidates.append(r)
+                except Exception as e:
+                    if ftype == 'episode':
+                        errors.append(f"Ep '{item.get('title')}' S{item.get('season_number')}E{item.get('episode_number')}: {e}")
+                    else:
+                        errors.append(f"Pack {item}: {e}")
+                with _state_lock:
+                    _scan_progress['done'] = _scan_progress.get('done', 0) + 1
+                    _scan_progress['errors'] = len(errors)
+
+            _run_scoring(_scoring_jobs(), max_workers, _scoring_done)
 
         # ── Phase B: Scan movies (REST calls, I/O-bound) ──────────────────────
         # Separate phase so the ETA reflects only movie REST call speed.
