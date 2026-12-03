@@ -19,6 +19,8 @@
   <form id="ms-form">
     <label>Plex music library <select id="ms-plex"><option value="">Not linked</option></select>
       <small id="ms-hint">Saving adds the music folder to this library if it is not in it yet.</small></label>
+    <label id="ms-jelly-row" hidden>Jellyfin / Emby music library <select id="ms-jelly"><option value="">Not linked</option></select>
+      <small>For Finamp and other Jellyfin music apps. Saving adds the music folder to this library too.</small></label>
     <label>Music folder <input type="text" id="ms-path" list="ms-folders" placeholder="/mnt/symlinked/Music"><datalist id="ms-folders"></datalist>
       <small>Albums are linked here as Artist/Album. Clyde and Plex must see this folder, and the mount, at the same path.</small></label>
     <label>Quality <select id="ms-quality"><option value="flac">FLAC</option><option value="hires">24-bit FLAC</option><option value="mp3">MP3</option></select></label>

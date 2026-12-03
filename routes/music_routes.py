@@ -9,7 +9,7 @@ import uuid
 
 from flask import Blueprint, abort, jsonify, render_template, request
 
-from music import catalog, importer, store, worker
+from music import catalog, importer, jellyfin, store, worker
 from routes.models import admin_required
 from utilities.settings import set_setting
 
@@ -271,6 +271,17 @@ def plex_libraries():
         {'key': str(s.key), 'title': s.title, 'folders': s.locations} for s in sections]})
 
 
+@music_bp.route('/api/jellyfin-libraries')
+@admin_required
+def jellyfin_libraries():
+    if not jellyfin.enabled():
+        return jsonify({'success': True, 'enabled': False, 'libraries': []})
+    try:
+        return jsonify({'success': True, 'enabled': True, 'libraries': jellyfin.libraries()})
+    except Exception as exc:
+        return _fail(f'Jellyfin did not answer ({type(exc).__name__}).', 502)
+
+
 @music_bp.route('/api/settings', methods=['POST'])
 @admin_required
 def save_settings():
@@ -293,6 +304,18 @@ def save_settings():
         except Exception as exc:
             logger.warning('linking the Plex library failed: %s', type(exc).__name__)
             return _fail(f'Plex refused the change ({type(exc).__name__}). Plex must see the same folder as Clyde.')
+    jelly = str(data.get('jellyfin_library') or '')
+    if jelly:
+        if not path:
+            return _fail('Choose a music folder for the Jellyfin library.')
+        try:
+            jelly = jellyfin.link_library(jelly, path)
+        except ValueError as exc:
+            return _fail(str(exc))
+        except Exception as exc:
+            logger.warning('linking the Jellyfin library failed: %s', type(exc).__name__)
+            return _fail(f'Jellyfin refused the change ({type(exc).__name__}). It must see the same folder as Clyde.')
+    set_setting(worker.SECTION, 'jellyfin_library', jelly)
     set_setting(worker.SECTION, 'plex_library', library)
     set_setting(worker.SECTION, 'fallback', bool(data.get('fallback', True)))
     set_setting(worker.SECTION, 'source', data['source'])

@@ -17,7 +17,7 @@ import zipfile
 from concurrent.futures import ThreadPoolExecutor
 from typing import Dict, List
 
-from music import catalog, match, store, worker
+from music import catalog, jellyfin, match, store, worker
 
 logger = logging.getLogger(__name__)
 MAX_FILE = 20 * 1024 * 1024
@@ -279,7 +279,7 @@ def _add(mbid: str, titles: List[str]) -> set:
 
 
 def build_playlist(iid: int) -> bool:
-    """Create or refresh the playlist in Plex. True when every song in the library is on it."""
+    """Create or refresh the playlist on Plex and Jellyfin. True when every song in the library is on it."""
     with _playlist_lock:
         return _build_playlist(iid)
 
@@ -294,6 +294,20 @@ def _build_playlist(iid: int) -> bool:
             want.append(path)
     if not want:
         return True
+    done = _plex_playlist(iid, i, want) if worker.plex_configured() else True
+    if jellyfin.enabled():
+        try:
+            key, complete = jellyfin.playlist(i['name'], want, i.get('jellyfin_key') or '', worker.settings()['library_path'])
+            if key != (i.get('jellyfin_key') or ''):
+                store.set_import(iid, jellyfin_key=key)
+            done = done and complete
+        except Exception as exc:
+            logger.warning('Jellyfin playlist %s failed: %s', i['name'], type(exc).__name__)
+            done = False
+    return done
+
+
+def _plex_playlist(iid: int, i: dict, want: List[str]) -> bool:
     try:
         plex, tracks = worker.plex_tracks(worker.settings()['library_path'])
         by_file = {p.file: t for t in tracks for m in t.media for p in m.parts}

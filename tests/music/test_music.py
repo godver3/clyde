@@ -208,6 +208,7 @@ def test_forget_in_plex_deletes_only_gone_tracks_of_this_album(tmp_path, monkeyp
     def track(*files):
         return N(media=[N(parts=[N(file=f) for f in files])], delete=lambda: deleted.append(files))
     gone, other = str(tmp_path / 'gone.flac'), str(tmp_path / 'other.flac')
+    monkeypatch.setattr(worker, 'plex_configured', lambda: True)
     monkeypatch.setattr(worker, 'plex_tracks', lambda root: (None, [track(gone), track(str(there)), track(other), track(gone, other)]))
     worker.forget_in_plex({gone, str(there)})
     assert deleted == [(gone,)]
