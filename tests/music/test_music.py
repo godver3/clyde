@@ -31,6 +31,9 @@ from music import importer, match, store, worker
     ('Ed Sheeran-Divide-Deluxe Edition-CD-FLAC-2017-PERFECT', 'Ed Sheeran', '÷', True),
     ('Ed Sheeran-No.6 Collaborations Project-24BIT-WEB-FLAC-2019-TVRf', 'Ed Sheeran', '÷', False),
     ('Alok And Ava Max - Car Keys Ayla Extended Mix-SINGLE-WEB-2023-FMC', 'Alok', 'Car Keys', False),
+    ('(Thrash Metal) [16/44] [WEB] Metallica - Death Magnetic - 2008, FLAC (tracks+.cue), lossless', 'Metallica', 'Death Magnetic', True),
+    ('(Electronic-Dance, House) Avicii - Stories - 2015, FLAC, LossLess', 'Avicii', 'Stories', True),
+    ('(Rock) VA - The Metallica Blacklist (4 CD) - 2021, MP3', 'Metallica', 'Metallica', False),
     ('Weezer-Weezer-CD-FLAC-1994-GRP', 'Weezer', 'Weezer', True),
     ('Weezer-Pinkerton-CD-FLAC-1996-GRP', 'Weezer', 'Weezer', False),
     ('Beyonce-Lemonade-WEB-2016-GRP', 'Beyoncé', 'Lemonade', True),
@@ -662,3 +665,11 @@ def test_song_length_is_the_middle_one(monkeypatch):
     catalog._cache.clear()
     monkeypatch.setattr(catalog, '_mb', lambda *a, **k: {'recordings': [{'length': 247000}, {'length': 206000}, {}, {'length': 246000}]})
     assert catalog.song_ms('SEUM71301326') == 246000 and catalog.song_ms('') == 0
+
+
+def test_torrents_without_seeders_are_kept(monkeypatch):
+    rows = [{'Title': 'A - B', 'Size': 1, 'Seeders': n, 'InfoHash': 'h' * 40} for n in (0, None, 5)] + [{'Title': 'no link', 'Seeders': 9}]
+    monkeypatch.setattr(worker, 'get_setting', lambda *a: {'Jackett_1': {'type': 'Jackett', 'enabled': True, 'url': 'http://j', 'api': 'k'}})
+    from routes import api_tracker
+    monkeypatch.setattr(api_tracker.api, 'get', lambda *a, **k: SimpleNamespace(json=lambda: {'Results': rows}))
+    assert [r['seeders'] for r in worker.search_torrents('A', 'B')] == [5, 0, 0]

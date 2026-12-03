@@ -36,6 +36,10 @@ def _find(hay: List[str], needle: List[str], start: int = 0) -> int:
 
 
 def matches(release: str, artist: str, album: str) -> bool:
+    # RuTracker: "(Thrash Metal) [16/44] [WEB] Artist - Album - 2008, FLAC". Only when the artist is named after it.
+    rest = re.sub(r'^(\s*(\([^)]*\)|\[[^\]]*\]))+\s*(?=\S)', '', release or '')
+    if _find(normalize(rest), normalize(artist)) >= 0:
+        release = rest
     words, a, b = normalize(release), normalize(artist), normalize(album)
     if not a or not b or _VIDEO.search(' '.join(words)):
         return False
