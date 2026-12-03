@@ -33,6 +33,7 @@
 .mu-modal{position:fixed;inset:0;z-index:2000;background:rgba(0,0,0,.7);display:flex;align-items:center;justify-content:center;padding:12px}
 .mu-box{background:#1e1e1e;color:#ddd;border:1px solid #333;border-radius:10px;width:100%;max-width:680px;max-height:85vh;overflow:auto;padding:16px}
 .mu-head{display:flex;gap:14px;align-items:flex-start}.mu-head .mu-cover{width:130px;flex:none}
+a.mu-chip{text-decoration:none}.mu-link{color:#7fb0ff}
 .mu-head h3{margin:0 0 4px}.mu-muted{color:#999}
 .mu-acts{display:flex;gap:8px;margin-top:10px;flex-wrap:wrap}
 .mu-tracks{list-style:none;margin:14px 0 0;padding:0}
@@ -46,10 +47,10 @@
 </style>
 {% endblock %}
 {% block content %}
-<div class="mu" data-page="{{ page }}">
+<div class="mu" data-page="{{ page }}" data-artist="{{ artist|default('') }}">
   <div class="mu-top">
-    <h2>Music {{ page|title }}</h2>
-    <input class="mu-search" id="mu-q" type="search" placeholder="{{ 'Filter your music' if page == 'library' else 'Search albums or artists' }}" autocomplete="off">
+    <h2 id="mu-title">Music {{ page|title }}</h2>
+    <input class="mu-search" id="mu-q" type="search" placeholder="{{ {'library': 'Filter your music', 'artist': 'Filter this artist'}.get(page, 'Search albums or artists') }}" autocomplete="off">
   </div>
   <div class="mu-warn" id="mu-warn" hidden></div>
   {% if page == 'discover' %}
@@ -57,6 +58,15 @@
     <button class="mu-chip on" data-row="charts">Top albums</button>
     <button class="mu-chip" data-row="new">New releases</button>
     {% for g in genres %}<button class="mu-chip" data-row="genre" data-q="{{ g }}">{{ g|title }}</button>{% endfor %}
+  </div>
+  <div id="mu-artists" class="mu-chips" hidden></div>
+  {% elif page == 'artist' %}
+  <p class="mu-muted" id="mu-about"></p>
+  <div class="mu-chips">
+    <button class="mu-chip on" data-group="album">Albums</button>
+    <button class="mu-chip" data-group="ep">EPs</button>
+    <button class="mu-chip" data-group="single">Singles</button>
+    <button class="mu-chip" data-group="other">Live, compilations and more</button>
   </div>
   {% else %}
   <form id="mu-set" class="mu-set">

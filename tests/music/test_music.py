@@ -196,3 +196,22 @@ def test_link_library_adds_the_folder_only_when_missing(monkeypatch):
     assert worker.link_library('7', '/m/Music2') == '7' and added == ['/m/Music2']
     with pytest.raises(ValueError):
         worker.link_library('8', '/m/Music')
+
+
+def test_artist_pages_and_groups(monkeypatch):
+    from music import catalog
+    calls = []
+
+    def mb(path, **params):
+        calls.append((path, params.get('offset')))
+        if path.startswith('artist/'):
+            return {'name': 'A', 'type': 'Group', 'area': {'name': 'X'}, 'life-span': {'begin': '1988-01'}}
+        n = params['offset']
+        return {'release-group-count': 101, 'release-groups': [
+            {'id': f'g{n}', 'title': 'T', 'primary-type': 'Album', 'first-release-date': f'200{n // 100}',
+             'secondary-types': ['Live'] if n else [], 'artist-credit': [{'name': 'A', 'artist': {'id': 'a1'}}]}]}
+    monkeypatch.setattr(catalog, '_mb', mb)
+    catalog._cache.clear()
+    a = catalog.artist('a1')
+    assert a['about'] == 'Group · X · 1988' and calls == [('artist/a1', None), ('release-group', 0), ('release-group', 100)]
+    assert [(x['mbid'], x['group'], x['artist_mbid']) for x in a['albums']] == [('g100', 'other', 'a1'), ('g0', 'album', 'a1')]
