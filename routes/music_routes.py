@@ -1,9 +1,13 @@
 """Music page: discover and library. Playback is left to Plex / Plexamp."""
 
+import gzip
 import logging
 import os
+import threading
+import time
+import uuid
 
-from flask import Blueprint, abort, jsonify, render_template, request, send_file
+from flask import Blueprint, abort, jsonify, render_template, request
 
 from music import catalog, importer, store, worker
 from routes.models import admin_required
@@ -12,6 +16,23 @@ from utilities.settings import set_setting
 music_bp = Blueprint('music', __name__)
 _resumed = False
 logger = logging.getLogger('music.page')  # music.log
+
+
+@music_bp.before_app_request
+def _resume_once():
+    """After a restart, the first request to Clyde (any page, the mount's link requests) picks up what was interrupted."""
+    global _resumed
+    if not _resumed:
+        _resumed = True
+        if os.path.exists(store._path()):  # no music.db: music is not used
+            threading.Thread(target=_resume, daemon=True, name='music-resume').start()
+
+
+def _resume():
+    try:
+        worker.resume()
+    except Exception:
+        logger.exception('resuming after the restart failed')
 
 
 def _fail(message, code=400):
@@ -77,18 +98,57 @@ def logs_page():
     return render_template('music_logs.html')
 
 
+def _log_lines(count: int, level: str = 'ALL') -> list:
+    """The newest lines of music.log and its rotated copies, oldest first."""
+    path = os.path.join(os.environ.get('USER_LOGS', '/user/logs'), 'music.log')
+    out = []
+    for p in (path, f'{path}.1', f'{path}.2'):
+        if len(out) >= count or not os.path.exists(p):
+            break
+        with open(p, encoding='utf-8', errors='replace') as f:
+            out = [x.rstrip('\n') for x in f if x.strip() and (level == 'ALL' or f'| {level} |' in x)] + out
+    return out[-count:]
+
+
 @music_bp.route('/api/logs')
 @admin_required
 def logs():
-    path = os.path.join(os.environ.get('USER_LOGS', '/user/logs'), 'music.log')
-    if request.args.get('download'):
-        return send_file(path, as_attachment=True, download_name='music.log') if os.path.exists(path) else _fail('No log yet.', 404)
+    """music.log in the shape logs_page.js polls (like the mount log)."""
+    lines = _log_lines(max(1, min(request.args.get('lines', 1000, type=int), 10000)), request.args.get('level', 'all').upper())
+    resp = jsonify({'success': True, 'lines': lines, 'total': len(lines)})
+    resp.headers['Cache-Control'] = 'no-store'
+    return resp
+
+
+@music_bp.route('/api/logs/share', methods=['POST'])
+@admin_required
+def share_logs():
+    """Upload music.log; the Logs page's status endpoint reports on the task."""
+    from routes.log_viewer_routes import upload_tasks
+    task_id = str(uuid.uuid4())
+    upload_tasks[task_id] = {'status': 'collecting', 'progress': 10, 'url': None, 'error': None,
+                             'message': 'Collecting music logs...', 'timestamp': time.time()}
+    threading.Thread(target=_upload_log, args=(task_id,), daemon=True).start()
+    return jsonify({'success': True, 'task_id': task_id, 'message': 'Music log upload started in background'})
+
+
+def _upload_log(task_id):
+    from routes.log_viewer_routes import upload_tasks, upload_to_paste_cnet
+    from utilities.log_redaction import scrub
+    task = upload_tasks[task_id]
     try:
-        with open(path, encoding='utf-8', errors='replace') as f:
-            lines = [x.rstrip('\n') for x in f if x.strip()][-2000:]
-    except FileNotFoundError:
-        lines = []
-    return jsonify({'success': True, 'lines': lines})
+        lines = [scrub(x) for x in _log_lines(200000)]
+        if not lines:
+            raise ValueError('nothing logged yet')
+        task.update({'status': 'uploading_to_pastebin', 'progress': 50, 'message': 'Uploading music logs...'})
+        url = upload_to_paste_cnet(gzip.compress('\n'.join(lines).encode('utf-8')), task_id, filename='music.log.gz')
+        if not url:
+            raise ValueError('paste.c-net.org returned no link')
+        task.update({'status': 'completed', 'progress': 100, 'url': url, 'message': 'Music logs uploaded'})
+    except Exception as exc:
+        logger.warning('sharing the log failed: %s', exc)
+        task.update({'status': 'failed', 'error': f'Music log upload failed: {exc}', 'message': 'Failed: music log upload error.'})
+    task['timestamp'] = time.time()
 
 
 @music_bp.route('/api/discover/<row>')
@@ -135,10 +195,6 @@ def album():
 @music_bp.route('/api/library')
 @admin_required
 def library():
-    global _resumed
-    if not _resumed:
-        _resumed = True
-        worker.resume()
     return jsonify({'success': True, 'albums': store.all_albums(), 'settings': worker.settings(),
                     'unavailable': worker.unavailable()})
 
@@ -250,10 +306,6 @@ def save_settings():
 @music_bp.route('/api/imports')
 @admin_required
 def imports():
-    global _resumed
-    if not _resumed:
-        _resumed = True
-        worker.resume()
     return jsonify({'success': True, 'imports': store.imports(), 'unavailable': worker.unavailable()})
 
 
