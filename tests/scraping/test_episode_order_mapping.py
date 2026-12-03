@@ -276,6 +276,20 @@ class EpisodeTitleTests(unittest.TestCase):
             with self.subTest(name):
                 self.assertEqual(titles.other_episode(name, (1, 6)), expected)
 
+    def test_wanted_title_spelled_differently_and_one_word_titles(self):
+        titles = eom.EpisodeTitles([((1, 14), 'The Reunion'), ((2, 15), 'The Most Deserving'), ((2, 14), 'Enough Is Enough'),
+                                    ((8, 16), 'The Sole Surviving All-Star'), ((8, 17), 'All-Stars Reunion'),
+                                    ((11, 13), 'Lois Kills Stewie'), ((11, 14), 'Thunder Storms & Sacrifice'),
+                                    ((11, 15), 'Stewie Kills Lois')])
+        for name, wanted, expected in (
+                ('S02E15-The Reunion.avi', (2, 15), None),                        # one real word, another season's
+                ('S11E14-Thunder Storm & Sacrifice + The Reunion.avi', (11, 14), None),
+                ('Survivor.S08E17.the.sole.surviving.all-star.and.reunion.DVDRIP', (8, 17), None),
+                ('S11E15-Lois Kills Stewie.avi', (11, 15), (11, 13)),             # same words, other order
+                ('S02E15-Enough Is Enough.avi', (2, 15), (2, 14))):
+            with self.subTest(name):
+                self.assertEqual(titles.other_episode(name, wanted), expected)
+
 
 class RealReleaseTests(unittest.TestCase):
     """Real release names whose episode is known (12-03): how many the aired

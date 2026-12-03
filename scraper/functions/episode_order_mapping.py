@@ -13,6 +13,7 @@ import re
 import threading
 import time
 import unicodedata
+from difflib import SequenceMatcher
 from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 
 Position = Tuple[int, int]
@@ -112,6 +113,22 @@ _TAG_WORDS = {'final', 'uncut', 'extended', 'unrated', 'remastered', 'complete',
               'italian', 'spanish', 'english', 'japanese', 'russian', 'korean', 'hindi', 'nordic', 'part', 'episode', 'chapter'}
 
 
+def _says_title(words: List[str], title: List[str]) -> bool:
+    """Whether a release name's words hold a title's, filler aside, in order, give or
+    take a letter: "Thunder Storm & Sacrifice + The Reunion" is "Thunder Storms & Sacrifice"."""
+    key = [w for w in title if w not in _FILLER]
+    rest = iter(words)
+    return len(key) >= 2 and all(
+        any(w == k or (min(len(w), len(k)) >= 4 and SequenceMatcher(None, w, k).ratio() >= 0.85) for w in rest)
+        for k in key)
+
+
+def _long_title(words: List[str]) -> bool:
+    """Titles that identify an episode wherever they're found. "The Reunion" has one
+    real word, so it's treated as a short title."""
+    return _title_usable(words) and sum(w not in _FILLER for w in words) >= 2
+
+
 class EpisodeTitles:
     """A show's episodes by the titles release names give them.
 
@@ -128,7 +145,7 @@ class EpisodeTitles:
         for pos, title in titles:
             words = _words(title)
             if (words and words not in self._titles.setdefault(pos, [])
-                    and (_title_usable(words) or self._short_title(words))
+                    and (_long_title(words) or self._short_title(words))
                     and not any(_contains(n, words) for n in names)):
                 self._titles[pos].append(words)
 
@@ -143,7 +160,7 @@ class EpisodeTitles:
         its episodes: Big Brother's "Nominations" turns up in every season."""
         words = _title_part(name)
         def named(pos: Position, t: List[str]) -> bool:
-            if _title_usable(t):
+            if _long_title(t):
                 return _contains(words, t)
             return season in (None, pos[0]) and words[:len(t)] == t and (len(words) == len(t) or bool(_TECH_WORD_RE.fullmatch(words[len(t)])))
 
@@ -158,9 +175,13 @@ class EpisodeTitles:
         None when it names none, or a title the wanted one starts with or
         extends ("Winter Falls" / "Winter Falls (2)": releases write "Part 2"),
         or one the wanted title says in full: 24's "Day 6: 5:00 P.M. - 6:00 P.M."
-        is released as "5:00 P.M. - 6:00 P.M.", a season 1 title."""
+        is released as "5:00 P.M. - 6:00 P.M.", a season 1 title. Nor when the
+        name also says the wanted title, spelled a little differently."""
         named = self.named_in(name, wanted[0])
         if not named or wanted in named:
+            return None
+        words = _title_part(name)
+        if any(_says_title(words, t) for t in self._titles.get(wanted, ())):
             return None
         for pos in named:
             for a in self._titles[pos]:
