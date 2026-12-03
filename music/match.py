@@ -270,19 +270,32 @@ def bare(title: str) -> List[str]:
 
 
 _SAME = re.compile(r'\b(feat|ft|featuring|with|remaster(ed)?|explicit|clean|mono|stereo|album version|single version|'
-                   r'deluxe|bonus|expanded|anniversary|edition)\b', re.I)
+                   r'original mix|deluxe|bonus|expanded|anniversary|edition)\b', re.I)
+# Never "the same" even beside such words: "(Re-Recorded - 2024 Remaster)" is another recording.
+_OTHER = re.compile(r'\b(re-?record(ed|ing)?|live|remix|acoustic|instrumental|karaoke|demo|cover|sped up|slowed)\b', re.I)
 
 
 def plain(title: str, file_name: bool = False) -> str:
     """The title without additions that do not make it another recording or album: "(feat. X)",
     "- 2017 Remaster", "(Deluxe Edition)", "- EP". "(Live)" and "(X Remix)" stay."""
-    t = re.sub(r'\s*[\(\[]([^)\]]*)[\)\]]', lambda m: '' if _SAME.search(m.group(1)) else m.group(0), title or '')
+    t = re.sub(r'\s*[\(\[]([^)\]]*)[\)\]]', lambda m: '' if _SAME.search(m.group(1)) and not _OTHER.search(m.group(1))
+               else m.group(0), title or '')
     # After a dash: in a file name the last part is usually the song itself ("Artist - Song ft X").
     same = re.compile(r'^\s*((\d{4}\s+)?(digital(ly)?\s+)?remaster(ed)?\b)' if file_name else
                       r'^\s*(feat|ft|featuring|with)\b|^(?!.*\b(feat|ft|with)\b).*' + _SAME.pattern, re.I)
     t = re.sub(r'\s+-\s+([^-]*)$', lambda m: '' if same.search(m.group(1)) or m.group(1).strip().lower() in ('ep', 'single')
                else m.group(0), t)
     return t.strip() or (title or '')
+
+
+_EDIT = re.compile(r'^(.*?)\s*(?:-\s*|[\(\[]\s*)(radio edit|radio mix|radio version|single version|single edit|edit|'
+                   r'short version|7" version|clean edit)\s*[\)\]]?\s*$', re.I)
+
+
+def edit_base(title: str) -> str:
+    """The title without an edit's mark ("Freaks - Radio Edit" -> "Freaks"); '' when it is not an edit."""
+    m = _EDIT.match(title or '')
+    return m.group(1).strip() if m and m.group(1).strip() else ''
 
 
 def pick_exact(files: List[str], songs: List[dict], context: str) -> dict:

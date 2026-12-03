@@ -41,6 +41,11 @@ def _first(names: str, net: bool) -> str:
     return re.split(';' if net else r'(?<!\\),\s', names or '')[0].replace('\\,', ',').strip()
 
 
+def _all(names: str, net: bool) -> str:
+    """Every artist, as "A, B, C" (match.primary_artist takes the first back)."""
+    return ', '.join(n.replace('\\,', ',').strip() for n in re.split(';' if net else r'(?<!\\),\s', names or '') if n.strip())
+
+
 def _int(text: str) -> int:
     return int(text) if text.isdigit() else 0
 
@@ -59,6 +64,7 @@ def _songs(data: bytes, name: str) -> List[dict]:
     for row in rows:
         s = {'title': get(row, 'track name'), 'artist': _first(get(row, 'artist name(s)'), net), 'album': get(row, 'album name'),
              'album_artist': _first(get(row, 'album artist name(s)'), net), 'isrc': get(row, 'isrc'),
+             'credit': _all(get(row, 'artist name(s)'), net), 'album_credit': _all(get(row, 'album artist name(s)'), net),
              'track': _int(get(row, 'track number')),
              'ms': _int(get(row, 'track duration (ms)') or get(row, 'duration (ms)')), 'disc': _int(get(row, 'disc number')),
              'cover': get(row, 'album image url'),
@@ -181,7 +187,7 @@ def _direct(songs: List[dict]) -> Dict[int, tuple]:
     mine = store.get(aid)
     if not mine:
         store.add(aid, artist=artist, title=s['album'], year=s['year'] or '', cover=s['cover'] or '',
-                  only=[t['title'] for t in tracks])
+                  only=[t['title'] for t in tracks], credit=s.get('album_credit') or '')
         store.update(aid, tracks=tracks)
         worker.fetch_now(aid)
     else:
@@ -208,7 +214,8 @@ def _single(s: dict) -> tuple:
     title = match.plain(s['title'])
     if match.normalize(title) == match.normalize(match.plain(s['album'] or '')):
         return '', ''  # that was the album search
-    return _direct([{**s, 'album': title, 'album_artist': s['artist'], 'track': 0}]).get(s['pos'], ('', ''))
+    return _direct([{**s, 'album': title, 'album_artist': s['artist'], 'album_credit': s.get('credit') or '', 'track': 0}]
+                   ).get(s['pos'], ('', ''))
 
 
 def _year(s: dict) -> str:
@@ -227,7 +234,8 @@ def _song_album(s: dict) -> tuple:
     if title in _in_library(aid):
         return aid, title
     store.delete(aid)
-    store.add(aid, artist=artist, title=title, year=s['year'] or '', cover=s['cover'] or '', kind='Song', only=[title])
+    store.add(aid, artist=artist, title=title, year=s['year'] or '', cover=s['cover'] or '', kind='Song', only=[title],
+              credit=s.get('credit') or '')
     store.update(aid, tracks=[{'title': title, 'n': 0, 'disc': 0, 'artist': artist, 'ms': _ms(s)}], state=store.WORKING)
     return aid, title
 
@@ -239,6 +247,18 @@ def _from_packs(s: dict) -> tuple:
         return aid, title
     store.delete(aid)
     return '', ''
+
+
+def _album_version(s: dict, base: str) -> tuple:
+    """The song's album version when its edit ("- Radio Edit", "- Single Version") is nowhere: the same searches with
+    the plain title. Its length is not known, so none is checked; live, remixed and re-recorded files never match."""
+    plain = {**s, 'title': base, 'ms': 0, 'isrc': ''}
+    got = _direct([plain]).get(s['pos']) or _single(plain)
+    if not (got and got[0]):
+        got = _from_packs(plain)
+    if got and got[0]:
+        logger.info('%s - %s: not found as such, the album version %s is in', s['artist'], s['title'], base)
+    return got if got and got[0] else ('', '')
 
 
 def _download(s: dict) -> bool:
@@ -316,6 +336,9 @@ def _get_songs(iid: int, songs: List[dict]) -> None:
                 ok = False
         if not ok:
             mbid, song = _from_packs(s)
+            ok = bool(mbid)
+        if not ok and (base := match.edit_base(s['title'])):
+            mbid, song = _album_version(s, base)
             ok = bool(mbid)
         if ok:
             store.set_songs(iid, [s['pos']], 'ready', mbid, song)
