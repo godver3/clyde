@@ -579,6 +579,16 @@ def test_pick_tagged_uses_title_and_length():
     assert pick('Demons - Live London Sessions', 240000) is None and pick('Demons') == 'e.flac' and pick('Demons', 240000) is None
 
 
+def test_pick_tagged_forgives_spelling_only_with_the_right_length():
+    p = [{'file': 'a', 'title': 'Ooh Aah', 'ms': 252000}, {'file': 'b', 'title': 'Runnin', 'ms': 240000}]
+    assert match.pick_tagged(p, [{'title': 'Ooh Ahh (My Life Be Like) [feat. Tobymac]', 'ms': 251000}]) != {}
+    for ms in (0, 270000):
+        assert match.pick_tagged(p, [{'title': 'Ooh Ahh', 'ms': ms}]) == {}
+    assert match.plain('Artist - Song ft X', file_name=True) == 'Artist - Song ft X' and match.plain('Song - feat. X') == 'Song'
+    assert match.plain('Nas - Deluxe Love', file_name=True) == 'Nas - Deluxe Love' and match.plain('A - S - 2017 Remaster', file_name=True) == 'A - S'
+    assert match.plain('Song - Deluxe Edition') == 'Song'
+
+
 def test_verify_drops_another_version_and_looks_inside_the_files(monkeypatch):
     tags = {'/1.flac': ('Song', 400000), '/2.flac': ('Song', 200000)}
     monkeypatch.setattr(worker, 'probe', lambda files: [{'file': f, 'title': tags[f][0], 'ms': tags[f][1]} for f in files])

@@ -2,6 +2,7 @@
 
 import re
 import unicodedata
+from difflib import SequenceMatcher
 from typing import List, Optional
 
 _VIDEO = re.compile(r'\b(x26[45]|h ?26[45]|hevc|xvid|dvdrip|bdrip|web ?rip|1080[pi]|2160p|720p|480p|dvd|mvid|epub|pdf|stems)\b')
@@ -116,6 +117,10 @@ def pick_tagged(probed: List[dict], songs: List[dict]) -> dict:
         hits = [p for p in probed if p['title'] and normalize(plain(p['title'])) == normalize(plain(s['title'])) and off(p) <= 15000]
         if not hits and ms:  # "Song - Radio Edit" is the album's "Song" when it is just as long
             hits = [p for p in probed if p['title'] and p['ms'] and bare(p['title']) == bare(s['title']) and off(p) <= 3000]
+        if not hits and ms:  # "Ooh Aah" is "Ooh Ahh (My Life Be Like)" when the length agrees too
+            want = ' '.join(bare(s['title']))
+            hits = [p for p in probed if p['title'] and p['ms'] and off(p) <= 3000 and len(want) > 4
+                    and SequenceMatcher(None, ' '.join(bare(p['title'])), want).ratio() >= 0.8]
         if len(hits) > 1:
             best = _best_format([p['file'] for p in hits], list(range(len(hits))))
             hits = sorted((hits[i] for i in best), key=off)
@@ -137,11 +142,14 @@ _SAME = re.compile(r'\b(feat|ft|featuring|with|remaster(ed)?|explicit|clean|mono
                    r'deluxe|bonus|expanded|anniversary|edition)\b', re.I)
 
 
-def plain(title: str) -> str:
+def plain(title: str, file_name: bool = False) -> str:
     """The title without additions that do not make it another recording or album: "(feat. X)",
     "- 2017 Remaster", "(Deluxe Edition)", "- EP". "(Live)" and "(X Remix)" stay."""
     t = re.sub(r'\s*[\(\[]([^)\]]*)[\)\]]', lambda m: '' if _SAME.search(m.group(1)) else m.group(0), title or '')
-    t = re.sub(r'\s+-\s+([^-]*)$', lambda m: '' if _SAME.search(m.group(1)) or m.group(1).strip().lower() in ('ep', 'single')
+    # After a dash: in a file name the last part is usually the song itself ("Artist - Song ft X").
+    same = re.compile(r'^\s*((\d{4}\s+)?(digital(ly)?\s+)?remaster(ed)?\b)' if file_name else
+                      r'^\s*(feat|ft|featuring|with)\b|^(?!.*\b(feat|ft|with)\b).*' + _SAME.pattern, re.I)
+    t = re.sub(r'\s+-\s+([^-]*)$', lambda m: '' if same.search(m.group(1)) or m.group(1).strip().lower() in ('ep', 'single')
                else m.group(0), t)
     return t.strip() or (title or '')
 
@@ -154,7 +162,7 @@ def pick_exact(files: List[str], songs: List[dict], context: str) -> dict:
     for f in files:
         # "Song feat. X" loses the guest; "Artist feat. X - Song" loses the part up to the dash instead.
         stem = re.sub(r'^(.*?)\b(feat|ft|featuring)\b\.?[^-]*\s-\s', r'\1 - ', _stem(f).replace('_', ' '), flags=re.I)
-        n = normalize(plain(stem))
+        n = normalize(plain(stem, file_name=True))
         cut = next((k for k, w in enumerate(n) if k and w in ('feat', 'ft', 'featuring')), len(n))
         names.append(n[:cut])
     shared = set.intersection(*map(set, names)) if len(names) > 2 else set()
