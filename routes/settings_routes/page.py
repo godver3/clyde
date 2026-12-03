@@ -478,7 +478,7 @@ def update_settings():
         # Compare new settings with current config to find what actually changed
         # Read live on every run, so saving them needs no restart
         ui_only_categories = {'Library Manager', 'Discover Settings', 'Overlay Settings', 'AI Assistant',
-                              'Plex Preset Collections', 'Clyde Recommends', 'Library Cleanup'}
+                              'Plex Preset Collections', 'Clyde Recommends', 'Library Cleanup', 'Music'}
         actually_changed_categories = set()
 
         for category, values in new_settings.items():
