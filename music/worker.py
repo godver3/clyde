@@ -4,6 +4,7 @@ import html
 import logging
 import os
 import re
+import threading
 import time
 import xml.etree.ElementTree as ET
 from concurrent.futures import ThreadPoolExecutor
@@ -19,6 +20,8 @@ MAX_TRIES = 5
 IMPORT_WAIT = 600
 _pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix='music')
 _active = set()
+_active_lock = threading.Lock()
+DIRECT = 'x-'  # ids of albums known only from an import, not from MusicBrainz
 
 
 def settings() -> dict:
@@ -51,9 +54,46 @@ def unavailable() -> str:
 
 
 def start(mbid: str) -> None:
-    if mbid not in _active:
-        _active.add(mbid)
+    if _claim(mbid):
         _pool.submit(_run, mbid)
+
+
+def _claim(mbid: str) -> bool:
+    with _active_lock:
+        if mbid in _active:
+            return False
+        _active.add(mbid)
+        return True
+
+
+def same_album(artist: str, title: str) -> Optional[dict]:
+    """The album of that name in the library, whatever its id."""
+    name = (match.normalize(artist), match.normalize(match.plain(title)))
+    return next((a for a in store.all_albums()
+                 if (match.normalize(a['artist']), match.normalize(match.plain(a['title']))) == name), None)
+
+
+def adopt(mbid: str, info: dict, wait: float = 0) -> None:
+    """An import may have fetched this album under an id of its own. Make that entry the MusicBrainz
+    album, so it is not there twice (both would link into one folder)."""
+    mine = same_album(info['artist'], info['title'])
+    if not mine or not mine['mbid'].startswith(DIRECT) or store.get(mbid):
+        return
+    deadline, old = time.time() + wait, mine['mbid']
+    while not _claim(old):  # being fetched
+        if time.time() > deadline:
+            raise RuntimeError('still being fetched')
+        time.sleep(1)
+    try:
+        mine = store.get(old)
+        if not mine:
+            return
+        titles = {t: match.song_on(info['tracks'], t) or t for t in [x['title'] for x in mine['tracks']]}
+        store.rekey(old, mbid, titles, title=info['title'], year=info['year'], cover=info['cover'], kind=info['kind'],
+                    tracks=info['tracks'], only=[titles.get(t, t) for t in mine['only']],
+                    songs=[[titles.get(t, t), p] for t, p in mine['songs']])
+    finally:
+        _active.discard(old)
 
 
 def resume() -> None:
@@ -86,35 +126,41 @@ def out_of_quota() -> bool:
 
 def fetch_now(mbid: str) -> None:
     """start(), but in this thread (imports go one album at a time)."""
-    if mbid not in _active:
-        _active.add(mbid)
+    if _claim(mbid):
         _run(mbid)
 
 
 def search_indexers(artist: str, album: str) -> List[dict]:
+    """All Newznab indexers at once."""
+    q = ' '.join(match.normalize(f'{artist} {album}'))
+    sources = [(n, c) for n, c in (get_setting('Scrapers') or {}).items()
+               if c.get('type') == 'Newznab' and c.get('enabled') and c.get('url') and c.get('api_key')]
+    if not sources:
+        return []
+    with ThreadPoolExecutor(max_workers=len(sources)) as pool:
+        return [r for found in pool.map(lambda s: _search_indexer(s[0], s[1], q), sources) for r in found]
+
+
+def _search_indexer(name: str, cfg: dict, q: str) -> List[dict]:
     from routes.api_tracker import api
     from usenet import indexer_quota
     out = []
-    q = ' '.join(match.normalize(f'{artist} {album}'))
-    for name, cfg in (get_setting('Scrapers') or {}).items():
-        if cfg.get('type') != 'Newznab' or not cfg.get('enabled') or not cfg.get('url') or not cfg.get('api_key'):
-            continue
-        if not indexer_quota.allow(name, 'api'):
-            continue
-        url = cfg['url'].rstrip('/')
-        url = url if url.endswith('/api') else url + '/api'
-        try:
-            r = api.get(url, timeout=30, params={'t': 'search', 'q': q, 'cat': '3000', 'limit': 100,
-                                                 'apikey': cfg['api_key'].strip()})
-            for item in ET.fromstring(r.content).iter('item'):
-                enc = item.find('enclosure')
-                link = (enc.get('url') if enc is not None else '') or item.findtext('link') or ''
-                if link:
-                    size = enc.get('length') if enc is not None else 0
-                    out.append({'name': (item.findtext('title') or '').strip(), 'url': link,
-                                'bytes': int(size or 0), 'indexer': name})
-        except Exception as exc:
-            logger.warning('%s: search failed (%s)', name, type(exc).__name__)  # exc text holds the API key
+    if not indexer_quota.allow(name, 'api'):
+        return out
+    url = cfg['url'].rstrip('/')
+    url = url if url.endswith('/api') else url + '/api'
+    try:
+        r = api.get(url, timeout=30, params={'t': 'search', 'q': q, 'cat': '3000', 'limit': 100,
+                                             'apikey': cfg['api_key'].strip()})
+        for item in ET.fromstring(r.content).iter('item'):
+            enc = item.find('enclosure')
+            link = (enc.get('url') if enc is not None else '') or item.findtext('link') or ''
+            if link:
+                size = enc.get('length') if enc is not None else 0
+                out.append({'name': (item.findtext('title') or '').strip(), 'url': link,
+                            'bytes': int(size or 0), 'indexer': name})
+    except Exception as exc:
+        logger.warning('%s: search failed (%s)', name, type(exc).__name__)  # exc text holds the API key
     return out
 
 
@@ -201,8 +247,11 @@ def _fetch(mbid: str) -> None:
     if why:
         return store.update(mbid, state=store.FAILED, error=why)
     store.update(mbid, state=store.WORKING, error='')
-    info = catalog.details(mbid)
-    store.update(mbid, tracks=info['tracks'])
+    if mbid.startswith(DIRECT):
+        info = {'tracks': album['tracks'], 'min_tracks': 1}
+    else:
+        info = catalog.details(mbid)
+        store.update(mbid, tracks=info['tracks'])
     old = album['job_id']  # an earlier release of this album, or one a restart interrupted
     if old:
         if _finish(client, album, old, info, cfg):
@@ -211,33 +260,40 @@ def _fetch(mbid: str) -> None:
             _drop(client, old)
             old = ''
             store.update(mbid, job_id='')
-    tried = album['tried']
-    usenet = search_indexers(album['artist'], album['title']) if client.is_enabled() else []
-    torrents = search_torrents(album['artist'], album['title']) if _debrid() else []
-    results = torrents + usenet if cfg['source'] == 'debrid' else usenet + torrents
-    found = match.rank(results, album['artist'], album['title'],
-                       info['min_tracks'], cfg['quality'], tried)
-    logger.info('%s - %s: %d matching releases', album['artist'], album['title'], len(found))
-    for r in found[:MAX_TRIES]:
-        if not store.get(mbid):
-            return  # removed meanwhile
-        job = _submit(client, mbid, r)
-        tried.append(r['key'])
-        store.update(mbid, tried=tried)
-        if not job:
-            continue
-        store.update(mbid, release_name=r['name'], quality=r['quality'])
-        if _finish(client, store.get(mbid) or album, job, info, cfg):
-            if old:
-                _drop(client, old)
-            return
-        _drop(client, job)
-        store.update(mbid, job_id='', release_name='')
+    tried, seen = album['tried'], 0
+    title, results = match.plain(album['title']), []
+    sources = [search_indexers] if client.is_enabled() else []
+    if _debrid():
+        sources.insert(0 if cfg['source'] == 'debrid' else len(sources), search_torrents)
+    # The first source's releases in the wanted quality, then everything: a second
+    # search (time, indexer API hits) only when the first had nothing that works.
+    for n, search in enumerate(sources, 1):
+        results += search(album['artist'], title)
+        found = match.rank(results, album['artist'], title, info['min_tracks'], cfg['quality'], tried)
+        if n < len(sources):
+            found = [r for r in found if r['quality'] == cfg['quality']]
+        seen += len(found)
+        logger.info('%s - %s: %d matching releases (%s)', album['artist'], album['title'], len(found), search.__name__)
+        for r in found[:MAX_TRIES]:
+            if not store.get(mbid):
+                return  # removed meanwhile
+            job = _submit(client, mbid, r)
+            tried.append(r['key'])
+            store.update(mbid, tried=tried)
+            if not job:
+                continue
+            store.update(mbid, release_name=r['name'], quality=r['quality'])
+            if _finish(client, store.get(mbid) or album, job, info, cfg):
+                if old:
+                    _drop(client, old)
+                return
+            _drop(client, job)
+            store.update(mbid, job_id='', release_name='')
     if old:  # keep what was there
         return store.update(mbid, state=store.READY, job_id=old, release_name=album['release_name'], only=album['before'],
                             quality=album['quality'], error='No release found for the addition.')
     store.update(mbid, state=store.FAILED,
-                 error='No complete release found.' if found else 'No matching release found.')
+                 error='No complete release found.' if seen else 'No matching release found.')
 
 
 def _finish(client, album: dict, job: str, info: dict, cfg: dict) -> bool:
@@ -251,9 +307,13 @@ def _finish(client, album: dict, job: str, info: dict, cfg: dict) -> bool:
             break
         if code == 404 or status == 'failed' or time.time() > deadline:
             return False
-        time.sleep(2)
+        time.sleep(0.5)
     files = [e['path'] for e in body.get('entries') or [] if is_audio_file(e['name'])]
-    picked = match.pick_songs(files, info['tracks'], album['only'] or [t['title'] for t in info['tracks']])
+    if album['mbid'].startswith(DIRECT):
+        wanted = [t for t in info['tracks'] if not album['only'] or t['title'] in album['only']]
+        picked = match.pick_exact(files, wanted, f"{album['artist']} {album['title']}")
+    else:
+        picked = match.pick_songs(files, info['tracks'], album['only'] or [t['title'] for t in info['tracks']])
     if album['only']:
         missing = [t for t in album['only'] if t not in picked]
         # Adding to what is there must bring the new song; an import takes what a release has.

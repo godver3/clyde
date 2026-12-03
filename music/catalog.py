@@ -140,18 +140,23 @@ def resolve(artist: str, title: str) -> List[dict]:
 
 def by_isrc(isrc: str) -> List[str]:
     """Albums (release group ids) with this recording, studio albums first."""
-    if not re.fullmatch(r'[A-Za-z0-9]{12}', isrc):
-        return []
+    return _albums_with(f'isrc:{isrc}') if re.fullmatch(r'[A-Za-z0-9]{12}', isrc) else []
 
+
+def by_song(artist: str, title: str) -> List[str]:
+    return _albums_with(f'recording:{_quote(title)} AND artist:{_quote(artist)} AND status:official')
+
+
+def _albums_with(query: str) -> List[str]:
     def load():
         groups = {}
-        for rec in _mb('recording', query=f'isrc:{isrc}', limit=5).get('recordings', []):
+        for rec in _mb('recording', query=query, limit=5).get('recordings', []):
             for rel in rec.get('releases') or []:
                 g = rel.get('release-group') or {}
                 if g.get('id') and rel.get('status', 'Official') == 'Official':
                     groups[g['id']] = (bool(g.get('secondary-types')), g.get('primary-type') != 'Album')
         return sorted(groups, key=groups.get)[:3]
-    return _cached('i:' + isrc, 86400, load)
+    return _cached('w:' + query.lower(), 86400, load)
 
 
 def charts() -> List[dict]:

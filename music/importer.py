@@ -1,11 +1,12 @@
 """Playlists and Liked Songs exported from Spotify with Exportify (CSV, or the "Export All" zip).
 
-1. match every song to an album on MusicBrainz (nothing is fetched);
-2. the user starts it: albums are fetched one after the other, only the wanted songs are linked;
-3. the playlist is built in Plex.
+Started by the user. Each album is searched for directly with the artist and album names in the file, two at a
+time, and only the wanted songs are linked. MusicBrainz is the backup for songs that were not found that way
+(Spotify lists them under a single or a compilation nobody posted). Then the playlist is built in Plex.
 """
 
 import csv
+import hashlib
 import io
 import logging
 import os
@@ -13,6 +14,7 @@ import re
 import threading
 import time
 import zipfile
+from concurrent.futures import ThreadPoolExecutor
 from typing import Dict, List
 
 from music import catalog, match, store, worker
@@ -21,9 +23,13 @@ logger = logging.getLogger(__name__)
 MAX_FILE = 20 * 1024 * 1024
 MAX_FILES = 300
 MAX_SONGS = 20000
-PAUSE = 5  # seconds between albums, to go easy on the indexers
+AT_ONCE = 2  # albums
+PAUSE = 1  # seconds after each, to go easy on the indexers
+PLAYLIST_EVERY = 180  # seconds between playlist updates while it runs
 _running = set()
 _lock = threading.Lock()
+_backup_lock = threading.Lock()  # two songs can lead to the same MusicBrainz album
+_playlist_lock = threading.Lock()
 
 
 class BadFile(ValueError):
@@ -33,6 +39,10 @@ class BadFile(ValueError):
 def _first(names: str, net: bool) -> str:
     """The first artist: exportify.app joins with ", " and escapes commas, exportify.net joins with ";"."""
     return re.split(';' if net else r'(?<!\\),\s', names or '')[0].replace('\\,', ',').strip()
+
+
+def _int(text: str) -> int:
+    return int(text) if text.isdigit() else 0
 
 
 def _songs(data: bytes, name: str) -> List[dict]:
@@ -48,7 +58,10 @@ def _songs(data: bytes, name: str) -> List[dict]:
     out, seen = [], set()
     for row in rows:
         s = {'title': get(row, 'track name'), 'artist': _first(get(row, 'artist name(s)'), net), 'album': get(row, 'album name'),
-             'album_artist': _first(get(row, 'album artist name(s)'), net), 'isrc': get(row, 'isrc')}
+             'album_artist': _first(get(row, 'album artist name(s)'), net), 'isrc': get(row, 'isrc'),
+             'track': _int(get(row, 'track number')), 'disc': _int(get(row, 'disc number')),
+             'cover': get(row, 'album image url'),
+             'year': (get(row, 'album release date') or get(row, 'release date'))[:4]}
         key = (s['title'].lower(), s['artist'].lower(), s['album'].lower())
         if s['title'] and s['artist'] and key not in seen:
             seen.add(key)
@@ -101,8 +114,9 @@ def _state(iid: int) -> str:
 
 def _run(iid: int) -> None:
     try:
-        if _state(iid) == 'matching':
-            _match(iid)
+        if _state(iid) == 'matching':  # an import of the old kind: what it has not looked up is searched directly
+            store.set_songs(iid, [s['pos'] for s in store.import_songs(iid, 'new')], 'matched')
+            store.set_import(iid, state='matched', error='')
         if _state(iid) == 'fetching':
             _fetch(iid)
     except Exception as exc:
@@ -123,52 +137,115 @@ def _find_album(s: dict) -> tuple:
             song = match.song_on(catalog.details(a['mbid'])['tracks'], s['title'])
             if song:
                 return a['mbid'], song
-    for mbid in catalog.by_isrc(s['isrc']) if s['isrc'] else []:
-        song = match.song_on(catalog.details(mbid)['tracks'], s['title'])
-        if song:
-            return mbid, song
+    for find in (lambda: catalog.by_isrc(s['isrc']), lambda: catalog.by_song(s['artist'], match.plain(s['title']))):
+        for mbid in find():
+            song = match.song_on(catalog.details(mbid)['tracks'], s['title'])
+            if song:
+                return mbid, song
     return '', ''
 
 
-def _match(iid: int) -> None:
-    failures = 0
-    for s in store.import_songs(iid, 'new'):
-        if _state(iid) != 'matching':
-            return  # removed
-        try:
-            mbid, song = _find_album(s)
-            failures = 0
-        except Exception as exc:  # MusicBrainz is down: not the song's fault
-            failures += 1
-            logger.warning('MusicBrainz lookup of %s - %s failed (%s)', s['artist'], s['title'], type(exc).__name__)
-            if failures >= 5:
-                raise
-            time.sleep(20)
-            continue  # stays "new"; looked up again on Continue
-        store.set_songs(iid, [s['pos']], 'matched' if mbid else 'nomatch', mbid or None, song or None)
-        if not mbid:
-            logger.info('no album found for %s - %s (%s)', s['artist'], s['title'], s['album'])
-    i = store.get_import(iid)
-    logger.info('import %s: %s', i['name'], i['counts'])
-    store.set_import(iid, state='matched', error='')
+def _album_id(artist: str, album: str) -> str:
+    """The id of this album in the library, else one made from its name."""
+    mine = worker.same_album(artist, album)
+    if mine:
+        return mine['mbid']
+    name = (match.normalize(artist), match.normalize(match.plain(album)))
+    return worker.DIRECT + hashlib.sha1(repr(name).encode()).hexdigest()[:20]
+
+
+def _direct(songs: List[dict]) -> Dict[int, tuple]:
+    """Search for the album as Spotify names it. {pos: (album id, title there)} of the songs it gave."""
+    s = songs[0]
+    artist = s['album_artist'] or s['artist']
+    if not s['album'] or artist.lower() == 'various artists':
+        return {}
+    aid = _album_id(artist, s['album'])
+    if not aid.startswith(worker.DIRECT):  # already here from Discover, with its track list
+        titles = {x['pos']: match.song_on((store.get(aid) or {}).get('tracks') or [], x['title']) for x in songs}
+        have = _add(aid, [t for t in titles.values() if t]) if any(titles.values()) else set()
+        return {p: (aid, t) for p, t in titles.items() if t in have}
+    tracks = [{'title': x['title'], 'n': x['track'], 'disc': x['disc'], 'artist': x['artist']} for x in songs]
+    mine = store.get(aid)
+    if not mine:
+        store.add(aid, artist=artist, title=s['album'], year=s['year'] or '', cover=s['cover'] or '',
+                  only=[t['title'] for t in tracks])
+        store.update(aid, tracks=tracks)
+        worker.fetch_now(aid)
+    else:
+        known = {t['title'] for t in mine['tracks']}
+        store.update(aid, tracks=mine['tracks'] + [t for t in tracks if t['title'] not in known])
+    have = _add(aid, [t['title'] for t in tracks]) if mine else _in_library(aid)
+    if not have and (store.get(aid) or {}).get('state') == store.FAILED:
+        store.delete(aid)  # nothing was linked; the backup makes its own entry
+    return {x['pos']: (aid, x['title']) for x in songs if x['title'] in have}
+
+
+def _in_library(mbid: str) -> set:
+    mine = store.get(mbid)
+    return {t for t, _ in mine['songs']} if mine and mine['state'] == store.READY else set()
+
+
+def _get_album(iid: int, songs: List[dict]) -> None:
+    try:
+        _get_songs(iid, songs)
+    except Exception:
+        logger.exception('%s - %s failed', songs[0]['artist'], songs[0]['album'])
+        left = {s['pos'] for s in store.import_songs(iid, 'matched')}
+        store.set_songs(iid, [s['pos'] for s in songs if s['pos'] in left], 'failed')
+
+
+def _get_songs(iid: int, songs: List[dict]) -> None:
+    if _state(iid) != 'fetching':
+        return  # paused or removed
+    why = worker.unavailable() or ('Your indexers have reached their daily limit. Press Continue tomorrow.'
+                                   if worker.out_of_quota() else '')
+    if why:
+        logger.info('import paused: %s', why)
+        return store.set_import(iid, state='paused', error=why)
+    known = [s for s in songs if s['mbid'] and s['song'] and not s['mbid'].startswith(worker.DIRECT)]
+    got = _direct([s for s in songs if s not in known]) if len(known) < len(songs) else {}
+    for s in songs:
+        if s['pos'] in got:
+            store.set_songs(iid, [s['pos']], 'ready', *got[s['pos']])
+            continue
+        if _state(iid) != 'fetching':
+            return
+        mbid, song = s['mbid'], s['song']
+        with _backup_lock:
+            try:
+                if s not in known:
+                    mbid, song = _find_album(s)
+                    logger.info('%s - %s: %s', s['artist'], s['title'], 'found by MusicBrainz' if mbid else 'not found')
+                if mbid:
+                    worker.adopt(mbid, catalog.details(mbid), wait=900)
+                ok = bool(mbid) and song in _add(mbid, [song])
+            except Exception as exc:  # MusicBrainz is down: the song can be retried
+                logger.warning('MusicBrainz lookup of %s - %s failed (%s)', s['artist'], s['title'], type(exc).__name__)
+                ok = False
+        if ok:
+            store.set_songs(iid, [s['pos']], 'ready', mbid, song)
+        else:
+            store.set_songs(iid, [s['pos']], 'failed')
+    time.sleep(PAUSE)
 
 
 def _fetch(iid: int) -> None:
-    albums: Dict[str, List[dict]] = {}
-    for s in store.import_songs(iid, 'matched'):
-        albums.setdefault(s['mbid'], []).append(s)
-    for mbid, songs in albums.items():
-        if _state(iid) != 'fetching':
-            return  # paused or removed
-        why = worker.unavailable() or ('Your indexers have reached their daily limit. Press Continue tomorrow.'
-                                       if worker.out_of_quota() else '')
-        if why:
-            logger.info('import paused: %s', why)
-            return store.set_import(iid, state='paused', error=why)
-        have = _add(mbid, list(dict.fromkeys(s['song'] for s in songs)))
-        store.set_songs(iid, [s['pos'] for s in songs if s['song'] in have], 'ready')
-        store.set_songs(iid, [s['pos'] for s in songs if s['song'] not in have], 'failed')
-        time.sleep(PAUSE)
+    updated = time.time()
+    # Again while songs are left: Pause and a quick Continue skips the albums in between.
+    while _state(iid) == 'fetching' and (left := store.import_songs(iid, 'matched')):
+        albums: Dict[tuple, List[dict]] = {}
+        for s in left:
+            key = ((s['album_artist'] or s['artist']).lower(), match.plain(s['album'] or s['title']).lower())
+            albums.setdefault(key, []).append(s)
+        with ThreadPoolExecutor(max_workers=AT_ONCE, thread_name_prefix='music-import') as pool:
+            for done in [pool.submit(_get_album, iid, songs) for songs in albums.values()]:
+                done.result()
+                if time.time() - updated > PLAYLIST_EVERY and _state(iid) == 'fetching':
+                    build_playlist(iid)
+                    updated = time.time()
+    if _state(iid) != 'fetching':
+        return
     store.set_import(iid, state='done', error='')
     for _ in range(6):  # Plex needs a moment to scan the last album
         time.sleep(20)
@@ -194,11 +271,16 @@ def _add(mbid: str, titles: List[str]) -> set:
     deadline = time.time() + 1800
     while (mine := store.get(mbid)) and mine['state'] in (store.WANTED, store.WORKING) and time.time() < deadline:
         time.sleep(3)  # the user asked for it at the same time
-    return {t for t, _ in mine['songs']} if mine and mine['state'] == store.READY else set()
+    return _in_library(mbid)
 
 
 def build_playlist(iid: int) -> bool:
     """Create or refresh the playlist in Plex. True when every song in the library is on it."""
+    with _playlist_lock:
+        return _build_playlist(iid)
+
+
+def _build_playlist(iid: int) -> bool:
     i, want = store.get_import(iid), []
     if not i:
         return True

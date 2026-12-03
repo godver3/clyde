@@ -21,8 +21,8 @@
     <h3>Liked Songs and playlists from Spotify</h3>
     <ol>
       <li>Open <a href="https://exportify.app/" target="_blank" rel="noopener noreferrer">Exportify</a> (language: English), log in with Spotify and export <b>Liked Songs</b>, a playlist, or everything (<b>Export All</b>, a zip). Exportify is a separate, open source site. Clyde never sees your Spotify login. <a href="https://exportify.net/" target="_blank" rel="noopener noreferrer">exportify.net</a> works too.</li>
-      <li>Upload the .csv or .zip here. Clyde first finds each song's album on MusicBrainz, about 2 to 4 seconds per album. <b>Nothing is fetched yet.</b></li>
-      <li>Check the result and press <b>Start</b>. Albums are fetched one at a time, only your songs are linked, and Clyde makes the playlist in Plex.</li>
+      <li>Upload the .csv or .zip here. <b>Nothing is fetched until you press Start.</b></li>
+      <li>Press <b>Start</b>. Clyde searches usenet and debrid for each album, two at a time, and links only your songs. MusicBrainz helps with the ones it can't find. The playlist in Plex fills up as it goes.</li>
     </ol>
     <form class="row" id="mi-form"><input type="file" id="mi-file" accept=".csv,.zip" required aria-label="Exportify file"><button class="btn">Upload</button></form>
   </div>

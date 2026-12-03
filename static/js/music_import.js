@@ -16,23 +16,23 @@
     }
     function card(i) {
         const c = i.counts, n = k => c[k] || 0, box = el('div', 'card'), row = el('div', 'row');
-        const total = Object.values(c).reduce((a, b) => a + b, 0), found = n('matched') + n('ready') + n('failed');
+        const total = Object.values(c).reduce((a, b) => a + b, 0), missing = n('failed') + n('nomatch');
         box.append(el('h3', '', i.name), el('div', '', STATE[i.state] + (i.error ? ': ' + i.error : '')));
-        box.append(el('div', 'muted', total + ' songs · ' + found + ' found on ' + i.albums + (i.albums === 1 ? ' album · ' : ' albums · ') + n('nomatch') + ' not found' +
-            (n('new') ? ' · ' + n('new') + ' to look up' : '') + (n('ready') + n('failed') ? ' · ' + n('ready') + ' in library · ' + n('failed') + ' no release' : '')));
+        box.append(el('div', 'muted', total + ' songs from ' + i.albums + (i.albums === 1 ? ' album' : ' albums') +
+            (n('ready') + missing ? ' · ' + n('ready') + ' in library · ' + missing + ' not found' : '')));
         if (i.state === 'matching' || i.state === 'fetching') {
             const p = el('progress');
-            p.max = i.state === 'matching' ? total : found; p.value = i.state === 'matching' ? total - n('new') : n('ready') + n('failed');
+            p.max = total; p.value = n('ready') + missing;
             box.append(p);
         }
         const button = (text, cls, fn) => { const b = el('button', 'btn ' + cls, text); b.onclick = () => { b.disabled = true; fn(); }; row.append(b); };
         const act = async name => { const r = await call('/' + i.id + '/' + name, { method: 'POST' }); if (!r.success) alert(r.error); load(); };
-        if (i.state === 'matched' && found) button('Start', '', () => act('start'));
+        if (i.state === 'matched') button('Start', '', () => act('start'));
         if (i.state === 'paused') button('Continue', '', () => act('start'));
-        if (i.state === 'done' && n('failed')) button('Retry ' + n('failed') + ' songs', '', () => act('start'));
+        if (i.state === 'done' && missing) button('Retry ' + missing + (missing === 1 ? ' song' : ' songs'), '', () => act('start'));
         if (i.state === 'matching' || i.state === 'fetching') button('Pause', 'sec', () => act('pause'));
         if (n('ready')) button('Update Plex playlist', 'sec', () => act('playlist'));
-        if (n('nomatch') + n('failed')) button(open.has(i.id) ? 'Hide missing songs' : 'Missing songs', 'sec', async () => {
+        if (missing) button(open.has(i.id) ? 'Hide missing songs' : 'Missing songs', 'sec', async () => {
             if (open.has(i.id)) open.delete(i.id);
             else open.set(i.id, (await call('/' + i.id + '/missing')).songs || []);
             load();
@@ -41,7 +41,7 @@
         box.append(row);
         if (open.has(i.id)) {
             const ul = el('ul');
-            open.get(i.id).forEach(s => ul.append(el('li', 'muted', s.artist + ' - ' + s.title + ' (' + (s.state === 'nomatch' ? 'album not found' : 'no release') + ')')));
+            open.get(i.id).forEach(s => ul.append(el('li', 'muted', s.artist + ' - ' + s.title + (s.album ? ' (' + s.album + ')' : ''))));
             box.append(ul);
         }
         return box;
