@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"sync"
 
 	"github.com/godver3/cli_debrid/engine/internal/nntp"
 	"github.com/godver3/cli_debrid/engine/internal/nzb"
@@ -18,6 +19,9 @@ type sourceReader interface {
 // Files holds an open reader per source of a built job.
 type Files struct {
 	sources []sourceReader
+
+	packedMu sync.Mutex
+	packed   map[string]*packedMember // decoded compressed members, by member
 }
 
 // Open prepares readers for a stored job. n must be the same NZB the job
@@ -65,6 +69,10 @@ func Open(res *Result, n *nzb.NZB, f stream.Fetcher, cache *stream.Cache, readAh
 // read as ciphertext and decrypted.
 func (fs *Files) Entry(e Entry) *EntryReader {
 	r := &EntryReader{fs: fs, e: e}
+	if e.Packed != nil {
+		r.pk = fs.packedEntry(e)
+		return r
+	}
 	if e.Encryption == nil || !e.Encryption.Enabled() {
 		return r
 	}
@@ -104,6 +112,7 @@ type EntryReader struct {
 	e      Entry
 	dec    *stream.DecryptedFile // encrypted entries
 	decErr error
+	pk     *packedMember // compressed archive members (music)
 }
 
 // Size is the entry's size.
@@ -121,6 +130,9 @@ func (r *EntryReader) ReadAtCtx(ctx context.Context, prio nntp.Priority, p []byt
 	}
 	if r.dec != nil {
 		return r.dec.ReadAtCtx(ctx, prio, p, off)
+	}
+	if r.pk != nil {
+		return r.pk.readAt(ctx, prio, p, off)
 	}
 	if off >= r.e.Size {
 		return 0, io.EOF

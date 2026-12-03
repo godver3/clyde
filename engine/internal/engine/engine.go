@@ -572,7 +572,9 @@ func (e *Engine) buildImport(ctx context.Context, started store.Job) (*job.Resul
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	res, err := job.Build(ctx, e.Client, e.Cache, parsed, job.Options{Parallel: e.cfg.Parallel})
+	// Compressed archive members stream only for music: decoding from the
+	// start is fine for a song, not for a film. Shows and films are unchanged.
+	res, err := job.Build(ctx, e.Client, e.Cache, parsed, job.Options{Parallel: e.cfg.Parallel, Packed: started.Category == MusicCategory})
 	if err != nil {
 		return res, err
 	}
@@ -643,7 +645,7 @@ func (e *Engine) requeue(waiting store.Job) {
 // starting their own (the cache collapses duplicates).
 func (e *Engine) PreCache(jobID string, en job.Entry) {
 	n := int64(e.cfg.PreCacheMB) << 20
-	if n <= 0 || en.Size <= 0 {
+	if n <= 0 || en.Size <= 0 || en.Packed != nil { // the tail of a packed member means decoding all of it
 		return
 	}
 	files, err := e.Files(jobID)
@@ -769,6 +771,9 @@ func (e *Engine) Delete(id string) error {
 		return err
 	}
 	e.mu.Lock()
+	if oj, ok := e.open[id]; ok {
+		go oj.fs.Close()
+	}
 	delete(e.open, id)
 	e.mu.Unlock()
 	e.deleteSidecars(id)
@@ -888,6 +893,7 @@ func (e *Engine) trimOpen(now time.Time) int {
 			continue
 		}
 		if now.Sub(oj.used) >= openJobIdle {
+			go oj.fs.Close() // frees decoded packed members; may wait for a read
 			delete(e.open, id)
 			dropped++
 			continue
@@ -897,6 +903,7 @@ func (e *Engine) trimOpen(now time.Time) int {
 	if extra := len(e.open) - maxOpenJobs; extra > 0 && len(keep) > 0 {
 		sort.Slice(keep, func(a, b int) bool { return keep[a].used.Before(keep[b].used) })
 		for _, c := range keep[:min(extra, len(keep))] {
+			go e.open[c.id].fs.Close()
 			delete(e.open, c.id)
 			dropped++
 		}
