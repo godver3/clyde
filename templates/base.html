@@ -232,7 +232,11 @@
                     <a class="st-nav-btn" href="{{ url_for('mount.index') }}" style="text-decoration:none">Mount</a>
                 </div>
                 <div class="st-nav-item" id="st-dd-music">
-                    <a class="st-nav-btn" href="{{ url_for('music.index') }}" style="text-decoration:none">Music</a>
+                    <button class="st-nav-btn" onclick="stToggleDD('st-dd-music')">Music <i class="fa-solid fa-chevron-down st-arr"></i></button>
+                    <div class="st-nav-dropdown">
+                        <a class="st-nav-dd-item" href="{{ url_for('music.index') }}"><i class="fa-solid fa-plus"></i> Discover</a>
+                        <a class="st-nav-dd-item" href="{{ url_for('music.library_page') }}"><i class="fa-solid fa-music"></i> Library</a>
+                    </div>
                 </div>
                 {% endif %}
 
@@ -424,7 +428,17 @@
                     <!-- Mount -->
                     <div class="st-nav-acc-section" id="st-acc-mount">
                         <a class="st-nav-mob-item" href="{{ url_for('mount.index') }}"><i class="fa-solid fa-hard-drive"></i> Mount</a>
-                        <a class="st-nav-mob-item" href="{{ url_for('music.index') }}"><i class="fa-solid fa-music"></i> Music</a>
+                    </div>
+
+                    <!-- Music -->
+                    <div class="st-nav-acc-section" id="st-acc-music">
+                        <div class="st-nav-acc-hdr" onclick="stToggleAcc('st-acc-music')">
+                            Music <i class="fa-solid fa-chevron-down st-acc-arr"></i>
+                        </div>
+                        <div class="st-nav-acc-body">
+                            <a class="st-nav-mob-item" href="{{ url_for('music.index') }}"><i class="fa-solid fa-plus"></i> Discover</a>
+                            <a class="st-nav-mob-item" href="{{ url_for('music.library_page') }}"><i class="fa-solid fa-music"></i> Library</a>
+                        </div>
                     </div>
                     {% endif %}
 

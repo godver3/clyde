@@ -19,7 +19,13 @@ def _fail(message, code=400):
 @music_bp.route('/')
 @admin_required
 def index():
-    return render_template('music.html', genres=catalog.GENRES)
+    return render_template('music.html', page='discover', genres=catalog.GENRES)
+
+
+@music_bp.route('/library')
+@admin_required
+def library_page():
+    return render_template('music.html', page='library')
 
 
 @music_bp.route('/api/discover/<row>')

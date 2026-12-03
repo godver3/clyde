@@ -1,13 +1,13 @@
 {% extends "base.html" %}
-{% block title %}Music{% endblock %}
+{% block title %}Music {{ page|title }}{% endblock %}
 {% block head %}
 <style>
 .mu{max-width:1500px;margin:0 auto;padding:16px;color:#ddd}
 .mu [hidden],.mu-modal[hidden]{display:none!important}
 .mu-top{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:12px}
 .mu-top h2{margin:0 8px 0 0}
-.mu-tab,.mu-chip{background:#262626;color:#bbb;border:1px solid #3a3a3a;border-radius:16px;padding:6px 14px;cursor:pointer}
-.mu-tab.on,.mu-chip.on{background:#2d6cdf;border-color:#2d6cdf;color:#fff}
+.mu-chip{background:#262626;color:#bbb;border:1px solid #3a3a3a;border-radius:16px;padding:6px 14px;cursor:pointer}
+.mu-chip.on{background:#2d6cdf;border-color:#2d6cdf;color:#fff}
 .mu input,.mu select{background:#111;color:#ddd;border:1px solid #333;border-radius:6px;padding:8px 10px;font-size:16px;min-width:0}
 .mu-search{flex:1;min-width:200px!important;max-width:460px}
 .mu-chips{display:flex;gap:6px;overflow-x:auto;padding-bottom:8px;margin-bottom:10px}
@@ -38,20 +38,20 @@
 </style>
 {% endblock %}
 {% block content %}
-<div class="mu">
+<div class="mu" data-page="{{ page }}">
   <div class="mu-top">
-    <h2>Music</h2>
-    <button class="mu-tab on" data-tab="discover">Discover</button>
-    <button class="mu-tab" data-tab="library">Library</button>
-    <input class="mu-search" id="mu-q" type="search" placeholder="Search albums or artists" autocomplete="off">
+    <h2>Music {{ page|title }}</h2>
+    <input class="mu-search" id="mu-q" type="search" placeholder="{{ 'Filter your music' if page == 'library' else 'Search albums or artists' }}" autocomplete="off">
   </div>
   <div class="mu-warn" id="mu-warn" hidden></div>
+  {% if page == 'discover' %}
   <div id="mu-chips" class="mu-chips">
     <button class="mu-chip on" data-row="charts">Top albums</button>
     <button class="mu-chip" data-row="new">New releases</button>
     {% for g in genres %}<button class="mu-chip" data-row="genre" data-q="{{ g }}">{{ g|title }}</button>{% endfor %}
   </div>
-  <form id="mu-set" class="mu-set" hidden>
+  {% else %}
+  <form id="mu-set" class="mu-set">
     <label for="mu-path">Music folder</label>
     <input id="mu-path" placeholder="/mnt/symlinked/Music">
     <select id="mu-quality" aria-label="Preferred quality"><option value="flac">FLAC first</option><option value="hires">24-bit FLAC first</option><option value="mp3">MP3 first</option></select>
@@ -59,6 +59,7 @@
     <button class="mu-btn">Save</button>
     <span class="mu-muted">Albums are linked here as Artist/Album. Add the folder to a Plex Music library to play them in Plexamp.</span>
   </form>
+  {% endif %}
   <div id="mu-grid" class="mu-grid"></div>
   <div id="mu-note" class="mu-note" hidden></div>
 </div>

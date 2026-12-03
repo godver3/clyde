@@ -2,7 +2,8 @@
     'use strict';
     const $ = id => document.getElementById(id);
     const LABEL = { wanted: 'Queued', working: 'Fetching', ready: 'In library', failed: 'Failed' };
-    let tab = 'discover', mine = new Map(), view = 0, timer = null, openId = '';
+    const LIBRARY = document.querySelector('.mu').dataset.page === 'library';
+    let mine = new Map(), view = 0, timer = null, openId = '';
 
     function el(tag, cls, text) {
         const e = document.createElement(tag);
@@ -52,17 +53,22 @@
         if (!d.success) return;
         mine = new Map(d.albums.map(a => [a.mbid, a]));
         $('mu-warn').textContent = d.unavailable; $('mu-warn').hidden = !d.unavailable;
-        if (document.activeElement !== $('mu-path')) {
-            $('mu-path').value = d.settings.library_path;
-            $('mu-quality').value = d.settings.quality;
-            $('mu-source').value = d.settings.source;
-        }
-        if (tab === 'library') {
-            draw(d.albums);
-            note(d.albums.length ? '' : 'No albums yet. Find one under Discover.');
+        if (LIBRARY) {
+            if (!$('mu-set').contains(document.activeElement)) {
+                $('mu-path').value = d.settings.library_path;
+                $('mu-quality').value = d.settings.quality;
+                $('mu-source').value = d.settings.source;
+            }
+            drawMine();
         }
         clearTimeout(timer);
         if (d.albums.some(a => a.state === 'wanted' || a.state === 'working')) timer = setTimeout(poll, 3000);
+    }
+    function drawMine() {
+        const q = $('mu-q').value.trim().toLowerCase(), all = [...mine.values()];
+        const hits = all.filter(a => (a.artist + ' ' + a.title).toLowerCase().includes(q));
+        draw(hits);
+        note(hits.length ? '' : all.length ? 'Nothing matches.' : 'No albums yet. Find one under Music, Discover.');
     }
     async function poll() {
         const before = openId && (mine.get(openId) || {}).state;
@@ -74,21 +80,10 @@
         $('mu-grid').replaceChildren();
         note('Loading…');
         const d = await api('discover/' + row + (q ? '?q=' + encodeURIComponent(q) : ''));
-        if (id !== view || tab !== 'discover') return;
+        if (id !== view) return;
         note(d.success ? (d.albums.length ? '' : 'Nothing found.') : d.error);
         if (d.success) draw(d.albums);
     }
-    function show(name) {
-        tab = name; view++;
-        document.querySelectorAll('.mu-tab').forEach(b => b.classList.toggle('on', b.dataset.tab === name));
-        $('mu-chips').hidden = name !== 'discover';
-        $('mu-set').hidden = name !== 'library';
-        if (name === 'library') { $('mu-grid').replaceChildren(); loadMine(); } else {
-            const c = document.querySelector('.mu-chip.on') || document.querySelector('.mu-chip');
-            c.click();
-        }
-    }
-
     function close() { $('mu-modal').hidden = true; openId = ''; }
     async function open(a) {
         const box = $('mu-box'), first = $('mu-modal').hidden;
@@ -135,25 +130,20 @@
         box.replaceChildren(head, list);
     }
 
-    document.querySelectorAll('.mu-tab').forEach(b => { b.onclick = () => show(b.dataset.tab); });
     document.querySelectorAll('.mu-chip').forEach(b => {
         b.onclick = () => {
             document.querySelectorAll('.mu-chip').forEach(x => x.classList.toggle('on', x === b));
             discover(b.dataset.row, b.dataset.q);
         };
     });
-    $('mu-q').onkeydown = e => {
+    if (LIBRARY) $('mu-q').oninput = drawMine;
+    else $('mu-q').onkeydown = e => {
         const q = $('mu-q').value.trim();
         if (e.key !== 'Enter' || !q) return;
-        if (tab !== 'discover') {
-            tab = 'discover';
-            document.querySelectorAll('.mu-tab').forEach(b => b.classList.toggle('on', b.dataset.tab === tab));
-            $('mu-chips').hidden = false; $('mu-set').hidden = true;
-        }
         document.querySelectorAll('.mu-chip').forEach(x => x.classList.remove('on'));
         discover('search', q);
     };
-    $('mu-set').onsubmit = async e => {
+    if (LIBRARY) $('mu-set').onsubmit = async e => {
         e.preventDefault();
         const r = await api('settings', { library_path: $('mu-path').value, quality: $('mu-quality').value, source: $('mu-source').value });
         if (!r.success) alert(r.error);
@@ -162,5 +152,5 @@
     };
     $('mu-modal').onclick = e => { if (e.target === $('mu-modal')) close(); };
     document.addEventListener('keydown', e => { if (e.key === 'Escape') close(); });
-    loadMine().then(() => discover('charts'));
+    loadMine().then(() => { if (!LIBRARY) discover('charts'); });
 })();
