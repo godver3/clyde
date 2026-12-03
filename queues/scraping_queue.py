@@ -1714,16 +1714,10 @@ class ScrapingQueue:
                             season_episode_counts = get_all_season_episode_counts(tmdb_id)
 
                             # Calculate target absolute episode number using the same logic as convert_anime_episode_format
-                            # Use XEM-mapped S/E if available, otherwise use original item S/E
-                            base_season = target_season  # This is already XEM-mapped if scene_mapping exists
-                            base_episode = target_episode  # This is already XEM-mapped if scene_mapping exists
-                            if first_order_aired and not scene_mapping:
-                                # The absolute number is the show's own, not the aired one's
-                                base_season, base_episode = original_season, original_episode
-
+                            # The absolute number is the item's own S/E's, never the scene or aired one's
+                            base_season, base_episode = original_season, original_episode
                             target_absolute_episode = absolute_episode_for(
-                                base_season, base_episode, season_episode_counts,
-                                imdb_id=None if scene_mapping else item.get('imdb_id'))
+                                base_season, base_episode, season_episode_counts, imdb_id=item.get('imdb_id'))
                             if target_absolute_episode is None:
                                 raise ValueError(f"no absolute episode for S{base_season}E{base_episode}")
 
@@ -1978,16 +1972,10 @@ class ScrapingQueue:
                                 season_episode_counts = get_all_season_episode_counts(tmdb_id)
 
                                 # Calculate target absolute episode number using the same logic as convert_anime_episode_format
-                                # Use XEM-mapped S/E if available, otherwise use original item S/E
-                                base_season = target_season  # This is already XEM-mapped if scene_mapping exists
-                                base_episode = target_episode  # This is already XEM-mapped if scene_mapping exists
-                                if order_aired and not scene_mapping:
-                                    # The absolute number is the show's own, not the aired one's
-                                    base_season, base_episode = season, episode
-
+                                # The absolute number is the item's own S/E's, never the scene or aired one's
+                                base_season, base_episode = season, episode
                                 target_absolute_episode = absolute_episode_for(
-                                    base_season, base_episode, season_episode_counts,
-                                    imdb_id=None if scene_mapping else item.get('imdb_id'))
+                                    base_season, base_episode, season_episode_counts, imdb_id=item.get('imdb_id'))
                                 if target_absolute_episode is None:
                                     raise ValueError(f"no absolute episode for S{base_season}E{base_episode}")
 

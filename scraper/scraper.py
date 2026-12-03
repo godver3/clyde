@@ -481,7 +481,7 @@ def scrape(imdb_id: str, tmdb_id: str, title: str, year: int, content_type: str,
                             try:
                                 # Iterate through Trakt seasons in order (ensure keys are integers for sorting)
                                 # Keys are already integers, directly sort them
-                                sorted_trakt_seasons = sorted(k for k in trakt_seasons_data.keys() if isinstance(k, int))
+                                sorted_trakt_seasons = sorted(k for k in trakt_seasons_data.keys() if isinstance(k, int) and k > 0)
                                 for s_num in sorted_trakt_seasons:
                                     # Access using integer key s_num
                                     if s_num < season:
@@ -681,6 +681,13 @@ def scrape(imdb_id: str, tmdb_id: str, title: str, year: int, content_type: str,
                                 episode_formats[f"orig_{key}"] = value
                     
                     logging.info(f"Final episode formats: {episode_formats}")
+
+                # The absolute number is the episode's own. Worked out from the scene S/E it
+                # was another episode's (Fairy Tail S05E39 = scene S2E39: 214, not 48 + 39 = 87).
+                if calc_absolute_episode is not None:
+                    episode_formats['absolute'] = str(calc_absolute_episode)
+                    if 'combined' in episode_formats:
+                        episode_formats['combined'] = f"S{season:02d}E{calc_absolute_episode}"
             # --- END REGENERATE ANIME EPISODE FORMATS ---
         else:
             # --- START ADDED LOGGING ---
@@ -698,7 +705,9 @@ def scrape(imdb_id: str, tmdb_id: str, title: str, year: int, content_type: str,
                             episode_in_xem = True
                             break
                 
-                if isinstance(xem_mapping_list, list) and not episode_in_xem:
+                # Only a season 1 number can be an absolute one: S20E05 missing from a map
+                # that stops at season 19 isn't episode 5.
+                if isinstance(xem_mapping_list, list) and not episode_in_xem and original_season == 1:
                     logging.info(f"Episode S{original_season}E{original_episode} not found in XEM mapping. Treating as absolute episode {original_episode}.")
                     # For anime, when episode is not in XEM mapping, treat it as absolute episode number
                     # Now check if this absolute episode maps to a different season/episode in XEM

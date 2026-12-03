@@ -41,9 +41,12 @@ class MediaMatcher:
                       metadata_numbering: bool = True) -> Optional[int]:
         """Absolute episode for S/E of this item's show (see anime_utils.absolute_episode_for).
 
-        metadata_numbering=False for XEM/scene-mapped S/E: only the arithmetic
-        over season counts applies then.
+        metadata_numbering=False for XEM/scene-mapped S/E: the absolute number
+        is then the item's own S/E's, since scene seasons have other lengths.
         """
+        if not metadata_numbering:
+            season = item.get('season') or item.get('season_number')
+            episode = item.get('episode') or item.get('episode_number')
         if season is None or episode is None:
             return None
         return absolute_episode_for(season, episode,
@@ -64,9 +67,7 @@ class MediaMatcher:
             if uses_absolute and detected_absolute:
                 return detected_absolute
 
-            # Callers pass a clone carrying XEM-mapped S/E when a mapping applies
-            return self._absolute_for(item, target_season, target_episode,
-                                      metadata_numbering=not item.get('_xem_mapped'))
+            return self._absolute_for(item, target_season, target_episode)
         except Exception as e:
             logging.debug(f"Could not compute absolute episode for item: {e}")
             return None
@@ -214,12 +215,6 @@ class MediaMatcher:
         elif counts:
             abs_target = self._absolute_for(item, season, episode, metadata_numbering=not xem_mapping)
             fits = abs_target is not None and abs_target in numbers
-            if not fits and xem_mapping:
-                # The item's own (metadata) numbering names the same episode
-                own_season = item.get('season') or item.get('season_number')
-                own_episode = item.get('episode') or item.get('episode_number')
-                own_abs = self._absolute_for(item, own_season, own_episode) if own_season else None
-                fits = own_abs is not None and own_abs in numbers
         else:
             pack_season = ctx['pack_season']
             fits = pack_season is None or season == pack_season
@@ -320,14 +315,7 @@ class MediaMatcher:
         _add(by_episode_only.get(target_episode, []))
 
         if is_anime:
-            item_clone = dict(item)
-            if target_season is not None:
-                item_clone['season'] = target_season
-                item_clone['season_number'] = target_season
-            item_clone['episode'] = target_episode
-            item_clone['episode_number'] = target_episode
-            item_clone['_xem_mapped'] = xem_mapping is not None
-            abs_target = self._compute_absolute_episode_for_item(item_clone)
+            abs_target = self._compute_absolute_episode_for_item(item)
             if abs_target is not None and abs_target != target_episode:
                 _add(by_season_episode.get((None, abs_target), []))
                 _add(by_season_episode.get((1, abs_target), []))
