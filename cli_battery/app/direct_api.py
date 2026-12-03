@@ -685,9 +685,46 @@ def _build_show_metadata_dict(item: Item) -> dict:
     return md
 
 
+XEM_REFRESH_DAYS = 7
+
+
+def _xem_is_fresh(item: Item) -> bool:
+    """True when the show has an XEM answer (a map, or [] for none) under a
+    week old. The {} that failed requests used to store forever is not one."""
+    for m in item.item_metadata or []:
+        if m.key != 'xem_mapping':
+            continue
+        try:
+            value = json.loads(m.value)
+        except (json.JSONDecodeError, TypeError):
+            return False
+        if not isinstance(value, list):
+            return False
+        updated = m.last_updated
+        if updated is None:
+            return False
+        if updated.tzinfo is None:
+            updated = updated.replace(tzinfo=timezone.utc)
+        return datetime.now(timezone.utc) - updated < timedelta(days=XEM_REFRESH_DAYS)
+    return False
+
+
+def _store_xem(session: SqlAlchemySession, item_id, value: list) -> None:
+    now = datetime.now(_get_local_tz())
+    # Bulk UPDATE rather than mutating a loaded row: a concurrent
+    # _refresh_show can delete the row between load and flush, which made
+    # the ORM raise StaleDataError and fail the whole lookup.
+    updated = session.query(Metadata).filter_by(item_id=item_id, key='xem_mapping').update(
+        {'value': json.dumps(value), 'last_updated': now}, synchronize_session=False)
+    if not updated:
+        session.add(Metadata(item_id=item_id, key='xem_mapping',
+                             value=json.dumps(value), provider='xem', last_updated=now))
+
+
 def _fetch_and_store_xem(item: Item, session: SqlAlchemySession, metadata_dict: dict):
-    """Fetch XEM mapping if missing and store it."""
-    if 'xem_mapping' in metadata_dict:
+    """Fetch the show's XEM mapping when it has none under a week old, and
+    store it. A failed request stores nothing (xem_utils retries it later)."""
+    if _xem_is_fresh(item):
         return
     ids = metadata_dict.get('ids', {})
     tvdb_id = ids.get('tvdb') if isinstance(ids, dict) else None
@@ -695,19 +732,10 @@ def _fetch_and_store_xem(item: Item, session: SqlAlchemySession, metadata_dict: 
         return
     try:
         xem_data = fetch_xem_mapping(tvdb_id)
-        xem_value = xem_data if xem_data else {}
-        metadata_dict['xem_mapping'] = xem_value
-        now = datetime.now(_get_local_tz())
-        # Bulk UPDATE rather than mutating a loaded row: a concurrent
-        # _refresh_show can delete the row between load and flush, which made
-        # the ORM raise StaleDataError and fail the whole lookup.
-        updated = session.query(Metadata).filter_by(item_id=item.id, key='xem_mapping').update(
-            {'value': json.dumps(xem_value), 'last_updated': now}, synchronize_session=False)
-        if not updated:
-            session.add(Metadata(
-                item_id=item.id, key='xem_mapping',
-                value=json.dumps(xem_value), provider='xem', last_updated=now,
-            ))
+        if xem_data is None:
+            return
+        metadata_dict['xem_mapping'] = xem_data
+        _store_xem(session, item.id, xem_data)
     except Exception as e:
         logger.error(f"XEM fetch error for {item.imdb_id}: {e}")
 
@@ -1225,7 +1253,7 @@ class DirectAPI:
                         result[item.imdb_id] = md
 
                         # Check XEM
-                        if 'xem_mapping' not in md:
+                        if not _xem_is_fresh(item):
                             items_missing_xem[item.id] = item.imdb_id
                             ids = md.get('ids', {})
                             tvdb_id = ids.get('tvdb') if isinstance(ids, dict) else None
@@ -1236,19 +1264,12 @@ class DirectAPI:
                 for tvdb_id, item_id in tvdb_ids_to_fetch.items():
                     imdb_id_for_xem = items_missing_xem.get(item_id)
                     try:
-                        xem_data = fetch_xem_mapping(tvdb_id) or {}
+                        xem_data = fetch_xem_mapping(tvdb_id)
+                        if xem_data is None:
+                            continue
                         if imdb_id_for_xem and imdb_id_for_xem in result:
                             result[imdb_id_for_xem]['xem_mapping'] = xem_data
-                        now = datetime.now(_get_local_tz())
-                        existing = session.query(Metadata).filter_by(item_id=item_id, key='xem_mapping').first()
-                        if existing:
-                            existing.value = json.dumps(xem_data)
-                            existing.last_updated = now
-                        else:
-                            session.add(Metadata(
-                                item_id=item_id, key='xem_mapping',
-                                value=json.dumps(xem_data), provider='xem', last_updated=now,
-                            ))
+                        _store_xem(session, item_id, xem_data)
                     except Exception as e:
                         logger.error(f"XEM fetch error for TVDB {tvdb_id}: {e}")
 

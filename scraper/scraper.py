@@ -260,7 +260,8 @@ def scrape(imdb_id: str, tmdb_id: str, title: str, year: int, content_type: str,
                 if show_metadata:
                     # Store airs data if available
                     airs_data = show_metadata.get('airs')
-                    xem_mapping_list = show_metadata.get('xem_mapping')
+                    # [] = XEM has no map for the show (older entries stored {}): none either way
+                    xem_mapping_list = show_metadata.get('xem_mapping') or None
                     if xem_mapping_list and show_episode_order(imdb_id):
                         # XEM maps TVDB aired-order numbers; the show uses another order
                         logging.info(f"Ignoring XEM mapping for {title}: the show uses episode order {show_episode_order(imdb_id)}")
