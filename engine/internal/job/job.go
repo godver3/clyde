@@ -81,6 +81,9 @@ type Entry struct {
 	// Pieces then cover its whole volumes, in archive order, and reads
 	// decode the member from its start (see packed.go).
 	Packed *Packed `json:"packed,omitempty"`
+	// Prefix is served before the pieces (a track cut from a CD image:
+	// its own FLAC header, then the image's frames). Size includes it.
+	Prefix []byte `json:"prefix,omitempty"`
 
 	// RealName is set on a listed entry whose Name the mount changed (an
 	// extra's "-featurette" suffix): lookups by the real name, e.g. a
@@ -602,6 +605,9 @@ func unnestRAR(ctx context.Context, res *Result, todo []*posted, parallel int, p
 
 // slicePieces returns the pieces covering [off, off+n) of the bytes that
 // pcs describe in order.
+// SlicePieces is the part [off, off+n) of an entry's pieces.
+func SlicePieces(pcs []Piece, off, n int64) []Piece { return slicePieces(pcs, off, n) }
+
 func slicePieces(pcs []Piece, off, n int64) []Piece {
 	var out []Piece
 	pos := int64(0)

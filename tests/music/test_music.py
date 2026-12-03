@@ -264,6 +264,12 @@ def test_rd_selects_audio_files_and_keeps_cached(monkeypatch):
     assert ('/torrents/selectFiles/T1', {'files': '2,3'}) in r.calls
 
 
+def test_rd_keeps_a_disc_images_cue_sheet(monkeypatch):
+    files = [{'id': 1, 'path': '/Album.flac'}, {'id': 2, 'path': '/Album.cue'}, {'id': 3, 'path': '/Album.log'}]
+    r = _RD(monkeypatch, ['waiting_files_selection', 'downloaded'], files)
+    assert ('/torrents/selectFiles/T1', {'files': '1,2'}) in r.calls
+
+
 @pytest.mark.parametrize('statuses,files', [(['waiting_files_selection', 'downloading'], _FILES),
                                             (['waiting_files_selection'], _FILES[:1])])
 def test_rd_removes_uncached_or_audioless_torrents(monkeypatch, statuses, files):
