@@ -228,6 +228,17 @@ def search_torrents(artist: str, album: str) -> List[dict]:
     return out
 
 
+def _queries(artist: str, title: str) -> List[tuple]:
+    first, short = match.primary_artist(artist), ' '.join(match.bare(title))
+    out, seen = [], set()
+    for q in ((artist, title), (first, title), (first, short)):
+        key = tuple(match.normalize(' '.join(q)))
+        if q[1] and key not in seen:
+            seen.add(key)
+            out.append(q)
+    return out
+
+
 def _submit(mount, mbid: str, r: dict) -> str:
     """Put a release on the mount. Returns its job id, '' when it can't be had."""
     logger.info('trying %s (%s, %s)', r['name'], r['indexer'], r['quality'])
@@ -306,9 +317,15 @@ def _fetch(mbid: str) -> None:
         sources.insert(0 if cfg['source'] == 'debrid' else len(sources), search_torrents)
     # The first source's releases in the wanted quality, then everything: a second
     # search (time, indexer API hits) only when the first had nothing that works.
+    first = match.primary_artist(album['artist'])
     for n, search in enumerate(sources, 1):
-        results += search(album['artist'], title)
-        found = match.rank(results, album['artist'], title, info['min_tracks'], cfg['quality'], tried)
+        # The credit as the catalog spells it, then its first artist, then without "(...)" and "- X Remix":
+        # releases name fewer guests and indexers want every word. Each wording only when the last found nothing.
+        for query in _queries(album['artist'], title):
+            results += search(*query)
+            found = match.rank(results, first, title, info['min_tracks'], cfg['quality'], tried, credit=album['artist'])
+            if found:
+                break
         if n < len(sources) or not cfg.get('fallback', True):
             found = [r for r in found if r['quality'] == cfg['quality']]
         # Per quality and per source: torrents that are not cached must not use up the tries for usenet.
@@ -573,11 +590,15 @@ def _finish(mount, album: dict, job: str, info: dict, cfg: dict) -> bool:
             _useless[(album['tried'] or [''])[-1]] = time.time()
             return False
         time.sleep(0.5)
+    wanted = [t for t in info['tracks'] if not album['only'] or t['title'] in album['only']]
     if album['mbid'].startswith(DIRECT):
-        wanted = [t for t in info['tracks'] if not album['only'] or t['title'] in album['only']]
         picked = match.pick_exact(files, wanted, f"{album['artist']} {album['title']}")
+    elif files and sum(map(match.obfuscated, files)) * 2 > len(files):
+        # Hashes for names: their order says nothing about the track order. The files' tags and lengths do.
+        picked = match.pick_tagged(probe(files), wanted) if len(files) <= 200 else {}
+        if not album['only']:
+            files = list(picked.values())
     else:
-        wanted = [t for t in info['tracks'] if not album['only'] or t['title'] in album['only']]
         picked = match.pick_songs(files, info['tracks'], [t['title'] for t in wanted])
     if album['only']:  # single songs: make sure it is the right one, and look inside the files for the rest
         picked = _verify(files, picked, wanted)
@@ -595,7 +616,10 @@ def _finish(mount, album: dict, job: str, info: dict, cfg: dict) -> bool:
         return False
     if not store.get(album['mbid']):
         return False  # removed meanwhile; the caller deletes the job
-    folder, links = link(album, files, cfg['library_path'])
+    number = {t['title']: t.get('n') for t in info['tracks']}
+    names = {f: safe_name(f"{int(number[t]):02d} - {t}" if number.get(t) else t) + os.path.splitext(f)[1]
+             for t, f in picked.items() if match.obfuscated(f)}
+    folder, links = link(album, files, cfg['library_path'], names)
     for path in set(album['files']) - set(links):  # the replaced release's links
         if os.path.islink(path):
             os.unlink(path)
@@ -605,7 +629,7 @@ def _finish(mount, album: dict, job: str, info: dict, cfg: dict) -> bool:
         except OSError:
             pass
     store.update(album['mbid'], state=store.READY, error='', folder=folder, files=links,
-                 songs=[[t, os.path.join(folder, os.path.basename(f))] for t, f in picked.items()])
+                 songs=[[t, os.path.join(folder, names.get(f) or os.path.basename(f))] for t, f in picked.items()])
     logger.info('%s - %s: ready, %d tracks from %s', album['artist'], album['title'], len(links), name)
     forget_in_plex(set(album['files']) - set(links))
     scan_plex(folder)
@@ -645,14 +669,15 @@ def safe_name(text: str) -> str:
     return re.sub(r'[<>:"/\\|?*\x00-\x1f]', '_', text).strip(' .')[:120] or '_'
 
 
-def link(album: dict, files: List[str], root: str) -> tuple:
-    """Artist/Album (Year)/track symlinks into the mount."""
+def link(album: dict, files: List[str], root: str, names: Optional[dict] = None) -> tuple:
+    """Artist/Album (Year)/track symlinks into the mount. names: a link name for a file whose own name is a hash."""
+    names = names or {}
     name = f"{album['title']} ({album['year']})" if album.get('year') else album['title']
     folder = os.path.join(root, safe_name(album['artist']), safe_name(name))
     os.makedirs(folder, exist_ok=True)
     links = []
     for target in sorted(files):
-        path = os.path.join(folder, os.path.basename(target))
+        path = os.path.join(folder, names.get(target) or os.path.basename(target))
         if os.path.islink(path):
             os.unlink(path)
         if not os.path.exists(path):  # never replace a real file

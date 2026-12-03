@@ -915,3 +915,86 @@ def test_song_files_ignore_format_tags_and_guests_before_the_dash():
     for other in ('/Marshmello, Khalid & Illenium - Silence (Remix).mp3', '/Lupe Fiasco - Battle Scars and Wounds.mp3', '/A - Song (Live) [320].mp3'):
         assert match.song_files([other], other[1:].split(' ')[0].rstrip(','), 'Silence' if 'Silence' in other else
                                 'Battle Scars' if 'Scars' in other else 'Song') == []
+
+
+@pytest.mark.parametrize('credit,first', [
+    ('Marshmello feat. Khalid', 'Marshmello'),
+    ('Fat Joe, Remy Ma, JAY Z featuring French Montana and InfaRed', 'Fat Joe'),
+    ('Black Tiger Sex Machine & Panther', 'Black Tiger Sex Machine & Panther'),  # "&" joins duos too
+    ('Axwell /\\ Ingrosso', 'Axwell /\\ Ingrosso'),
+    ('Wiz Khalifa x Charlie Puth', 'Wiz Khalifa'),
+])
+def test_primary_artist(credit, first):
+    assert match.primary_artist(credit) == first
+
+
+@pytest.mark.parametrize('release,artist,album,credit,ok', [
+    ('Marshmello Khalid-Silence-16BIT-WEBFLAC-2017-STASIAUDIO', 'Marshmello', 'Silence', 'Marshmello feat. Khalid', True),
+    ('Marshmello Khalid-Silence Rude Kid Remix -16BIT-WEBFLAC-2017-STASIAUDIO', 'Marshmello', 'Silence', 'Marshmello feat. Khalid', False),
+    ('Marshmello Khalid-Silence-16BIT-WEBFLAC-2017-STASIAUDIO', 'Marshmello', 'Silence', '', False),  # Khalid unknown
+    ('Fat Joe - All The Way Up (Remix) (feat. French Montana   Infared) - Single-FLAC', 'Fat Joe', 'All the Way Up (remix)', '', True),
+    ('Black Tiger Sex Machine-Zombie x O Fortuna-SINGLE-WEB-2024-XTC', 'Black Tiger Sex Machine', 'Zombie x O Fortuna',
+     'Black Tiger Sex Machine & Panther', True),
+    ('Marshmello & Bastille - Happier - Single (2018) MP3', 'Marshmello', 'Happier', 'Marshmello & Bastille', True),
+])
+def test_matches_with_the_full_credit(release, artist, album, credit, ok):
+    assert match.matches(release, artist, album, credit) is ok
+
+
+def test_search_wordings_go_from_the_full_credit_to_the_bare_title():
+    assert worker._queries('Fat Joe, Remy Ma, JAY Z featuring French Montana and InfaRed', 'All the Way Up (remix)') == [
+        ('Fat Joe, Remy Ma, JAY Z featuring French Montana and InfaRed', 'All the Way Up (remix)'),
+        ('Fat Joe', 'All the Way Up (remix)'), ('Fat Joe', 'all the way up')]
+    assert worker._queries('Stormzy', 'Heavy Is the Head') == [('Stormzy', 'Heavy Is the Head')]
+
+
+def test_a_later_wording_is_searched_only_when_the_first_found_nothing(db, monkeypatch):
+    asked = []
+
+    def search(a, b):
+        asked.append((a, b))
+        return [{'name': 'Marshmello Khalid-Silence-16BIT-WEBFLAC-2017-STASIAUDIO', 'bytes': 3e7, 'url': 'u', 'indexer': 'n'}] if a == 'Marshmello' else []
+    search.__name__ = 'search_indexers'
+    tried = []
+    monkeypatch.setattr(worker, 'unavailable', lambda: '')
+    monkeypatch.setattr(worker, '_debrid', lambda: None)
+    monkeypatch.setattr(worker, 'search_indexers', search)
+    monkeypatch.setattr(worker, '_submit', lambda c, m, r: tried.append(r['name']) or '')
+    monkeypatch.setattr(worker.catalog, 'details', lambda m: {'tracks': [], 'min_tracks': 1})
+    monkeypatch.setattr(worker.mounts, 'get', lambda: SimpleNamespace(usenet=lambda: True))
+    store.add('m1', artist='Marshmello feat. Khalid', title='Silence')
+    worker._fetch('m1')
+    assert asked == [('Marshmello feat. Khalid', 'Silence'), ('Marshmello', 'Silence')]
+    assert tried == ['Marshmello Khalid-Silence-16BIT-WEBFLAC-2017-STASIAUDIO']
+
+
+def test_obfuscated_names():
+    assert match.obfuscated('/m/x/26898700d3fd90d03b639b9682ab55af.flac')
+    assert match.obfuscated('HqifhbykXeoPfbfQ12yydNF0ulkU.mp3')
+    assert not match.obfuscated('/m/01 - Send Me on My Way.flac')
+    assert not match.obfuscated('01-stormzy-big_michael.mp3')
+
+
+def test_untagged_obfuscated_file_is_matched_by_its_length_alone_when_only_it_fits():
+    probed = [{'file': '/a/26898700d3fd90d03b639b9682ab55af.flac', 'title': '', 'ms': 262500},
+              {'file': '/a/9f1c2b7d4e5a6b7c8d9e0f1a2b3c4d5e.flac', 'title': '', 'ms': 180000}]
+    assert match.pick_tagged(probed, [{'title': 'Send Me On My Way', 'ms': 262000}]) == {'Send Me On My Way': probed[0]['file']}
+    probed[1]['ms'] = 264000  # two files that long: no way to tell
+    assert match.pick_tagged(probed, [{'title': 'Send Me On My Way', 'ms': 262000}]) == {}
+    plain = [{'file': '/a/01 - Intro.flac', 'title': '', 'ms': 262500}]  # a readable name is never matched by length alone
+    assert match.pick_tagged(plain, [{'title': 'Send Me On My Way', 'ms': 262000}]) == {}
+
+
+def test_obfuscated_album_is_linked_by_tags_with_readable_names(db, tmp_path, monkeypatch):
+    files = [str(tmp_path / 'mnt' / f'{h}.flac') for h in ('ffff0000aaaa1111bbbb2222', '0000ffffaaaa1111bbbb2222')]
+    tags = {files[0]: ('Crown', 200000), files[1]: ('Big Michael', 147000)}  # hash order is not track order
+    monkeypatch.setattr(worker, 'probe', lambda fs: [{'file': f, 'title': tags[f][0], 'ms': tags[f][1]} for f in fs])
+    monkeypatch.setattr(worker, 'forget_in_plex', lambda paths: None)
+    monkeypatch.setattr(worker.jellyfin, 'updated', lambda folder: None)
+    mount = SimpleNamespace(files=lambda job, name: (worker.mounts.READY, files))
+    store.add('m1', artist='Stormzy', title='Heavy Is the Head')
+    info = {'tracks': [{'title': 'Big Michael', 'n': 1, 'ms': 147000}, {'title': 'Crown', 'n': 3, 'ms': 200000}], 'min_tracks': 2}
+    assert worker._finish(mount, store.get('m1'), 'job', info, {'library_path': str(tmp_path / 'lib')})
+    a = store.get('m1')
+    assert sorted(os.path.basename(p) for p in a['files']) == ['01 - Big Michael.flac', '03 - Crown.flac']
+    assert {t: os.readlink(p) for t, p in a['songs']} == {'Big Michael': files[1], 'Crown': files[0]}
