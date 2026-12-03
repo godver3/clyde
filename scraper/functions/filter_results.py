@@ -283,6 +283,19 @@ def _sub_series_alias_words(alias, main_title):
             and not _YEAR_TOKEN.fullmatch(word)}
 
 
+def _names_wanted_season(original_title, parsed_title, query_title, season_title_words, season, season_counts):
+    """Whether a release with no season number says which season it is: by the
+    season's own name, or as a sub-series when the last season is wanted (a
+    sub-series is usually the newest one, and its romanized name isn't in the metadata)."""
+    words = set(re.findall(r'[a-z0-9]+', normalize_title(original_title).lower()))
+    own = {w for w in season_title_words or () if len(w) > 2 and w not in _TITLE_FILLER_WORDS
+           and w not in _SUB_SERIES_GENERIC_WORDS} - set(re.findall(r'[a-z0-9]+', query_title or ''))
+    if own and own <= words:
+        return True
+    seasons = [int(s) for s in season_counts or {} if str(s).isdigit() and int(s) > 0]
+    return bool(seasons and season >= max(seasons) and _sub_series_alias_words(parsed_title or '', query_title or ''))
+
+
 def _is_nzb_result(result):
     return bool(result.get('protocol') == 'nzb' or result.get('nzb_url')
                 or str(result.get('scraper_type') or '').lower() == 'newznab')
@@ -1909,6 +1922,17 @@ def filter_results(
 
                     # --- Episode Check --- 
                     episode_match = False
+                    # "Inuyasha Kanketsu-hen - 01" counts within its own season, so it isn't
+                    # S04E01. In the original-episode fallback below, an anime release without
+                    # a season (parsed as S1) needs the absolute number, or a name for the
+                    # season wanted.
+                    number_needs_season = (
+                        is_anime and not parsed_info.get('seasons') and (original_season or season) > 1
+                        and result.get('target_abs_episode') is not None
+                        and result['target_abs_episode'] not in (result_episodes or [])
+                        and not _names_wanted_season(
+                            original_title, normalized_parsed_title, normalized_query_title, season_title_words,
+                            original_season or season, season_episode_counts))
                     parsed_date_str = None # Initialize parsed date string
                     #logging.debug(f"Inspecting parsed_info for '{original_title}': {parsed_info}") # Log parsed_info
 
@@ -2032,7 +2056,8 @@ def filter_results(
                     # -----------------------------------------------------------------
 
                     # --- Use original episode for final episode matching if available ---
-                    if not episode_match and original_episode is not None and original_episode != episode:
+                    if (not episode_match and original_episode is not None and original_episode != episode
+                            and not (result_episodes and number_needs_season)):
                         logging.debug(f"Trying original episode fallback: original_episode={original_episode}, xem_episode={episode}, result_episodes={result_episodes} for '{original_title}'")
                         # Try matching against the original episode number
                         if original_episode in result_episodes:
