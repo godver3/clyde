@@ -50,6 +50,8 @@ def _check_api_token():
 # assets, and integrations that bring their own credentials (Overseerr/rclone/Plex
 # webhooks, and Bazarr's Sonarr/Radarr emulation, which checks its own API key).
 _PUBLIC_ENDPOINTS = frozenset({
+    # Clyde as a Lidarr for SeerrNG: checks its own API key, off without one.
+    'lidarr.endpoint',
     'static', 'favicon', 'dynamic_favicon', 'manifest', 'redirect_placeholder',
     'auth.login', 'auth.unauthorized', 'oidc.login', 'oidc.callback',
     'over_usage.index', 'tooltip.get_tooltips',

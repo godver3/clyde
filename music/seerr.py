@@ -45,21 +45,12 @@ def _take(source: str, request_id, mbid: str, requester: str) -> None:
             logger.info('%s: music request %s waits: %s', source, request_id, why)
             return
         try:
-            info = catalog.details(mbid)
-            worker.adopt(mbid, info)
+            info = worker.request_album(mbid)
         except Exception as exc:  # tried again on the next run
-            logger.warning('%s: album %s could not be looked up (%s)', source, mbid, type(exc).__name__)
+            logger.warning('%s: album %s could not be requested (%s)', source, mbid, type(exc).__name__)
             return
-        mine = store.get(mbid)
-        if not mine:
-            store.add(mbid, **{k: info[k] for k in ('artist', 'title', 'year', 'kind', 'cover')})
-        elif mine['only'] or mine['state'] == store.FAILED:  # some songs of it are here: now the whole album
-            if mine['state'] in (store.WANTED, store.WORKING):
-                return
-            store.update(mbid, only=[], before=mine['only'], state=store.WANTED, error='', tried=[])
         store.mark_request(source, request_id)
         logger.info('%s: %s requested %s - %s', source, requester or 'someone', info['artist'], info['title'])
-        worker.start(mbid)
 
 
 def webhook(data: dict) -> None:

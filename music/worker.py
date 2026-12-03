@@ -106,6 +106,25 @@ def adopt(mbid: str, info: dict, wait: float = 0) -> None:
         _active.discard(old)
 
 
+def request_album(mbid: str) -> dict:
+    """Have the whole album (some of its songs, or a failed try, may be here already). Returns its catalog entry."""
+    info = catalog.details(mbid)
+    adopt(mbid, info)
+    mine = store.get(mbid)
+    if not mine:
+        store.add(mbid, **{k: info[k] for k in ('artist', 'title', 'year', 'kind', 'cover')})
+    elif mine['state'] in (store.WANTED, store.WORKING):
+        if mine['only']:
+            raise RuntimeError('some songs of it are being fetched right now')
+        return info
+    elif mine['only'] or mine['state'] == store.FAILED:
+        store.update(mbid, only=[], before=mine['only'], state=store.WANTED, error='', tried=[])
+    else:
+        return info
+    start(mbid)
+    return info
+
+
 def resume() -> None:
     """Pick up albums a restart interrupted."""
     for a in store.all_albums():

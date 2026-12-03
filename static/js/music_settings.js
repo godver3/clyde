@@ -48,5 +48,13 @@
         setTimeout(() => { b.textContent = 'Save'; }, 2000);
         load();
     };
+    async function key(body) {
+        const r = await api('lidarr-key', body);
+        if (r.success) $('ms-key').value = r.key; else alert(r.error);
+    }
+    $('ms-host').textContent = location.host;
+    $('ms-key-new').onclick = () => { if (!$('ms-key').value || confirm('The old key stops working.')) key({ on: true }); };
+    $('ms-key-off').onclick = () => key({ on: false });
+    key();
     load();
 })();

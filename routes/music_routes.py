@@ -3,6 +3,7 @@
 import gzip
 import logging
 import os
+import secrets
 import threading
 import time
 import uuid
@@ -11,7 +12,7 @@ from flask import Blueprint, abort, jsonify, render_template, request
 
 from music import catalog, importer, jellyfin, store, worker
 from routes.models import admin_required
-from utilities.settings import set_setting
+from utilities.settings import get_setting, set_setting
 
 music_bp = Blueprint('music', __name__)
 _resumed = False
@@ -286,6 +287,15 @@ def jellyfin_libraries():
         return jsonify({'success': True, 'enabled': True, 'libraries': jellyfin.libraries()})
     except Exception as exc:
         return _fail(f'Jellyfin did not answer ({type(exc).__name__}).', 502)
+
+
+@music_bp.route('/api/lidarr-key', methods=['GET', 'POST'])
+@admin_required
+def lidarr_key():
+    """The API key of routes/lidarr_routes.py; POST {"on": true} makes a new one, {"on": false} switches it off."""
+    if request.method == 'POST':
+        set_setting(worker.SECTION, 'lidarr_key', secrets.token_hex(16) if (request.get_json(silent=True) or {}).get('on') else '')
+    return jsonify({'success': True, 'key': get_setting(worker.SECTION, 'lidarr_key', '') or ''})
 
 
 @music_bp.route('/api/settings', methods=['POST'])

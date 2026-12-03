@@ -2,6 +2,7 @@
 
 import os
 import re
+import time
 from typing import List, Optional, Tuple
 
 from utilities.settings import get_setting
@@ -76,6 +77,7 @@ class CliMount:
     def __init__(self):
         from usenet.climount_client import CliMountClient
         self.client = CliMountClient()
+        self.since = {}  # job -> when it was first seen finished
 
     def usenet(self) -> bool:
         return self.client.is_enabled()
@@ -132,7 +134,11 @@ class CliMount:
             names = [status.get('name') or '', name]
         folder = self._folder(names)
         out = _audio([os.path.join(d, f) for d, _, fs in os.walk(folder) for f in fs]) if folder else []
-        return (READY, out) if out else (WAITING, [])
+        if out:
+            return READY, out
+        # Finished without audio (a broken or wrong post), or its folder never appears.
+        waited = time.time() - self.since.setdefault(job, time.time())
+        return (GONE if waited > (15 if folder and os.listdir(folder) else 180) else WAITING), []
 
     def drop(self, job: str) -> None:
         if not _torrent(job)[0]:
