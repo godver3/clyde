@@ -368,15 +368,22 @@ _add_lock = threading.Lock()
 _last_add = [0.0]
 
 
+USENET_LOOKS = 3  # usenet releases opened per song: each one uses an indexer grab
+
+
 def fetch_from_packs(mbid: str, artist: str, title: str, year: str = '') -> bool:
-    """The last resort for one song (the album entry is there, with the song as its `only`): torrents of the artist's
-    albums and discographies, then the year's chart packs. The debrid account shows a torrent's files before anything
-    is kept, so only the song's own file is selected. File lists are remembered: a pack is looked into once, not once
-    per song. Usenet is left out: a grab would be spent to look inside."""
-    if not _debrid() or unavailable() or not _claim(mbid):
+    """The last resort for one song (the album entry is there, with the song as its `only`): usenet releases that name
+    the song (its single, a CD maxi, a remix EP), then torrents of the artist's albums and discographies, then the
+    year's chart packs. The song's length decides whether a file is the right version. Torrent file lists are
+    remembered: a pack is looked into once, not once per song."""
+    if unavailable() or not _claim(mbid):
         return False
     mount, cfg = mounts.get(), settings()
     try:
+        if mount.usenet() and _from_holders(mount, mbid, artist, title, cfg):
+            return True
+        if not _debrid():
+            return False
         for kind, query in [('artist', artist)] + ([('charts', f'Billboard Hot 100 {year}')] if year else []):
             found, looks = match.packs(search_torrents(query, ''), artist, year if kind == 'charts' else ''), 0
             for r in found:
@@ -401,6 +408,26 @@ def fetch_from_packs(mbid: str, artist: str, title: str, year: str = '') -> bool
     finally:
         with _active_lock:
             _active.discard(mbid)
+
+
+def _from_holders(mount, mbid: str, artist: str, title: str, cfg: dict) -> bool:
+    first = match.primary_artist(artist)
+    found = match.holders(search_indexers(first, ' '.join(match.core(title))), first, title)
+    found = [r for r in found if time.time() - _useless.get(r['key'] + title, 0) > USELESS_FOR][:USENET_LOOKS]
+    for r in found:
+        album = store.get(mbid)
+        if not album:
+            return False
+        job = _submit(mount, mbid, r)
+        if job:
+            store.update(mbid, release_name=r['name'], quality=r['quality'], state=store.WORKING)
+            if _finish(mount, store.get(mbid), job, {'tracks': album['tracks'], 'min_tracks': 1}, cfg):
+                return True
+            _drop(mount, job)
+            store.update(mbid, job_id='', release_name='')
+        _useless[r['key'] + title] = time.time()
+    logger.info('%s - %s: not in the usenet releases that name it (%d opened)', artist, title, len(found))
+    return False
 
 
 class DebridBusy(Exception):

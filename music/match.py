@@ -35,6 +35,28 @@ def _find(hay: List[str], needle: List[str], start: int = 0) -> int:
     return -1
 
 
+_GLUE = {'and', 'x', 'vs', 'i'}  # "Axwell /\\ Ingrosso" is "Axwell and Ingrosso", "Axwell I Ingrosso", "Axwell Λ Ingrosso"
+
+
+def _find_artist(hay: List[str], artist: List[str]) -> tuple:
+    """(start, end) of the artist's words in hay, a joining word allowed between two of them; (-1, -1) when absent."""
+    at = _find(hay, artist)
+    if at >= 0:
+        return at, at + len(artist)
+    for i in range(len(hay)):
+        k, j = i, 0
+        while j < len(artist) and k < len(hay):
+            if hay[k] == artist[j]:
+                j, k = j + 1, k + 1
+            elif j and hay[k] in _GLUE:
+                k += 1
+            else:
+                break
+        if j == len(artist) and len(artist) > 1:
+            return i, k
+    return -1, -1
+
+
 _JOIN = {'feat', 'ft', 'featuring', 'and', 'with', 'x', 'vs'}
 
 
@@ -55,12 +77,11 @@ def matches(release: str, artist: str, album: str, credit: str = '') -> bool:
     words, a, b = normalize(release), normalize(artist), normalize(album)
     if not a or not b or _VIDEO.search(' '.join(words)):
         return False
-    if a[0] == 'the' and len(a) > 1 and _find(words, a) < 0:
+    if a[0] == 'the' and len(a) > 1 and _find_artist(words, a)[0] < 0:
         a = a[1:]
-    at = _find(words, a)
+    at, i = _find_artist(words, a)
     if at < 0 or at > 3:  # "[01/12] Artist - Album" at most
         return False
-    i = at + len(a)
     if words[i:i + len(a)] == a and words[i:i + len(b)] != b:
         i += len(a)  # "Artist - Artist - Album"
     if words[i:i + 1] and words[i] in _JOIN and words[i:i + len(b)] != b:
@@ -156,6 +177,35 @@ def song_files(paths: List[str], artist: str, title: str, most: int = 5) -> List
 
 
 _PACK = re.compile(r'\b(discography|complete|collection|anthology|greatest|best of|essential|hits|albums)\b', re.I)
+
+
+def core(title: str) -> List[str]:
+    """The song's own words: "Blue (Da Ba Dee) - Gabry Ponte Ice Pop Radio" -> blue. Which version it is, the length
+    says later."""
+    t = re.sub(r'\s*[\(\[][^)\]]*[\)\]]', '', (title or '').split(' - ')[0])
+    return normalize(t) or normalize(title)
+
+
+def holders(results: List[dict], artist: str, title: str) -> List[dict]:
+    """Releases that are not this song's album but name the artist and the song: its single, a CD maxi with its
+    remixes, a remix EP. The smallest first (a single before an album), FLAC before MP3 at the same size."""
+    out, seen, want = [], set(), core(title)
+    a = normalize(artist)
+    for r in results:
+        words = normalize(r.get('name') or '')
+        key = f"{r.get('name')}|{round((r.get('bytes') or 0) / 1e6)}"
+        at, end = _find_artist(words, a)
+        if key in seen or not want or _VIDEO.search(' '.join(words)) or not 0 <= at <= 4 or _find(words[end:], want) < 0:
+            continue
+        seen.add(key)
+        out.append({**r, 'quality': quality(r['name']), 'key': key})
+    version = set(normalize(title)) - set(want) - set(a) - {'feat', 'ft', 'with', 'and', 'the'}
+
+    def order(r):
+        words = set(normalize(r['name']))
+        other_mix = bool(words & {'remix', 'mix', 'edit', 'bootleg', 'rework'}) and not words & version
+        return (-len(words & version), other_mix, round((r.get('bytes') or 0) / 50e6), r['quality'] == 'mp3')
+    return sorted(out, key=order)
 
 
 def packs(results: List[dict], artist: str, charts: str = '') -> List[dict]:

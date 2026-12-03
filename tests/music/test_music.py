@@ -857,7 +857,7 @@ def test_a_song_comes_out_of_a_pack_and_packs_are_opened_once(db, monkeypatch):
     monkeypatch.setattr(worker, 'unavailable', lambda: '')
     monkeypatch.setattr(worker, '_debrid', lambda: P())
     monkeypatch.setattr(worker, 'ADD_EVERY', 0)
-    monkeypatch.setattr(worker.mounts, 'get', lambda: SimpleNamespace(add_torrent=lambda *a: True, drop=lambda j: None))
+    monkeypatch.setattr(worker.mounts, 'get', lambda: SimpleNamespace(add_torrent=lambda *a: True, drop=lambda j: None, usenet=lambda: False))
     monkeypatch.setattr(importer, '_ms', lambda s: 0)
     monkeypatch.setattr(worker, 'search_torrents', lambda q, a: [
         {'name': f'{q} Discography {n}', 'bytes': 9 - n, 'magnet': f'magnet:?xt=urn:btih:abc{n}', 'indexer': 'j'} for n in range(3)])
@@ -998,3 +998,44 @@ def test_obfuscated_album_is_linked_by_tags_with_readable_names(db, tmp_path, mo
     a = store.get('m1')
     assert sorted(os.path.basename(p) for p in a['files']) == ['01 - Big Michael.flac', '03 - Crown.flac']
     assert {t: os.readlink(p) for t, p in a['songs']} == {'Big Michael': files[1], 'Crown': files[0]}
+
+
+@pytest.mark.parametrize('release,ok', [
+    ('Axwell and Ingrosso - More Than You Know (Remixes) (2017) MP3', True),
+    ('Axwell Ingrosso - More Than You Know (Remixes) MP3', True),
+    ('Axwell - More Than You Know (Remixes) MP3', False),
+])
+def test_artist_words_may_be_joined(release, ok):
+    assert match.matches(release, 'Axwell /\\ Ingrosso', 'More Than You Know (Remixes)') is ok
+
+
+def test_holders_are_releases_naming_the_song_the_closest_version_first():
+    rs = [{'name': n, 'bytes': b} for n, b in [
+        ('Eiffel 65 - Blue (Da Ba Dee) (1999) [CDM]', 60e6), ('Eiffel 65 - Europop (1999) MP3', 90e6),
+        ('The.Story.Of.Blue.Da.Ba.Dee.By.Eiffel.65.720p.WEBRip', 5e8),
+        ('Eiffel 65-Blue KNY Factory Remix-SINGLE-WEB-FLAC-2022-TVRf', 4e7),
+        ('Eiffel 65 - Blue (Gabry Ponte Ice Pop Mix) single', 3e7)]]
+    assert [r['name'] for r in match.holders(rs, 'Eiffel 65', 'Blue (Da Ba Dee) - Gabry Ponte Ice Pop Radio')] == [
+        'Eiffel 65 - Blue (Gabry Ponte Ice Pop Mix) single', 'Eiffel 65 - Blue (Da Ba Dee) (1999) [CDM]',
+        'Eiffel 65-Blue KNY Factory Remix-SINGLE-WEB-FLAC-2022-TVRf']
+    assert match.core('Water Verve (Mixed) - DJ Quicksilver Remix') == ['water', 'verve']
+
+
+def test_usenet_holders_are_opened_first_even_without_debrid(db, monkeypatch):
+    found = [{'name': f'Eiffel 65 - Blue (Da Ba Dee) CDM {n}', 'bytes': 6e7, 'url': f'u{n}', 'indexer': 'n'} for n in range(5)]
+    asked, opened = [], []
+    monkeypatch.setattr(worker, 'unavailable', lambda: '')
+    monkeypatch.setattr(worker, '_debrid', lambda: None)
+    monkeypatch.setattr(worker, 'search_indexers', lambda a, b: asked.append((a, b)) or found)
+    monkeypatch.setattr(worker, '_submit', lambda c, m, r: opened.append(r['url']) or 'job')
+    monkeypatch.setattr(worker, '_finish', lambda *a: opened[-1] == 'u1')
+    monkeypatch.setattr(worker, '_drop', lambda c, job: None)
+    monkeypatch.setattr(worker.mounts, 'get', lambda: SimpleNamespace(usenet=lambda: True))
+    store.add('s1', artist='Eiffel 65', title='Blue', only=['Blue (Da Ba Dee) - Gabry Ponte Ice Pop Radio'])
+    assert worker.fetch_from_packs('s1', 'Eiffel 65', 'Blue (Da Ba Dee) - Gabry Ponte Ice Pop Radio')
+    assert asked == [('Eiffel 65', 'blue')] and opened == ['u0', 'u1']
+    opened.clear()
+    monkeypatch.setattr(worker, '_finish', lambda *a: False)
+    store.add('s2', artist='Eiffel 65', title='Blue', only=['Blue (Da Ba Dee) - Gabry Ponte Ice Pop Radio'])
+    assert not worker.fetch_from_packs('s2', 'Eiffel 65', 'Blue (Da Ba Dee) - Gabry Ponte Ice Pop Radio')
+    assert opened == ['u1', 'u2', 'u3']  # u0 did not have it last time; still no more than USENET_LOOKS
