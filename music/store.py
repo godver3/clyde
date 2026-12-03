@@ -34,10 +34,10 @@ def _connect() -> sqlite3.Connection:
         conn.execute('ALTER TABLE imports ADD COLUMN jellyfin_key TEXT')
     conn.execute('''CREATE TABLE IF NOT EXISTS import_songs (
         import_id INTEGER NOT NULL, pos INTEGER NOT NULL, title TEXT, artist TEXT, album TEXT, album_artist TEXT, isrc TEXT,
-        mbid TEXT, song TEXT, state TEXT NOT NULL, track INTEGER, disc INTEGER, cover TEXT, year TEXT,
+        mbid TEXT, song TEXT, state TEXT NOT NULL, track INTEGER, disc INTEGER, cover TEXT, year TEXT, ms INTEGER,
         PRIMARY KEY (import_id, pos))''')
     have = {r['name'] for r in conn.execute('PRAGMA table_info(import_songs)')}
-    for name, kind in (('track', 'INTEGER'), ('disc', 'INTEGER'), ('cover', 'TEXT'), ('year', 'TEXT')):
+    for name, kind in (('track', 'INTEGER'), ('disc', 'INTEGER'), ('cover', 'TEXT'), ('year', 'TEXT'), ('ms', 'INTEGER')):
         if name not in have:
             conn.execute(f'ALTER TABLE import_songs ADD COLUMN {name} {kind}')
     return conn
@@ -121,9 +121,9 @@ def add_import(name: str, songs: List[dict]) -> int:
     with closing(_connect()) as c, c:
         iid = c.execute("INSERT INTO imports (name, state, added_at) VALUES (?, 'matched', ?)", (name, time.time())).lastrowid
         c.executemany("INSERT INTO import_songs (import_id, pos, title, artist, album, album_artist, isrc, track, disc, "
-                      "cover, year, state) VALUES (?,?,?,?,?,?,?,?,?,?,?,'matched')",
+                      "cover, year, ms, state) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,'matched')",
                       [(iid, n, s['title'], s['artist'], s['album'], s['album_artist'], s['isrc'],
-                        s.get('track'), s.get('disc'), s.get('cover'), s.get('year')) for n, s in enumerate(songs)])
+                        s.get('track'), s.get('disc'), s.get('cover'), s.get('year'), s.get('ms')) for n, s in enumerate(songs)])
     return iid
 
 

@@ -59,7 +59,8 @@ def _songs(data: bytes, name: str) -> List[dict]:
     for row in rows:
         s = {'title': get(row, 'track name'), 'artist': _first(get(row, 'artist name(s)'), net), 'album': get(row, 'album name'),
              'album_artist': _first(get(row, 'album artist name(s)'), net), 'isrc': get(row, 'isrc'),
-             'track': _int(get(row, 'track number')), 'disc': _int(get(row, 'disc number')),
+             'track': _int(get(row, 'track number')),
+             'ms': _int(get(row, 'track duration (ms)') or get(row, 'duration (ms)')), 'disc': _int(get(row, 'disc number')),
              'cover': get(row, 'album image url'),
              'year': (get(row, 'album release date') or get(row, 'release date'))[:4]}
         key = (s['title'].lower(), s['artist'].lower(), s['album'].lower())
@@ -165,7 +166,7 @@ def _direct(songs: List[dict]) -> Dict[int, tuple]:
         titles = {x['pos']: match.song_on((store.get(aid) or {}).get('tracks') or [], x['title']) for x in songs}
         have = _add(aid, [t for t in titles.values() if t]) if any(titles.values()) else set()
         return {p: (aid, t) for p, t in titles.items() if t in have}
-    tracks = [{'title': x['title'], 'n': x['track'], 'disc': x['disc'], 'artist': x['artist']} for x in songs]
+    tracks = [{'title': x['title'], 'n': x['track'], 'disc': x['disc'], 'artist': x['artist'], 'ms': _ms(x)} for x in songs]
     mine = store.get(aid)
     if not mine:
         store.add(aid, artist=artist, title=s['album'], year=s['year'] or '', cover=s['cover'] or '',
@@ -179,6 +180,24 @@ def _direct(songs: List[dict]) -> Dict[int, tuple]:
     if not have and (store.get(aid) or {}).get('state') == store.FAILED:
         store.delete(aid)  # nothing was linked; the backup makes its own entry
     return {x['pos']: (aid, x['title']) for x in songs if x['title'] in have}
+
+
+def _ms(s: dict) -> int:
+    """The song's length. Only looked up (older imports did not keep it) where a version is in play."""
+    if s.get('ms') or match.bare(s['title']) == match.normalize(s['title']):
+        return s.get('ms') or 0
+    try:
+        return catalog.song_ms(s['isrc'] or '')
+    except Exception:
+        return 0
+
+
+def _single(s: dict) -> tuple:
+    """(album id, title) of the song as a release of its own, ('', '') when there is none."""
+    title = match.plain(s['title'])
+    if match.normalize(title) == match.normalize(match.plain(s['album'] or '')):
+        return '', ''  # that was the album search
+    return _direct([{**s, 'album': title, 'album_artist': s['artist'], 'track': 0}]).get(s['pos'], ('', ''))
 
 
 def _in_library(mbid: str) -> set:
@@ -213,6 +232,10 @@ def _get_songs(iid: int, songs: List[dict]) -> None:
             continue
         if _state(iid) != 'fetching':
             return
+        mbid, song = _single(s)
+        if mbid:
+            store.set_songs(iid, [s['pos']], 'ready', mbid, song)
+            continue
         mbid, song = s['mbid'], s['song']
         with _backup_lock:
             try:

@@ -1,9 +1,11 @@
 """Fetches requested albums and songs: search usenet and torrents, put the release on the built-in mount, link, scan Plex."""
 
 import html
+import json
 import logging
 import os
 import re
+import subprocess
 import threading
 import time
 import xml.etree.ElementTree as ET
@@ -294,8 +296,9 @@ def _fetch(mbid: str) -> None:
         found = match.rank(results, album['artist'], title, info['min_tracks'], cfg['quality'], tried)
         if n < len(sources) or not cfg.get('fallback', True):
             found = [r for r in found if r['quality'] == cfg['quality']]
-        found = [r for q in dict.fromkeys(r['quality'] for r in found)
-                 for r in [x for x in found if x['quality'] == q][:TRIES_PER_QUALITY]]
+        # Per quality and per source: torrents that are not cached must not use up the tries for usenet.
+        kinds = dict.fromkeys((r['quality'], 'magnet' in r) for r in found)
+        found = [r for k in kinds for r in [x for x in found if (x['quality'], 'magnet' in x) == k][:TRIES_PER_QUALITY]]
         seen += len(found)
         logger.info('%s - %s: %d matching releases (%s)', album['artist'], album['title'], len(found), search.__name__)
         for r in found:
@@ -305,6 +308,7 @@ def _fetch(mbid: str) -> None:
             tried.append(r['key'])
             store.update(mbid, tried=tried)
             if not job:
+                logger.info('%s: %s', r['name'], 'not cached on the debrid account' if 'magnet' in r else 'could not be added')
                 continue
             store.update(mbid, release_name=r['name'], quality=r['quality'])
             if _finish(mount, store.get(mbid) or album, job, info, cfg):
@@ -328,13 +332,17 @@ def _finish(mount, album: dict, job: str, info: dict, cfg: dict) -> bool:
         if state == mounts.READY:
             break
         if state == mounts.GONE or time.time() > deadline:
+            logger.info('%s: the mount could not use it (incomplete or packed)', name)
             return False
         time.sleep(0.5)
     if album['mbid'].startswith(DIRECT):
         wanted = [t for t in info['tracks'] if not album['only'] or t['title'] in album['only']]
         picked = match.pick_exact(files, wanted, f"{album['artist']} {album['title']}")
     else:
-        picked = match.pick_songs(files, info['tracks'], album['only'] or [t['title'] for t in info['tracks']])
+        wanted = [t for t in info['tracks'] if not album['only'] or t['title'] in album['only']]
+        picked = match.pick_songs(files, info['tracks'], [t['title'] for t in wanted])
+    if album['only']:  # single songs: make sure it is the right one, and look inside the files for the rest
+        picked = _verify(files, picked, wanted)
     if album['only']:
         missing = [t for t in album['only'] if t not in picked]
         # Adding to what is there must bring the new song; an import takes what a release has.
@@ -359,6 +367,34 @@ def _finish(mount, album: dict, job: str, info: dict, cfg: dict) -> bool:
     scan_plex(folder)
     jellyfin.updated(folder)
     return True
+
+
+def probe(files: List[str]) -> List[dict]:
+    """[{'file', 'title', 'ms'}] from the files' tags; ffprobe reads only their start."""
+    def one(path):
+        try:
+            out = subprocess.run(['ffprobe', '-v', 'quiet', '-print_format', 'json', '-show_format', path], capture_output=True, timeout=30).stdout
+            fmt = json.loads(out or b'{}').get('format') or {}
+            tags = {k.lower(): v for k, v in (fmt.get('tags') or {}).items()}
+            return {'file': path, 'title': tags.get('title') or '', 'ms': int(float(fmt.get('duration') or 0) * 1000)}
+        except Exception as exc:
+            logger.info('%s could not be read (%s)', os.path.basename(path), type(exc).__name__)
+            return {'file': path, 'title': '', 'ms': 0}
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        return list(pool.map(one, files))
+
+
+def _verify(files: List[str], picked: dict, songs: List[dict]) -> dict:
+    """Drop picks whose length is another version's, then find what is missing by the files' own tags."""
+    length = {s['title']: s.get('ms') or 0 for s in songs}
+    check = {t: f for t, f in picked.items() if length.get(t)}
+    real = {p['file']: p['ms'] for p in probe(list(check.values()))} if check else {}
+    for title, f in check.items():
+        if real[f] and abs(real[f] - length[title]) > 15000:
+            logger.info('%s: %s is another version (%d s, wanted %d s)', title, os.path.basename(f), real[f] // 1000, length[title] // 1000)
+            picked = {t: x for t, x in picked.items() if t != title}
+    missing = [s for s in songs if s['title'] not in picked]
+    return {**picked, **match.pick_tagged(probe(files), missing)} if missing and len(files) <= 200 else picked
 
 
 def safe_name(text: str) -> str:

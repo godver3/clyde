@@ -26,6 +26,11 @@ from music import importer, match, store, worker
     ('Bad Meets Evil â€“ Hell The Sequel (Deluxe Edition) (2011) [FLAC', 'Bad Meets Evil', 'Hell: The Sequel', True),
     ('BAD MEETS EVIL - HELL THE SEQUEL (SCREWED)', 'Bad Meets Evil', 'Hell: The Sequel', False),
     ('sub urban - cradles (slowed reverb)', 'Sub Urban', 'Cradles', False),
+    ('Marshmello & Bastille - Happier - Single (2018) MP3', 'Marshmello', 'Happier', True),
+    ('Ed.Sheeran-Shape.Of.You-B01N308TZ9-WEB-2017-ZzZz', 'Ed Sheeran', 'Shape of You', True),
+    ('Ed Sheeran-Divide-Deluxe Edition-CD-FLAC-2017-PERFECT', 'Ed Sheeran', '÷', True),
+    ('Ed Sheeran-No.6 Collaborations Project-24BIT-WEB-FLAC-2019-TVRf', 'Ed Sheeran', '÷', False),
+    ('Alok And Ava Max - Car Keys Ayla Extended Mix-SINGLE-WEB-2023-FMC', 'Alok', 'Car Keys', False),
     ('Weezer-Weezer-CD-FLAC-1994-GRP', 'Weezer', 'Weezer', True),
     ('Weezer-Pinkerton-CD-FLAC-1996-GRP', 'Weezer', 'Weezer', False),
     ('Beyonce-Lemonade-WEB-2016-GRP', 'Beyoncé', 'Lemonade', True),
@@ -560,3 +565,42 @@ def test_songs_show_as_playing_only_with_music_on(db, monkeypatch):
     (row,) = np.now_playing(both, [], str(db / 'mnt'), music=True)
     assert (row['title'], row['subtitle'], row['protocol'], row['source'], row['progress']) == ('One', 'A · B', 'debrid', 'Rel-FLAC', 25.0)
     assert row['music'] and row['buffered'] and not np.has_remembered()
+
+
+def test_pick_tagged_uses_title_and_length():
+    p = [{'file': 'a.flac', 'title': 'Levels', 'ms': 337000}, {'file': 'b.flac', 'title': 'Levels (Radio Edit)', 'ms': 199000},
+         {'file': 'c.flac', 'title': 'Blue (Da Ba Dee)', 'ms': 284000}, {'file': 'd.mp3', 'title': 'Cooler Than Me', 'ms': 213000},
+         {'file': 'e.flac', 'title': 'Demons', 'ms': 177000}]
+
+    def pick(title, ms=0):
+        return match.pick_tagged(p, [{'title': title, 'ms': ms}]).get(title)
+    assert pick('Levels - Radio Edit', 199900) == 'b.flac' and pick('Levels', 338000) == 'a.flac'
+    assert pick('Cooler Than Me - Single Mix', 213900) == 'd.mp3' and pick('Cooler Than Me - Single Mix', 250000) is None
+    assert pick('Demons - Live London Sessions', 240000) is None and pick('Demons') == 'e.flac' and pick('Demons', 240000) is None
+
+
+def test_verify_drops_another_version_and_looks_inside_the_files(monkeypatch):
+    tags = {'/1.flac': ('Song', 400000), '/2.flac': ('Song', 200000)}
+    monkeypatch.setattr(worker, 'probe', lambda files: [{'file': f, 'title': tags[f][0], 'ms': tags[f][1]} for f in files])
+    assert worker._verify(list(tags), {'Song': '/1.flac'}, [{'title': 'Song', 'ms': 201000}]) == {'Song': '/2.flac'}
+    assert worker._verify(list(tags), {'Song': '/1.flac'}, [{'title': 'Song', 'ms': 0}]) == {'Song': '/1.flac'}
+
+
+def test_usenet_gets_its_own_tries_after_uncached_torrents(db, monkeypatch):
+    tor = [{'name': f'A-B-FLAC-2008-T{n}', 'bytes': 3e8, 'magnet': 'm', 'indexer': 'j'} for n in range(9)]
+    nzb = [{'name': 'A-B-FLAC-2008-N', 'bytes': 3e8, 'url': 'u', 'indexer': 'n'}]
+    tried = []
+    monkeypatch.setattr(worker, 'unavailable', lambda: '')
+    monkeypatch.setattr(worker, '_debrid', lambda: object())
+    monkeypatch.setattr(worker, 'settings', lambda: {'source': 'debrid', 'quality': 'flac', 'library_path': '/l', 'fallback': True})
+    for name, found in (('search_torrents', tor), ('search_indexers', nzb)):
+        def search(a, b, found=found):
+            return found
+        search.__name__ = name
+        monkeypatch.setattr(worker, name, search)
+    monkeypatch.setattr(worker, '_submit', lambda c, m, r: tried.append(r['name'][-2:]) or '')
+    monkeypatch.setattr(worker.catalog, 'details', lambda m: {'tracks': [], 'min_tracks': 1})
+    monkeypatch.setattr(worker.mounts, 'get', lambda: SimpleNamespace(usenet=lambda: True))
+    store.add('m1', artist='A', title='B')
+    worker._fetch('m1')
+    assert tried == ['T0', 'T1', 'T2', 'T3', 'T4', 'T5', '-N']

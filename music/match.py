@@ -14,7 +14,12 @@ _QUALIFIERS = set('ltd limited deluxe edition expanded remaster remastered reiss
 _MARK = re.compile(r'^((19|20)\d\d|\d?cd|\d?lp|web|flac|mp3|24bit|16bit|vinyl|v0|320|320kbps|m4a|alac)$')
 
 
+# Titles that are only a symbol, as releases spell them.
+_SYMBOLS = {'÷': 'divide', '×': 'x', '+': 'plus', '=': 'equals', '-': 'subtract'}
+
+
 def normalize(text: str) -> List[str]:
+    text = _SYMBOLS.get((text or '').strip(), text)
     t = re.sub('â€[“”™˜]?|Â', ' ', text or '')  # a dash or quote in the wrong encoding
     t = unicodedata.normalize('NFKD', t)
     t = ''.join(c for c in t if not unicodedata.combining(c)).lower()
@@ -41,8 +46,8 @@ def matches(release: str, artist: str, album: str) -> bool:
     i = at + len(a)
     if words[i:i + len(a)] == a and words[i:i + len(b)] != b:
         i += len(a)  # "Artist - Artist - Album"
-    if words[i:i + 1] and words[i] in ('feat', 'ft', 'featuring'):
-        i = next((k for k in range(i + 1, min(i + 7, len(words))) if words[k:k + len(b)] == b), i)
+    if words[i:i + 1] and words[i] in ('feat', 'ft', 'featuring', 'and', 'with', 'x', 'vs') and words[i:i + len(b)] != b:
+        i = next((k for k in range(i + 1, min(i + 8, len(words))) if words[k:k + len(b)] == b), i)  # "Artist & Other - Song"
     while i < len(words) and re.fullmatch(r'(19|20)\d\d', words[i]) and words[i:i + len(b)] != b:
         i += 1  # "Artist - 2008 - Album"
     if words[i:i + len(b)] != b:
@@ -51,7 +56,10 @@ def matches(release: str, artist: str, album: str) -> bool:
     for w in words[i + len(b):]:  # "Ghosts V" is not "Ghosts"
         if _MARK.match(w):
             return True
-        catalog = catalog or bool(re.fullmatch(r'\d{5,}', w))  # "756792112-2"
+        # "756792112-2", "B01N308TZ9"
+        catalog = catalog or bool(re.fullmatch(r'\d{5,}|(?=.*\d.*\d)(?=.*[a-z])[a-z0-9]{8,}', w))
+        if catalog and not w.isdigit() and re.search(r'\d', w):
+            continue
         if w not in _QUALIFIERS and not (catalog and w.isdigit()) and not re.fullmatch(r'part\d*', w):
             return False
     return True
@@ -93,6 +101,28 @@ def pick_songs(files: List[str], tracks: List[dict], titles: List[str]) -> dict:
                 continue
             hits = at  # same track count: go by position
         out[title] = files[hits[0]]
+    return out
+
+
+def pick_tagged(probed: List[dict], songs: List[dict]) -> dict:
+    """{title: file} by what the files say about themselves: probed is [{'file', 'title', 'ms'}] from their tags.
+    The length tells versions apart: a song of a known length is never matched to one 15 seconds off."""
+    out = {}
+    for s in songs:
+        ms = s.get('ms') or 0
+
+        def off(p):
+            return abs(p['ms'] - ms) if ms and p['ms'] else 0
+        hits = [p for p in probed if p['title'] and normalize(plain(p['title'])) == normalize(plain(s['title'])) and off(p) <= 15000]
+        if not hits and ms:  # "Song - Radio Edit" is the album's "Song" when it is just as long
+            hits = [p for p in probed if p['title'] and p['ms'] and bare(p['title']) == bare(s['title']) and off(p) <= 3000]
+        if len(hits) > 1:
+            best = _best_format([p['file'] for p in hits], list(range(len(hits))))
+            hits = sorted((hits[i] for i in best), key=off)
+            if not ms or off(hits[0]) == off(hits[1]):
+                hits = hits[:1] if len({p['ms'] // 2000 for p in hits}) == 1 else []
+        if hits:
+            out[s['title']] = hits[0]['file']
     return out
 
 
@@ -170,7 +200,7 @@ def rank(results: List[dict], artist: str, album: str, tracks: int = 0, prefer: 
         name, mb = r.get('name') or '', (r.get('bytes') or 0) / 1e6
         q = quality(name)
         key = f'{name}|{round(mb)}'
-        if key in seen or not matches(name, artist, album) or mb < _MIN_MB_PER_TRACK[q] * max(1, tracks) * 0.5:
+        if key in seen or not matches(name, artist, album) or (mb and mb < _MIN_MB_PER_TRACK[q] * max(1, tracks) * 0.5):
             continue
         seen.add(key)
         out.append({**r, 'quality': q, 'key': key})
