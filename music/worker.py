@@ -10,7 +10,7 @@ import xml.etree.ElementTree as ET
 from concurrent.futures import ThreadPoolExecutor
 from typing import List, Optional
 
-from music import catalog, match, store
+from music import catalog, jellyfin, match, store
 from utilities.settings import get_setting
 
 logger = logging.getLogger(__name__)
@@ -29,7 +29,8 @@ def settings() -> dict:
             'quality': get_setting(SECTION, 'quality', 'flac') or 'flac',
             'source': get_setting(SECTION, 'source', 'usenet') or 'usenet',
             'fallback': bool(get_setting(SECTION, 'fallback', True)),  # other qualities when there is none of the wanted one
-            'plex_library': str(get_setting(SECTION, 'plex_library', '') or '')}
+            'plex_library': str(get_setting(SECTION, 'plex_library', '') or ''),
+            'jellyfin_library': str(get_setting(SECTION, 'jellyfin_library', '') or '')}
 
 
 def _debrid() -> Optional[object]:
@@ -339,6 +340,7 @@ def _finish(client, album: dict, job: str, info: dict, cfg: dict) -> bool:
     logger.info('%s - %s: ready, %d tracks from %s', album['artist'], album['title'], len(links), body.get('name'))
     forget_in_plex(set(album['files']) - set(links))
     scan_plex(folder)
+    jellyfin.updated(folder)
     return True
 
 
@@ -383,10 +385,17 @@ def remove(mbid: str) -> None:
         _drop(BuiltinClient(), album['job_id'])
     logger.info('%s - %s: removed', album['artist'], album['title'])
     forget_in_plex(set(album['files']))
+    if folder:
+        jellyfin.updated(folder, removed=True)
 
 
 def holds(section, path: str) -> bool:
     return any((path + '/').startswith(loc.rstrip('/') + '/') for loc in section.locations)
+
+
+def plex_configured() -> bool:
+    from utilities.plex_functions.scan_cleanup import plex_connection_settings
+    return all(plex_connection_settings())
 
 
 def plex_sections() -> tuple:
@@ -437,7 +446,7 @@ def forget_in_plex(paths: set) -> None:
     missing items until its trash is emptied. Only tracks whose every file is one of
     these links, and is really gone, are deleted."""
     paths = {p for p in paths if not os.path.lexists(p)}
-    if not paths:
+    if not paths or not plex_configured():
         return
     try:
         gone = 0
@@ -453,6 +462,8 @@ def forget_in_plex(paths: set) -> None:
 
 def scan_plex(folder: str) -> None:
     """Scan the folder in the Plex music library that holds it (if there is one)."""
+    if not plex_configured():
+        return
     try:
         section = plex_section(folder)[1]
         if section:

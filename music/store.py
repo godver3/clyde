@@ -29,6 +29,8 @@ def _connect() -> sqlite3.Connection:
         conn.execute('ALTER TABLE albums ADD COLUMN songs TEXT')
     conn.execute('''CREATE TABLE IF NOT EXISTS imports (
         id INTEGER PRIMARY KEY, name TEXT NOT NULL, state TEXT NOT NULL, error TEXT, plex_key TEXT, added_at REAL)''')
+    if 'jellyfin_key' not in {r['name'] for r in conn.execute('PRAGMA table_info(imports)')}:
+        conn.execute('ALTER TABLE imports ADD COLUMN jellyfin_key TEXT')
     conn.execute('''CREATE TABLE IF NOT EXISTS import_songs (
         import_id INTEGER NOT NULL, pos INTEGER NOT NULL, title TEXT, artist TEXT, album TEXT, album_artist TEXT, isrc TEXT,
         mbid TEXT, song TEXT, state TEXT NOT NULL, track INTEGER, disc INTEGER, cover TEXT, year TEXT,
@@ -130,7 +132,7 @@ def get_import(iid: int) -> Optional[dict]:
 
 
 def set_import(iid: int, **f) -> None:
-    if set(f) - {'state', 'error', 'plex_key'}:
+    if set(f) - {'state', 'error', 'plex_key', 'jellyfin_key'}:
         raise ValueError('unknown field')
     with closing(_connect()) as c, c:
         c.execute(f"UPDATE imports SET {', '.join(k + '=?' for k in f)} WHERE id=?", (*f.values(), iid))

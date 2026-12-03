@@ -21,6 +21,11 @@
         $('ms-warn').textContent = d.unavailable; $('ms-warn').hidden = !d.unavailable;
         // Until Plex answers, keep the linked library selected: saving must not unlink it.
         if (s.plex_library) { $('ms-plex').replaceChildren(option('', 'Not linked'), option(s.plex_library, 'Linked library')); $('ms-plex').value = s.plex_library; }
+        const j = await api('jellyfin-libraries');
+        $('ms-jelly-row').hidden = j.success && !j.enabled && !s.jellyfin_library;
+        $('ms-jelly').replaceChildren(option('', 'Not linked'), ...(j.libraries || []).map(l => option(l.key, l.title)),
+            ...(j.success ? [option('new', 'Create a new Music library')] : s.jellyfin_library ? [option(s.jellyfin_library, 'Linked library')] : []));
+        $('ms-jelly').value = [...$('ms-jelly').options].some(o => o.value === s.jellyfin_library) ? s.jellyfin_library : '';
         const p = await api('plex-libraries');
         if (!p.success) { $('ms-hint').textContent = p.error; return; }
         $('ms-plex').replaceChildren(option('', 'Not linked'), ...p.libraries.map(l => option(l.key, l.title + ' (' + p.server + ')')), option('new', 'Create a new Music library'));
@@ -36,7 +41,7 @@
         const b = e.target.querySelector('button');
         b.disabled = true;
         const r = await api('settings', { library_path: $('ms-path').value, quality: $('ms-quality').value, source: $('ms-source').value,
-            fallback: $('ms-fallback').checked, plex_library: $('ms-plex').value });
+            fallback: $('ms-fallback').checked, plex_library: $('ms-plex').value, jellyfin_library: $('ms-jelly').value });
         b.disabled = false;
         if (!r.success) { alert(r.error); return; }
         b.textContent = 'Saved';
