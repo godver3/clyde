@@ -1,16 +1,23 @@
 """Album data: MusicBrainz (search, artists, track lists), Apple's public album charts (Discover)."""
 
+import json
+import logging
+import os
 import re
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from functools import partial
-from typing import Dict, List
+from typing import Dict, List, Optional
 
 import requests
 
 _UA = {'User-Agent': 'music-client/1.0', 'Accept': 'application/json'}
 _MB = 'https://musicbrainz.org/ws/2'
+logger = logging.getLogger(__name__)
 _cache: Dict[str, tuple] = {}
+_kept: Optional[Dict[str, list]] = None  # the Discover lists: [loaded at, albums], also on disk
+_refreshing = set()
 _lock = threading.Lock()
 _mb_lock = threading.Lock()
 _mb_last = 0.0
@@ -31,6 +38,63 @@ def _cached(key: str, ttl: float, load):
             _cache.clear()
         _cache[key] = (time.time() + ttl, value)
     return value
+
+
+def _kept_path() -> str:
+    return os.path.join(os.environ.get('USER_DB_CONTENT', '/user/db_content'), 'music_discover.json')
+
+
+def _keep(key: str, value, loaded_at: float) -> None:
+    with _lock:
+        _kept[key] = [loaded_at, value]
+        try:
+            with open(_kept_path() + '.tmp', 'w', encoding='utf-8') as f:
+                json.dump(_kept, f)
+            os.replace(_kept_path() + '.tmp', _kept_path())
+        except OSError as exc:
+            logger.warning('Discover cache not saved: %s', type(exc).__name__)
+
+
+def _listed(key: str, ttl: float, load, quick=None):
+    """A Discover list. It survives restarts, and an old one is shown at once while a new one loads in the
+    background. quick: a faster stand-in for the very first time."""
+    global _kept
+    with _lock:
+        if _kept is None:
+            try:
+                with open(_kept_path(), encoding='utf-8') as f:
+                    _kept = json.load(f)
+            except (OSError, ValueError):
+                _kept = {}
+        hit = _kept.get(key)
+    if not hit:
+        try:
+            value = (quick or load)()
+        except Exception:
+            if not quick:
+                raise
+            value, quick = load(), None
+        _keep(key, value, 0 if quick else time.time())
+        hit = [0 if quick else time.time(), value]
+    if time.time() - hit[0] > ttl:
+        with _lock:
+            start = key not in _refreshing
+            _refreshing.add(key)
+        if start:
+            threading.Thread(target=_refresh, args=(key, load), daemon=True, name='music-discover').start()
+    return hit[1]
+
+
+def _refresh(key: str, load) -> None:
+    try:
+        value = load()
+        if value:
+            _keep(key, value, time.time())
+    except Exception as exc:  # the old list stays; the next visit tries again
+        logger.info('Discover list %s not refreshed (%s)', key, type(exc).__name__)
+    finally:
+        with _lock:
+            _refreshing.discard(key)
 
 
 def _get(url: str, **params):
@@ -127,7 +191,7 @@ def _itunes(path: str) -> List[dict]:
 
 
 def genre(name: str) -> List[dict]:
-    return _cached('g:' + name, 6 * 3600, lambda: _itunes(f'genre={GENRES[name]}/'))
+    return _listed('g:' + name, 6 * 3600, lambda: _itunes(f'genre={GENRES[name]}/'))
 
 
 def resolve(artist: str, title: str) -> List[dict]:
@@ -161,32 +225,30 @@ def _albums_with(query: str) -> List[str]:
 
 def charts() -> List[dict]:
     def load():
-        try:
-            feed = _get('https://rss.applemarketingtools.com/api/v2/us/music/most-played/50/albums.json')['feed']
-        except requests.RequestException:  # this feed times out now and then
-            return _itunes('')
+        feed = _get('https://rss.applemarketingtools.com/api/v2/us/music/most-played/50/albums.json')['feed']
         return [{'mbid': '', 'artist': a['artistName'], 'title': a['name'], 'year': (a.get('releaseDate') or '')[:4],
                  'released': a.get('releaseDate') or '', 'kind': 'Album', 'cover': (a.get('artworkUrl100') or '').replace('100x100', '300x300')}
                 for a in feed['results']]
-    return _cached('charts', 6 * 3600, load)
+    return _listed('charts', 6 * 3600, load, quick=lambda: _itunes(''))  # this feed is often slow or times out
 
 
 def new_releases() -> List[dict]:
     """Albums of the last NEW_DAYS days that are on any of the charts, newest first."""
     def load():
         since = time.strftime('%Y-%m-%d', time.gmtime(time.time() - NEW_DAYS * 86400))
-        out, failed = {}, 0
-        for source in [charts] + [partial(genre, g) for g in GENRES]:
-            try:
-                for a in source():
-                    if a['released'] >= since:
-                        out.setdefault((a['artist'].lower(), a['title'].lower()), a)
-            except Exception:
-                failed += 1
-        if failed > len(GENRES):
+        out, failed, sources = {}, 0, [charts] + [partial(genre, g) for g in GENRES]
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            for done in [pool.submit(source) for source in sources]:
+                try:
+                    for a in done.result():
+                        if a['released'] >= since:
+                            out.setdefault((a['artist'].lower(), a['title'].lower()), a)
+                except Exception:
+                    failed += 1
+        if failed == len(sources):
             raise requests.ConnectionError('no chart answered')
         return sorted(out.values(), key=lambda a: a['released'], reverse=True)
-    return _cached('new', 6 * 3600, load)
+    return _listed('new', 6 * 3600, load)
 
 
 def details(mbid: str) -> dict:

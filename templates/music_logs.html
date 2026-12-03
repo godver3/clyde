@@ -1,0 +1,26 @@
+{% extends "base.html" %}
+{% block title %}Music Logs{% endblock %}
+{% block head %}
+<style>
+.ml{max-width:1500px;margin:0 auto;padding:16px;color:#ddd}
+.ml .row{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:10px}
+.ml h2{margin:0 8px 0 0}
+.ml input,.ml select{background:#111;color:#ddd;border:1px solid #333;border-radius:6px;padding:8px 10px;font-size:16px;min-width:0}
+.ml input[type=search]{flex:1;min-width:180px;max-width:460px}
+.ml .btn{background:#3a3a3a;color:#fff;border-radius:6px;padding:8px 14px;text-decoration:none}
+.ml pre{background:#111;border:1px solid #333;border-radius:8px;padding:10px;margin:0;height:70vh;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;font-size:13px;line-height:1.5}
+.ml .WARNING{color:#e0a040}.ml .ERROR{color:#e66}
+</style>
+{% endblock %}
+{% block content %}
+<div class="ml">
+  <div class="row">
+    <h2>Music Logs</h2>
+    <select id="ml-level" aria-label="Level"><option value="">All</option><option value="WARNING">Warnings and errors</option></select>
+    <input type="search" id="ml-q" placeholder="Filter, e.g. an artist" autocomplete="off">
+    <a class="btn" href="{{ url_for('music.logs') }}?download=1">Download</a>
+  </div>
+  <pre id="ml-log" tabindex="0"></pre>
+</div>
+<script src="{{ url_for('static', filename='js/music_logs.js') }}"></script>
+{% endblock %}
