@@ -35,11 +35,16 @@
     function draw(albums) {
         $('mu-grid').replaceChildren(...albums.map(a => {
             const b = el('button', 'mu-card'), c = cover(a), m = mine.get(a.mbid);
-            if (m) c.append(el('div', 'mu-badge ' + m.state, LABEL[m.state]));
+            if (m) c.append(el('div', 'mu-badge ' + m.state, label(m)));
             b.append(c, el('b', '', a.title), el('span', '', a.artist), el('span', '', [a.year, a.kind].filter(Boolean).join(' · ')));
             b.onclick = () => open(a);
             return b;
         }));
+    }
+
+    function label(m) {
+        const n = m.only.length;
+        return m.state === 'ready' && n ? n + (n === 1 ? ' song' : ' songs') : LABEL[m.state];
     }
 
     async function loadMine() {
@@ -50,6 +55,7 @@
         if (document.activeElement !== $('mu-path')) {
             $('mu-path').value = d.settings.library_path;
             $('mu-quality').value = d.settings.quality;
+            $('mu-source').value = d.settings.source;
         }
         if (tab === 'library') {
             draw(d.albums);
@@ -96,16 +102,16 @@
         openId = al.mbid;
         info.append(el('h3', '', al.title), el('div', '', al.artist),
             el('div', 'mu-muted', [al.year, al.kind, al.tracks.length + ' tracks'].filter(Boolean).join(' · ')));
-        if (m) info.append(el('div', 'mu-muted', LABEL[m.state] + (m.error ? ': ' + m.error : '') + (m.release_name ? ' · ' + m.release_name : '')));
+        if (m) info.append(el('div', 'mu-muted', label(m) + (m.error ? ': ' + m.error : '') + (m.release_name ? ' · ' + m.release_name : '')));
         const button = (text, cls, fn) => { const b = el('button', 'mu-btn ' + cls, text); b.onclick = () => fn(b); acts.append(b); };
-        if (!m || m.state === 'failed') {
-            button(m ? 'Try again' : 'Add album', '', async b => {
-                b.disabled = true;
-                const r = await api('request', { mbid: al.mbid });
-                if (!r.success) { b.disabled = false; alert(r.error); return; }
-                await loadMine(); open(al);
-            });
-        }
+        const ask = async (b, body) => {
+            b.disabled = true;
+            const r = await api('request', { mbid: al.mbid, ...body });
+            if (!r.success) { b.disabled = false; alert(r.error); return; }
+            await loadMine(); open(al);
+        };
+        if (m && m.state === 'failed') button('Try again', '', b => ask(b, { retry: true }));
+        if (!m || (m.only.length && (m.state === 'ready' || m.state === 'failed'))) button('Add album', m && m.state === 'failed' ? 'sec' : '', b => ask(b, {}));
         if (m) {
             button('Remove', 'sec', async () => {
                 if (!confirm('Remove "' + al.title + '" from your library and the mount?')) return;
@@ -119,6 +125,11 @@
             const li = el('li');
             li.append(el('span', 'mu-muted', i + 1), el('span', 't', t.title));
             if (t.ms) li.append(el('span', 'mu-muted', Math.floor(t.ms / 60000) + ':' + String(Math.floor(t.ms / 1000) % 60).padStart(2, '0')));
+            if (!m || (m.state === 'ready' && m.only.length && !m.only.includes(t.title))) {
+                const b = el('button', 'mu-btn sec', 'Add song');
+                b.onclick = () => ask(b, { song: t.title });
+                li.append(b);
+            } else if (m.only.includes(t.title)) li.append(el('span', 'mu-muted', '✓'));
             list.append(li);
         });
         box.replaceChildren(head, list);
@@ -144,7 +155,7 @@
     };
     $('mu-set').onsubmit = async e => {
         e.preventDefault();
-        const r = await api('settings', { library_path: $('mu-path').value, quality: $('mu-quality').value });
+        const r = await api('settings', { library_path: $('mu-path').value, quality: $('mu-quality').value, source: $('mu-source').value });
         if (!r.success) alert(r.error);
         document.activeElement.blur();
         loadMine();

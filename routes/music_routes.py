@@ -73,20 +73,34 @@ def library():
 @music_bp.route('/api/request', methods=['POST'])
 @admin_required
 def request_album():
-    mbid = (request.get_json(silent=True) or {}).get('mbid') or ''
+    data = request.get_json(silent=True) or {}
+    mbid, song = data.get('mbid') or '', data.get('song')  # song: a title from the track list; none = the album
     if not catalog.MBID.match(mbid):
         return _fail('bad id')
     why = worker.unavailable()
     if why:
         return _fail(why)
-    if not store.get(mbid):
+    mine = store.get(mbid)
+    if mine and mine['state'] in (store.WANTED, store.WORKING):
+        return _fail('Still fetching this one. Try again when it is done.')
+    if not mine:
         try:
             info = catalog.details(mbid)
         except Exception as exc:
             return _fail(f'MusicBrainz did not answer ({type(exc).__name__}).', 502)
-        store.add(mbid, **{k: info[k] for k in ('artist', 'title', 'year', 'kind', 'cover')})
-    elif store.get(mbid)['state'] == store.FAILED:  # retry from scratch
-        store.update(mbid, state=store.WANTED, error='', tried=[])
+        if song and song not in [t['title'] for t in info['tracks']]:
+            return _fail('That song is not on this album.')
+        store.add(mbid, only=[song] if song else [], **{k: info[k] for k in ('artist', 'title', 'year', 'kind', 'cover')})
+    else:
+        only = mine['only']
+        if song and (only or mine['state'] == store.FAILED):
+            if song not in [t['title'] for t in mine['tracks']]:
+                return _fail('That song is not on this album.')
+            only = list(dict.fromkeys(only + [song]))
+        elif not song and not data.get('retry'):
+            only = []
+        # A release that is already on the mount is linked again, not fetched again.
+        store.update(mbid, only=only, before=mine['only'], state=store.WANTED, error='', tried=[])
     worker.start(mbid)
     return jsonify({'success': True})
 
@@ -107,6 +121,9 @@ def save_settings():
         return _fail('The folder must be a full path that exists inside the Clyde container.')
     if data.get('quality') not in ('flac', 'hires', 'mp3'):
         return _fail('bad quality')
+    if data.get('source') not in ('usenet', 'debrid'):
+        return _fail('bad source')
+    set_setting(worker.SECTION, 'source', data['source'])
     set_setting(worker.SECTION, 'library_path', path)
     set_setting(worker.SECTION, 'quality', data['quality'])
     return jsonify({'success': True})
