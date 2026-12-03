@@ -103,28 +103,52 @@ def _worded_within(title: List[str], longer: List[str]) -> bool:
     return bool(key) and all(w in rest for w in key)
 
 
+# What follows the episode title in a release name
+_TECH_WORD_RE = re.compile(r'\d{3,4}[pi]|[48]k|uhd|hdr\d*|sdr|web|webrip|webdl|blu|bluray|bdrip|brrip|bd|dvd|dvdrip|hdtv|pdtv|sdtv'
+                           r'|remux|repack|proper|multi|dual|dubbed|subbed|internal|amzn|dsnp|hulu|nf|max|hmax|atvp|pcok|pmtp'
+                           r'|x26[45]|h26[45]|hevc|avc|av1|xvid|divx|10bit|8bit|aac\d*|ac3|flac|ddp?\d*|dts|mkv|mp4|avi')
+# One-word titles that are also release or language tags
+_TAG_WORDS = {'final', 'uncut', 'extended', 'unrated', 'remastered', 'complete', 'special', 'finale', 'german', 'french',
+              'italian', 'spanish', 'english', 'japanese', 'russian', 'korean', 'hindi', 'nordic', 'part', 'episode', 'chapter'}
+
+
 class EpisodeTitles:
     """A show's episodes by the titles release names give them.
 
     titles: [((season, episode), title)], several per episode allowed. A title
     that is part of one of the show's own names ("My Hero Academia")
-    is left out: release names repeat the show's name."""
+    is left out: release names repeat the show's name.
+
+    One-word and short titles ("Jaynestown") count only when they're all there is
+    between the S/E and the technical words: "S01E06.Jaynestown.1080p"."""
 
     def __init__(self, titles: Iterable[Tuple[Position, Optional[str]]], show_names: Iterable[Optional[str]] = ()):
         names = [_words(n) for n in show_names if n]
         self._titles: Dict[Position, List[List[str]]] = {}
         for pos, title in titles:
             words = _words(title)
-            if (_title_usable(words) and words not in self._titles.setdefault(pos, [])
+            if (words and words not in self._titles.setdefault(pos, [])
+                    and (_title_usable(words) or self._short_title(words))
                     and not any(_contains(n, words) for n in names)):
                 self._titles[pos].append(words)
 
-    def named_in(self, name: str) -> Set[Position]:
+    @staticmethod
+    def _short_title(words: List[str]) -> bool:
+        return (words[0] not in _TAG_WORDS and len(''.join(words)) >= 4 and not any(w.isdigit() for w in words)
+                and not any(_TECH_WORD_RE.fullmatch(w) for w in words))
+
+    def named_in(self, name: str, season: Optional[int] = None) -> Set[Position]:
         """The episodes whose title a release names. A title inside a longer
-        one also named doesn't count."""
+        one also named doesn't count. With a season, short titles only count for
+        its episodes: Big Brother's "Nominations" turns up in every season."""
         words = _title_part(name)
+        def named(pos: Position, t: List[str]) -> bool:
+            if _title_usable(t):
+                return _contains(words, t)
+            return season in (None, pos[0]) and words[:len(t)] == t and (len(words) == len(t) or bool(_TECH_WORD_RE.fullmatch(words[len(t)])))
+
         found = {pos: max(hits, key=len) for pos, titles in self._titles.items()
-                 if (hits := [t for t in titles if _contains(words, t)])}
+                 if (hits := [t for t in titles if named(pos, t)])}
         return {p for p, t in found.items()
                 if not any(len(o) > len(t) and _contains(o, t) for o in found.values())}
 
@@ -135,7 +159,7 @@ class EpisodeTitles:
         extends ("Winter Falls" / "Winter Falls (2)": releases write "Part 2"),
         or one the wanted title says in full: 24's "Day 6: 5:00 P.M. - 6:00 P.M."
         is released as "5:00 P.M. - 6:00 P.M.", a season 1 title."""
-        named = self.named_in(name)
+        named = self.named_in(name, wanted[0])
         if not named or wanted in named:
             return None
         for pos in named:
@@ -252,7 +276,7 @@ class OrderMapping:
         episode title decides when the release has one. Without it, numbers
         that name different episodes in the two numberings are rejected."""
         episodes = [e for e in episodes or [] if isinstance(e, int)]
-        titled = self.episodes_titled(name) if len(episodes) == 1 else set()
+        titled = self.titles.named_in(name, wanted[0]) if len(episodes) == 1 else set()
         if titled:
             other = self.titles.other_episode(name, wanted) if wanted[1] is not None else min(titled)
             if other is None:

@@ -265,6 +265,17 @@ class EpisodeTitleTests(unittest.TestCase):
                 titles = eom.EpisodeTitles([((6, 12), wanted), ((1, 18), other)])
                 self.assertEqual(titles.other_episode(name, (6, 12)), (1, 18) if rejected else None)
 
+    def test_short_titles_count_only_on_their_own(self):
+        titles = eom.EpisodeTitles([((1, 6), 'Shindig'), ((1, 7), 'Jaynestown'), ((1, 8), 'Final'), ((2, 4), 'Nominations')])
+        for name, expected in (('Firefly.S01E06.Jaynestown.1080p.BluRay', (1, 7)),
+                               ('Firefly.S01E06.Jaynestown', (1, 7)),
+                               ('Firefly.S01E06.Shindig.1080p', None),
+                               ('Firefly.S01E06.The.Road.to.Jaynestown.1080p', None),   # part of a longer title
+                               ('Firefly.S01E06.Final.1080p', None),                    # a release tag too
+                               ('Firefly.S01E06.Nominations.1080p', None)):             # another season's
+            with self.subTest(name):
+                self.assertEqual(titles.other_episode(name, (1, 6)), expected)
+
 
 class RealReleaseTests(unittest.TestCase):
     """Real release names whose episode is known (12-03): how many the aired
