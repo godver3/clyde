@@ -109,6 +109,37 @@ def pick_songs(files: List[str], tracks: List[dict], titles: List[str]) -> dict:
     return out
 
 
+def song_files(paths: List[str], artist: str, title: str, most: int = 5) -> List[str]:
+    """The files of a big pack that can be this song, FLAC first. Each is judged by its own name (and, in a pack of
+    several artists, must name the artist there or in its folders); tags and length decide between them later."""
+    who, out = normalize(artist), []
+    for p in paths:
+        folder, _, name = p.replace('\\', '/').rpartition('/')
+        if pick_exact([p], [{'title': title, 'artist': artist}], '') and (
+                _find(normalize(name.replace('_', ' ')), who) >= 0 or _find(normalize(folder.replace('_', ' ')), who) >= 0):
+            out.append(p)
+    return sorted(out, key=lambda p: not p.lower().endswith('.flac'))[:most]
+
+
+_PACK = re.compile(r'\b(discography|complete|collection|anthology|greatest|best of|essential|hits|albums)\b', re.I)
+
+
+def packs(results: List[dict], artist: str, charts: bool = False) -> List[dict]:
+    """Releases that may hold a song of this artist, the fullest first. charts: chart packs, which name no artist."""
+    out, seen = [], set()
+    for r in results:
+        words, mb = normalize(r['name']), (r.get('bytes') or 0) / 1e6
+        key = f"{r['name']}|{round(mb)}"
+        link = re.search(r'btih:([0-9a-zA-Z]+)', r.get('magnet') or '')
+        one = link.group(1).lower() if link else key
+        at = 0 if charts else _find(words, normalize(artist))
+        if one in seen or _VIDEO.search(' '.join(words)) or not 0 <= at <= 4 or 'japan' in words and charts:
+            continue
+        seen.add(one)
+        out.append({**r, 'quality': quality(r['name']), 'key': key})
+    return sorted(out, key=lambda r: (not _PACK.search(r['name']), -(r.get('bytes') or 0)))
+
+
 def pick_tagged(probed: List[dict], songs: List[dict]) -> dict:
     """{title: file} by what the files say about themselves: probed is [{'file', 'title', 'ms'}] from their tags.
     The length tells versions apart: a song of a known length is never matched to one 15 seconds off."""

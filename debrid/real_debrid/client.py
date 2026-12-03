@@ -882,9 +882,10 @@ class RealDebridProvider(DebridProvider):
                 self.update_status(torrent_id, TorrentStatus.ERROR)
             return None
 
-    def add_music(self, magnet_link: str, on_added) -> Optional[str]:
+    def add_music(self, magnet_link: str, on_added, wanted=None) -> Optional[str]:
         """Add a torrent for its audio files, only if RD has them cached (add_torrent
-        selects video files only). on_added(torrent_id) runs before the files are
+        selects video files only). wanted(paths) narrows that to some of the audio files (one
+        song of a discography); nothing wanted inside: not kept. on_added(torrent_id) runs before the files are
         selected, so the mount sync already knows the torrent is music."""
         hash_value = extract_hash_from_magnet(magnet_link)
         if not hash_value or rd_blocked_hashes.is_blocked(hash_value):
@@ -910,7 +911,11 @@ class RealDebridProvider(DebridProvider):
                     done = True
                     return torrent_id
                 if status == 'waiting_files_selection' and not selected:
-                    ids = [str(f['id']) for f in info.get('files') or [] if is_audio_file(f.get('path', ''))]
+                    audio = [f for f in info.get('files') or [] if is_audio_file(f.get('path', ''))]
+                    if wanted:
+                        keep = set(wanted([f['path'] for f in audio]))
+                        audio = [f for f in audio if f['path'] in keep]
+                    ids = [str(f['id']) for f in audio]
                     if not ids:
                         return None
                     make_request('POST', f'/torrents/selectFiles/{torrent_id}', self.api_key, data={'files': ','.join(ids)})

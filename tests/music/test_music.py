@@ -124,6 +124,7 @@ def _song(title, **k):
 @pytest.fixture
 def quiet_import(db, monkeypatch):
     monkeypatch.setattr(importer, 'build_playlist', lambda i: True)
+    monkeypatch.setattr(importer, '_from_packs', lambda s: ('', ''))
     monkeypatch.setattr(importer.time, 'sleep', lambda s: None)
     monkeypatch.setattr(worker, 'unavailable', lambda: '')
     monkeypatch.setattr(worker, 'out_of_quota', lambda: False)
@@ -703,3 +704,63 @@ def test_useless_releases_are_not_tried_again_for_an_hour(db, monkeypatch):
         store.add(mbid, artist='A', title='B')
         worker._fetch(mbid)
     assert len(tried) == 1
+
+
+def test_song_files_of_a_pack():
+    paths = ['/Redbone Discography/1973 - Wovoka/02 Come and Get Your Love.mp3', '/Redbone Discography/1974/01 - Redbone - Come and Get Your Love.flac',
+             '/Redbone Discography/1973 - Wovoka/05 Come and Get Your Love (Live).mp3', '/Redbone Discography/1973 - Wovoka/03 Wovoka.mp3']
+    assert match.song_files(paths, 'Redbone', 'Come and Get Your Love') == [paths[1], paths[0]]
+    chart = ['/Billboard 2015/002. Wiz Khalifa feat. Charlie Puth - See You Again.mp3', '/Billboard 2015/050. Somebody - See You Again.mp3']
+    assert match.song_files(chart, 'Wiz Khalifa', 'See You Again') == chart[:1]
+
+
+def test_packs_put_discographies_first():
+    r = [{'name': n, 'bytes': b, 'magnet': f'magnet:?xt=urn:btih:{h}'} for n, b, h in [
+        ('Redbone Wovoka 1973 FLAC', 3e8, 'a'), ('Redbone Discography [FLAC]', 3e9, 'b'), ('Redbone Discography [FLAC] copy', 3e9, 'b'),
+        ('Redbone Live 1080p x264', 3e9, 'c'), ('Various - 70s hits with more people than Redbone', 1e9, 'd')]]
+    assert [x['name'] for x in match.packs(r, 'Redbone')] == ['Redbone Discography [FLAC]', 'Redbone Wovoka 1973 FLAC']
+    charts = [{'name': 'Billboard JAPAN Hot 100', 'bytes': 1}, {'name': 'VA - Billboard Hot 100 Year End 2015', 'bytes': 1}]
+    assert [x['name'] for x in match.packs(charts, 'X', charts=True)] == ['VA - Billboard Hot 100 Year End 2015']
+
+
+def test_rd_selects_only_the_wanted_song(monkeypatch):
+    from debrid.real_debrid import client as rd
+    for want, kept in ((['/02.FLAC'], True), ([], False)):
+        calls, removed = [], []
+        states = iter(['waiting_files_selection', 'downloaded'])
+
+        def make_request(method, path, key, data=None, **kw):
+            calls.append((path, data))
+            return {'id': 'T1'} if path == '/torrents/addMagnet' else {'status': next(states), 'files': _FILES} if '/info/' in path else {}
+        p = rd.RealDebridProvider.__new__(rd.RealDebridProvider)
+        p._api_key = 'k'
+        monkeypatch.setattr(rd, 'make_request', make_request)
+        monkeypatch.setattr(rd.time, 'sleep', lambda s: None)
+        monkeypatch.setattr(rd.rd_blocked_hashes, 'is_blocked', lambda h: False)
+        monkeypatch.setattr(rd.RealDebridProvider, 'remove_torrent', lambda s, tid, *a, **k: removed.append(tid))
+        got = p.add_music('magnet:?xt=urn:btih:' + 'a' * 40, lambda t: None, lambda paths: want)
+        assert (got == 'T1') is kept and (removed == []) is kept and (('/torrents/selectFiles/T1', {'files': '3'}) in calls) is kept
+
+
+def test_a_song_comes_out_of_a_pack(db, monkeypatch):
+    tried = []
+    monkeypatch.setattr(worker, 'unavailable', lambda: '')
+    monkeypatch.setattr(worker, '_debrid', lambda: object())
+    monkeypatch.setattr(worker.mounts, 'get', lambda: object())
+    monkeypatch.setattr(importer, '_ms', lambda s: 0)
+    monkeypatch.setattr(worker, 'search_torrents', lambda q, a: [{'name': f'{q} Discography {n}', 'bytes': 9 - n, 'magnet': f'btih:{n}', 'indexer': 'j'} for n in range(3)])
+    monkeypatch.setattr(worker, '_submit', lambda m, mbid, r, wanted: tried.append(r['name']) or ('rd-1' if r['name'].endswith('1') else ''))
+
+    def finish(m, album, job, info, cfg):
+        store.update(album['mbid'], state=store.READY, songs=[['One', '/1.flac']])
+        return True
+    monkeypatch.setattr(worker, '_finish', finish)
+    aid, title = importer._from_packs(_song('One - Remastered'))
+    assert title == 'One' and tried == ['A Discography 0', 'A Discography 1'] and store.get(aid)['state'] == store.READY and not worker._active
+    monkeypatch.setattr(worker, '_submit', lambda *a: '')
+    assert importer._from_packs(_song('Two')) == ('', '') and len(store.all_albums()) == 1
+
+
+def test_year_from_isrc():
+    assert importer._year({'isrc': 'USUG11801651'}) == '2018' and importer._year({'isrc': 'GBAYE6800011'}) == '1968'
+    assert importer._year({'isrc': '', 'year': '2001'}) == '2001' and importer._year({'isrc': 'bad'}) == ''

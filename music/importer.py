@@ -200,6 +200,30 @@ def _single(s: dict) -> tuple:
     return _direct([{**s, 'album': title, 'album_artist': s['artist'], 'track': 0}]).get(s['pos'], ('', ''))
 
 
+def _year(s: dict) -> str:
+    """The song's year; an ISRC carries it (USUG11801651: 2018)."""
+    isrc = s.get('isrc') or ''
+    if len(isrc) == 12 and isrc[5:7].isdigit():
+        yy = int(isrc[5:7])
+        return str(2000 + yy if yy <= int(time.strftime('%y')) else 1900 + yy)
+    return s.get('year') or ''
+
+
+def _from_packs(s: dict) -> tuple:
+    """(album id, title) of the song taken out of a discography, another album or a chart pack."""
+    title, artist = match.plain(s['title']), s['artist']
+    aid = worker.DIRECT + hashlib.sha1(repr(('pack', match.normalize(artist), match.normalize(title))).encode()).hexdigest()[:20]
+    if title in _in_library(aid):
+        return aid, title
+    store.delete(aid)
+    store.add(aid, artist=artist, title=title, year=s['year'] or '', cover=s['cover'] or '', kind='Song', only=[title])
+    store.update(aid, tracks=[{'title': title, 'n': 0, 'disc': 0, 'artist': artist, 'ms': _ms(s)}], state=store.WORKING)
+    if worker.fetch_from_packs(aid, artist, title, _year(s)):
+        return aid, title
+    store.delete(aid)
+    return '', ''
+
+
 def _searched(s: dict, mbid: str) -> bool:
     """Whether this album is what _direct or _single already searched for (and it is not here)."""
     if store.get(mbid):
@@ -261,6 +285,9 @@ def _get_songs(iid: int, songs: List[dict]) -> None:
             except Exception as exc:  # MusicBrainz is down: the song can be retried
                 logger.warning('MusicBrainz lookup of %s - %s failed (%s)', s['artist'], s['title'], type(exc).__name__)
                 ok = False
+        if not ok:
+            mbid, song = _from_packs(s)
+            ok = bool(mbid)
         if ok:
             store.set_songs(iid, [s['pos']], 'ready', mbid, song)
         else:

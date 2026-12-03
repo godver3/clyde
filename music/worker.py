@@ -227,7 +227,7 @@ def search_torrents(artist: str, album: str) -> List[dict]:
     return out
 
 
-def _submit(mount, mbid: str, r: dict) -> str:
+def _submit(mount, mbid: str, r: dict, wanted=None) -> str:
     """Put a release on the mount. Returns its job id, '' when it can't be had."""
     logger.info('trying %s (%s, %s)', r['name'], r['indexer'], r['quality'])
     if 'magnet' not in r:
@@ -242,7 +242,7 @@ def _submit(mount, mbid: str, r: dict) -> str:
     p = _debrid()
     key = mount_debrid.provider_key(p)
     try:
-        tid = _patiently(lambda: p.add_music(r['magnet'], lambda t: store.update(mbid, job_id=f'{key}-{t}')))
+        tid = _patiently(lambda: p.add_music(r['magnet'], lambda t: store.update(mbid, job_id=f'{key}-{t}'), wanted))
         found = p.mount_files(tid) if tid else None
     except Exception as exc:
         logger.warning('%s: %s', r['name'], exc)
@@ -342,6 +342,38 @@ def _fetch(mbid: str) -> None:
                             quality=album['quality'], error='No release found for the addition.')
     store.update(mbid, state=store.FAILED,
                  error='No complete release found.' if seen else 'No matching release found.')
+
+
+PACK_TRIES = 8
+
+
+def fetch_from_packs(mbid: str, artist: str, title: str, year: str = '') -> bool:
+    """The last resort for one song (the album entry is there, with the song as its `only`): torrents of the artist's
+    albums and discographies, then the year's chart packs. The debrid account shows a torrent's files before anything
+    is kept, so only the song's own file is selected. Usenet is left out: a grab would be spent to look inside."""
+    if not _debrid() or unavailable() or not _claim(mbid):
+        return False
+    mount, cfg = mounts.get(), settings()
+    try:
+        for query, charts in [(artist, False)] + ([(f'Billboard Year End Hot 100 {year}', True), (f'Billboard Hot 100 {year}', True)] if year else []):
+            found = [r for r in match.packs(search_torrents(query, ''), artist, charts) if time.time() - _useless.get(r['key'] + title, 0) > USELESS_FOR]
+            logger.info('%s - %s: looking inside %d of %d torrents for "%s"', artist, title, min(len(found), PACK_TRIES), len(found), query)
+            for r in found[:PACK_TRIES]:
+                album = store.get(mbid)
+                if not album:
+                    return False
+                job = _submit(mount, mbid, r, lambda paths: match.song_files(paths, artist, title))
+                if job:
+                    store.update(mbid, release_name=r['name'], quality=r['quality'], state=store.WORKING)
+                    if _finish(mount, store.get(mbid), job, {'tracks': album['tracks'], 'min_tracks': 1}, cfg):
+                        return True
+                    _drop(mount, job)
+                    store.update(mbid, job_id='', release_name='')
+                _useless[r['key'] + title] = time.time()
+        return False
+    finally:
+        with _active_lock:
+            _active.discard(mbid)
 
 
 def _finish(mount, album: dict, job: str, info: dict, cfg: dict) -> bool:
