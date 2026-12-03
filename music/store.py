@@ -8,6 +8,7 @@ from contextlib import closing
 from typing import List, Optional
 
 WANTED, WORKING, READY, FAILED = 'wanted', 'working', 'ready', 'failed'
+DOWNLOADING = 'downloading'  # a song no one had cached: the debrid account is downloading it (see worker.check_downloads)
 _JSON = ('tracks', 'files', 'tried', 'only', 'before', 'songs')  # only: song titles to link ([] = the whole album);
 # before: what `only` was, to go back to when an addition can't be had; songs: [title, link] pairs
 _FIELDS = frozenset({'artist', 'title', 'year', 'kind', 'cover', 'state', 'error', 'job_id', 'release_name', 'folder',
@@ -29,6 +30,9 @@ def _connect() -> sqlite3.Connection:
         conn.execute('ALTER TABLE albums ADD COLUMN songs TEXT')
     conn.execute('CREATE TABLE IF NOT EXISTS seerr_requests (source TEXT, request_id TEXT, PRIMARY KEY (source, request_id))')
     conn.execute('CREATE TABLE IF NOT EXISTS listings (hash TEXT PRIMARY KEY, paths TEXT)')  # audio files of torrents looked into
+    # Songs the debrid account downloads; started: when the torrent was added (0: waits for a free slot). The import song to
+    # mark ready when it is in.
+    conn.execute('CREATE TABLE IF NOT EXISTS downloads (mbid TEXT PRIMARY KEY, import_id INTEGER, pos INTEGER, started REAL)')
     conn.execute('''CREATE TABLE IF NOT EXISTS imports (
         id INTEGER PRIMARY KEY, name TEXT NOT NULL, state TEXT NOT NULL, error TEXT, plex_key TEXT, added_at REAL)''')
     if 'kind' not in {r['name'] for r in conn.execute('PRAGMA table_info(imports)')}:
@@ -125,11 +129,34 @@ def mark_request(source: str, request_id) -> None:
 def delete(mbid: str) -> None:
     with closing(_connect()) as c, c:
         c.execute('DELETE FROM albums WHERE mbid=?', (mbid,))
+        c.execute("UPDATE import_songs SET state='failed' WHERE state='downloading' AND (import_id, pos) IN "
+                  "(SELECT import_id, pos FROM downloads WHERE mbid=?)", (mbid,))  # removed while downloading
+        c.execute('DELETE FROM downloads WHERE mbid=?', (mbid,))
+
+
+def add_download(mbid: str, iid: int, pos: int) -> None:
+    with closing(_connect()) as c, c:
+        c.execute('INSERT OR REPLACE INTO downloads VALUES (?, ?, ?, 0)', (mbid, iid, pos))
+
+
+def downloads() -> List[dict]:
+    with closing(_connect()) as c:
+        return [dict(r) for r in c.execute('SELECT * FROM downloads ORDER BY rowid')]
+
+
+def drop_download(mbid: str) -> None:
+    with closing(_connect()) as c, c:
+        c.execute('DELETE FROM downloads WHERE mbid=?', (mbid,))
+
+
+def set_download(mbid: str, started: float) -> None:
+    with closing(_connect()) as c, c:
+        c.execute('UPDATE downloads SET started=? WHERE mbid=?', (started, mbid))
 
 
 # ---- imported playlists (Exportify) -------------------------------------------
 # import: matched (waits for the user) -> fetching -> done; or paused. Older ones can still be "matching".
-# song: matched -> ready | failed. mbid: the album it was found on.
+# song: matched -> ready | failed | downloading (-> ready | failed). mbid: the album it was found on.
 
 def add_import(name: str, songs: List[dict]) -> int:
     with closing(_connect()) as c, c:

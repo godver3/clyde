@@ -928,6 +928,40 @@ class RealDebridProvider(DebridProvider):
             if not done:
                 self.remove_torrent(torrent_id, 'Music: not cached', skip_hash_tracking=True)
 
+    def download_music(self, magnet_link: str, on_added, wanted) -> Optional[str]:
+        """Have RD download the wanted audio files of a torrent it has not cached (RD's servers do the
+        downloading). The torrent is kept while RD downloads it; its id, or None when it has none of
+        the wanted files or RD can't read it."""
+        hash_value = extract_hash_from_magnet(magnet_link)
+        if not hash_value or rd_blocked_hashes.is_blocked(hash_value):
+            return None
+        result = make_request('POST', '/torrents/addMagnet', self.api_key, data={'magnet': magnet_link})
+        torrent_id = (result or {}).get('id')
+        if not torrent_id:
+            return None
+        keep = False
+        try:
+            on_added(torrent_id)
+            for _ in range(60):  # an uncached magnet needs its peers to show the file list
+                info = make_request('GET', f'/torrents/info/{torrent_id}', self.api_key) or {}
+                status = info.get('status')
+                if status == 'waiting_files_selection':
+                    audio = [f for f in info.get('files') or [] if is_audio_file(f.get('path', ''))]
+                    chosen = set(wanted([f['path'] for f in audio]))
+                    ids = [str(f['id']) for f in audio if f['path'] in chosen]
+                    if not ids:
+                        return None
+                    make_request('POST', f'/torrents/selectFiles/{torrent_id}', self.api_key, data={'files': ','.join(ids)})
+                    keep = True
+                    return torrent_id
+                if status not in ('magnet_conversion', 'queued'):
+                    return None  # an error, or already selected by someone else's add
+                time.sleep(2)
+            return None
+        finally:
+            if not keep:
+                self.remove_torrent(torrent_id, 'Music: no download', skip_hash_tracking=True)
+
     # ---- built-in mount ---------------------------------------------------
 
     supports_mount_links = True

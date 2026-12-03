@@ -1,7 +1,7 @@
 (function () {
     'use strict';
     const $ = id => document.getElementById(id);
-    const LABEL = { wanted: 'Queued', working: 'Fetching', ready: 'In library', failed: 'Failed' };
+    const LABEL = { wanted: 'Queued', working: 'Fetching', ready: 'In library', failed: 'Failed', downloading: 'Downloading' };
     const LIBRARY = document.querySelector('.mu').dataset.page === 'library', ARTIST = document.querySelector('.mu').dataset.artist;
     let mine = new Map(), shown = [], view = 0, timer = null, openId = '';
 

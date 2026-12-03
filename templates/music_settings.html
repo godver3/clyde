@@ -25,6 +25,9 @@
       <small>Albums are linked here as Artist/Album. Clyde and Plex must see this folder, and the mount, at the same path.</small></label>
     <label>Quality <select id="ms-quality"><option value="flac">FLAC</option><option value="hires">24-bit FLAC</option><option value="mp3">MP3</option></select></label>
     <label class="check"><input type="checkbox" id="ms-fallback"> Use another quality when there is no working release in this one</label>
+    <label class="check"><input type="checkbox" id="ms-download"> Let Real-Debrid download songs no one has cached
+      <small>For a song that is in no cached release: Real-Debrid downloads it on its own servers from the torrent with the most seeders, then it streams like the rest.
+        Only the song's file is downloaded. Up to 3 at a time; a torrent that has not finished in 6 hours is replaced by the next one.</small></label>
     <label>Source <select id="ms-source"><option value="usenet">Usenet first</option><option value="debrid">Debrid first</option></select>
       <small>The other one is searched when the first has nothing that works in the quality above.</small></label>
     <button class="btn">Save</button>
