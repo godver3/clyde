@@ -2,7 +2,7 @@
     'use strict';
     const $ = id => document.getElementById(id);
     const LABEL = { wanted: 'Queued', working: 'Fetching', ready: 'In library', failed: 'Failed' };
-    const LIBRARY = document.querySelector('.mu').dataset.page === 'library';
+    const LIBRARY = document.querySelector('.mu').dataset.page === 'library', ARTIST = document.querySelector('.mu').dataset.artist;
     let mine = new Map(), shown = [], view = 0, timer = null, openId = '';
 
     function el(tag, cls, text) {
@@ -134,6 +134,50 @@
         await loadMine();
         if (openId && (mine.get(openId) || {}).state !== before) open({ mbid: openId });
     }
+    const artistUrl = mbid => '/music/artist/' + encodeURIComponent(mbid);
+    function artistLine(al) {
+        const line = el('div');
+        if (!al.artist_mbid || al.artist_mbid === ARTIST || al.artist === 'Various Artists') { line.textContent = al.artist; return line; }
+        const a = el('a', 'mu-link', al.artist);
+        a.href = artistUrl(al.artist_mbid); a.title = 'All releases by this artist';
+        line.append(a);
+        return line;
+    }
+    async function findArtists(q) {
+        const row = $('mu-artists'), id = view;
+        row.hidden = true;
+        const d = q ? await api('artists?q=' + encodeURIComponent(q)) : {};
+        if (id !== view || !d.success || !d.artists.length) return;
+        row.replaceChildren(...d.artists.map(x => {
+            const a = el('a', 'mu-chip', x.name + (x.about ? ' (' + x.about + ')' : ''));
+            a.href = artistUrl(x.mbid);
+            return a;
+        }));
+        row.hidden = false;
+    }
+    let artist = null;
+    function drawArtist() {
+        const q = $('mu-q').value.trim().toLowerCase(), group = document.querySelector('.mu-chip.on').dataset.group;
+        const hits = artist.albums.filter(a => a.group === group && a.title.toLowerCase().includes(q));
+        draw(hits);
+        note(hits.length ? '' : 'Nothing here.');
+    }
+    async function loadArtist() {
+        note('Loading…');
+        const d = await api('artist/' + ARTIST);
+        if (!d.success) { note(d.error); return; }
+        artist = d.artist;
+        $('mu-title').textContent = artist.name;
+        $('mu-about').textContent = artist.about;
+        const chips = [...document.querySelectorAll('.mu-chip')];
+        chips.forEach(c => {
+            const n = artist.albums.filter(a => a.group === c.dataset.group).length;
+            c.textContent += ' (' + n + ')'; c.hidden = !n;
+        });
+        const first = chips.find(c => !c.hidden) || chips[0];
+        chips.forEach(c => c.classList.toggle('on', c === first));
+        drawArtist();
+    }
     async function discover(row, q) {
         const id = ++view;
         $('mu-grid').replaceChildren();
@@ -154,7 +198,7 @@
         if (!d.success) { box.replaceChildren(el('p', '', d.error)); return; }
         const al = d.album, m = d.mine, head = el('div', 'mu-head'), info = el('div'), acts = el('div', 'mu-acts');
         openId = al.mbid;
-        info.append(el('h3', '', al.title), el('div', '', al.artist),
+        info.append(el('h3', '', al.title), artistLine(al),
             el('div', 'mu-muted', [al.year, al.kind, al.tracks.length + ' tracks'].filter(Boolean).join(' · ')));
         if (m) info.append(el('div', 'mu-muted', label(m) + (m.error ? ': ' + m.error : '') + (m.release_name ? ' · ' + m.release_name : '')));
         const button = (text, cls, fn) => { const b = el('button', 'mu-btn ' + cls, text); b.onclick = () => fn(b); acts.append(b); };
@@ -192,15 +236,19 @@
     document.querySelectorAll('.mu-chip').forEach(b => {
         b.onclick = () => {
             document.querySelectorAll('.mu-chip').forEach(x => x.classList.toggle('on', x === b));
+            if (ARTIST) { if (artist) drawArtist(); return; }
             discover(b.dataset.row, b.dataset.q);
+            findArtists('');
         };
     });
     if (LIBRARY) $('mu-q').oninput = drawMine;
+    else if (ARTIST) $('mu-q').oninput = () => { if (artist) drawArtist(); };
     else $('mu-q').onkeydown = e => {
         const q = $('mu-q').value.trim();
         if (e.key !== 'Enter' || !q) return;
         document.querySelectorAll('.mu-chip').forEach(x => x.classList.remove('on'));
         discover('search', q);
+        findArtists(q);
     };
     if (LIBRARY) $('mu-set').onsubmit = async e => {
         e.preventDefault();
@@ -212,5 +260,5 @@
     };
     $('mu-modal').onclick = e => { if (e.target === $('mu-modal')) close(); };
     document.addEventListener('keydown', e => { if (e.key === 'Escape') close(); });
-    loadMine().then(() => { if (LIBRARY) loadPlex(); else discover('charts'); });
+    loadMine().then(() => { if (LIBRARY) loadPlex(); else if (ARTIST) loadArtist(); else discover('charts'); });
 })();

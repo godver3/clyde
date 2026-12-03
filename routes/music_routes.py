@@ -3,7 +3,7 @@
 import logging
 import os
 
-from flask import Blueprint, jsonify, render_template, request
+from flask import Blueprint, abort, jsonify, render_template, request
 
 from music import catalog, importer, store, worker
 from routes.models import admin_required
@@ -28,6 +28,35 @@ def index():
 @admin_required
 def library_page():
     return render_template('music.html', page='library')
+
+
+@music_bp.route('/artist/<mbid>')
+@admin_required
+def artist_page(mbid):
+    if not catalog.MBID.match(mbid):
+        abort(404)
+    return render_template('music.html', page='artist', artist=mbid)
+
+
+@music_bp.route('/api/artist/<mbid>')
+@admin_required
+def artist(mbid):
+    if not catalog.MBID.match(mbid) or mbid == catalog.VARIOUS:
+        return _fail('No page for this artist.', 404)
+    try:
+        return jsonify({'success': True, 'artist': catalog.artist(mbid)})
+    except Exception as exc:
+        return _fail(f'MusicBrainz did not answer ({type(exc).__name__}).', 502)
+
+
+@music_bp.route('/api/artists')
+@admin_required
+def artists():
+    q = request.args.get('q', '').strip()[:200]
+    try:
+        return jsonify({'success': True, 'artists': catalog.search_artists(q) if q else []})
+    except Exception as exc:
+        return _fail(f'MusicBrainz did not answer ({type(exc).__name__}).', 502)
 
 
 @music_bp.route('/import')

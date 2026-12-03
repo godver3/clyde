@@ -71,7 +71,8 @@ def _credit(x: dict) -> str:
 
 def _album(g: dict, artist: str = '') -> dict:
     kinds = [g.get('primary-type') or ''] + list(g.get('secondary-types') or [])
-    return {'mbid': g['id'], 'artist': _credit(g) or artist, 'title': g.get('title', ''),
+    by = next((c['artist'].get('id', '') for c in g.get('artist-credit') or [] if c.get('artist')), '')
+    return {'mbid': g['id'], 'artist': _credit(g) or artist, 'artist_mbid': by, 'title': g.get('title', ''),
             'year': (g.get('first-release-date') or '')[:4], 'kind': ' / '.join(k for k in kinds if k),
             'cover': cover_url(g['id'])}
 
@@ -80,6 +81,41 @@ def search(query: str) -> List[dict]:
     def load():
         return [_album(g) for g in _mb('release-group', query=query, limit=40).get('release-groups', [])]
     return _cached('s:' + query.lower(), 3600, load)
+
+
+VARIOUS = '89ad4ac3-39f7-470e-963a-56509c546377'  # "Various Artists": hundreds of thousands of albums
+
+
+def search_artists(query: str) -> List[dict]:
+    def load():
+        return [{'mbid': a['id'], 'name': a.get('name', ''), 'about': a.get('disambiguation') or a.get('country') or ''}
+                for a in _mb('artist', query=query, limit=8).get('artists', [])
+                if a.get('score', 0) >= 70 and a['id'] != VARIOUS][:6]
+    return _cached('as:' + query.lower(), 3600, load)
+
+
+def artist(mbid: str) -> dict:
+    """An artist and their official releases, newest first; group is the tab an album belongs on."""
+    def group(g):
+        if g.get('secondary-types'):
+            return 'other'  # live, compilation, remix, soundtrack...
+        return {'Album': 'album', 'EP': 'ep', 'Single': 'single'}.get(g.get('primary-type'), 'other')
+
+    def load():
+        a, out = _mb(f'artist/{mbid}'), []
+        for offset in range(0, 500, 100):
+            page = _mb('release-group', artist=mbid, inc='artist-credits', limit=100, offset=offset,
+                       **{'release-group-status': 'website-default'})  # no bootlegs
+            out += [{**_album(g), 'group': group(g), 'released': g.get('first-release-date') or ''}
+                    for g in page.get('release-groups', [])]
+            if offset + 100 >= page.get('release-group-count', 0):
+                break
+        life = a.get('life-span') or {}
+        years = '–'.join(y for y in ((life.get('begin') or '')[:4], (life.get('end') or '')[:4]) if y)
+        about = [a.get('type') or '', (a.get('area') or {}).get('name') or '', years, a.get('disambiguation') or '']
+        return {'mbid': mbid, 'name': a.get('name', ''), 'about': ' · '.join(x for x in about if x),
+                'albums': sorted(out, key=lambda x: x['released'], reverse=True)}
+    return _cached('a:' + mbid, 86400, load)
 
 
 def _itunes(path: str) -> List[dict]:
