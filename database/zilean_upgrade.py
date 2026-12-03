@@ -1265,6 +1265,10 @@ def _scan_episode(item: Dict, zilean_instance: str, zilean_settings: Dict,
     ]
     if not candidate_scored:
         return None
+    from scraper.functions.episode_order_mapping import drop_other_episodes
+    candidate_scored = drop_other_episodes(candidate_scored, item.get('imdb_id'), season, episode)
+    if not candidate_scored:
+        return None
     # Filter www-spam and not-wanted
     candidate_scored = [(s, r) for s, r in candidate_scored
                         if not (r.get('title', '') or '').lower().startswith('www')]
@@ -1361,6 +1365,10 @@ def _scan_season_pack(imdb_id: str, season_num: int, season_eps: List[Dict],
         return None
     scored_candidates = [(s, r) for s, r in scored_candidates
                          if _is_single_season_pack(r.get('title', ''), season_num)]
+    from scraper.functions.episode_order_mapping import drop_other_episodes
+    scored_candidates = drop_other_episodes(scored_candidates, imdb_id, season_num, None)
+    if not scored_candidates:
+        return None
     if not scored_candidates:
         return None
     # Filter www-spam and not-wanted

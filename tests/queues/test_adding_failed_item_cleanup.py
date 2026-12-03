@@ -20,6 +20,7 @@ def _queue(provider=None):
     q._nzb_submitted_ids = set()
     q._adding_ticks = {}
     q.debrid_provider = provider
+    q.media_matcher = mock.Mock(title_conflicts=set())
     return q
 
 
@@ -201,5 +202,19 @@ def test_no_matching_file(custom_order, shared, is_nzb, goes_to):
             mock.patch('scraper.functions.episode_order_mapping.order_mapping',
                        return_value=object() if custom_order else None):
         q._handle_failed_item(_item(imdb_id='tt1'), 'No matching files found in torrent (parsed)', qm, is_nzb=is_nzb)
+    for name in ('move_to_sleeping', 'move_to_wanted'):
+        assert getattr(qm, name).called == (name == goes_to)
+
+
+@pytest.mark.parametrize('shared, goes_to', [(True, 'move_to_sleeping'), (False, 'move_to_wanted')])
+def test_pack_file_titled_as_another_episode(shared, goes_to):
+    q, qm = _queue(mock.Mock()), _qm()
+    item = _item(imdb_id='tt1')
+    q.media_matcher.title_conflicts = {item['id']}
+    with _db_state('Adding'), \
+            mock.patch.object(q, '_torrent_has_other_active_owner', return_value=shared), \
+            mock.patch.object(q, 'remove_unwanted_torrent'), \
+            mock.patch('scraper.functions.episode_order_mapping.order_mapping', return_value=None):
+        q._handle_failed_item(item, 'No matching files found in torrent (parsed)', qm)
     for name in ('move_to_sleeping', 'move_to_wanted'):
         assert getattr(qm, name).called == (name == goes_to)

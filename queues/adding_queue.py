@@ -1345,11 +1345,12 @@ class AddingQueue:
                     could_return = True
                     logging.info(f"Torrent {item['torrent_id']} still needed by other episode(s) sharing this pack — not removing")
                 # A show in another episode order can have a pack whose files don't say
-                # which episode they are: back in Wanted it would pick that pack again at once.
+                # which episode they are, or a pack's file can be titled as another episode:
+                # back in Wanted it would pick that pack again at once.
                 if could_return and item.get('type') == 'episode':
                     from scraper.functions.episode_order_mapping import order_mapping
-                    if order_mapping(item.get('imdb_id')):
-                        logging.info(f"{item_identifier} uses another episode order and could pick the same release again; moving to Sleeping")
+                    if item.get('id') in self.media_matcher.title_conflicts or order_mapping(item.get('imdb_id')):
+                        logging.info(f"{item_identifier} has no file it can use in this release and could pick it again; moving to Sleeping")
                         queue_manager.move_to_sleeping(item, "Adding")
                         return
                 queue_manager.move_to_wanted(item, "Adding")

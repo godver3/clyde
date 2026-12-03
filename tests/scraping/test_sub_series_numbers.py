@@ -25,7 +25,7 @@ def _real_ptt(monkeypatch):
     importlib.import_module('PTT')
 
 
-def _kept(name, season, episode, season_7_name='The Final Act'):
+def _kept(name, season, episode, aliases=('Inuyasha', 'Inuyasha Kanketsu-hen', 'Inuyasha The Final Act')):
     from scraper.functions.ptt_parser import parse_with_ptt
     from scraper.functions.common import detect_season_episode_info
     parsed = dict(parse_with_ptt(name))
@@ -33,7 +33,7 @@ def _kept(name, season, episode, season_7_name='The Final Act'):
     absolute = sum(c for s, c in COUNTS.items() if s < season) + episode
     result = {'title': name, 'original_title': name, 'size': 1.0, 'parsed_info': parsed,
               'scraper_type': 'Nyaa', 'target_abs_episode': absolute}
-    seasons = {s: {'title': season_7_name if s == 7 else None, 'episodes': {}} for s in COUNTS}
+    seasons = {s: {'title': 'The Final Act' if s == 7 else None, 'episodes': {}} for s in COUNTS}
     api = Mock()
     api.get_show_aliases.return_value = ({}, 'battery')
     api.get_show_metadata.return_value = ({'seasons': seasons, 'title': 'Inuyasha'}, 'battery')
@@ -41,7 +41,7 @@ def _kept(name, season, episode, season_7_name='The Final Act'):
         results=[result], tmdb_id='1', title='Inuyasha', year=2000, content_type='episode', season=1,
         episode=absolute, multi=False, version_settings=dict(VERSION), runtime=24, episode_count=COUNTS[season],
         season_episode_counts=dict(COUNTS), genres=['anime'],
-        matching_aliases=['Inuyasha', 'Inuyasha Kanketsu-hen', 'Inuyasha The Final Act'], imdb_id='tt0290223', direct_api=api,
+        matching_aliases=list(aliases), imdb_id='tt0290223', direct_api=api,
         original_season=season, original_episode=episode)
     return bool(kept), result.get('filter_reason')
 
@@ -58,3 +58,12 @@ def _kept(name, season, episode, season_7_name='The Final Act'):
 def test_season_less_number(name, season, episode, expected):
     kept, reason = _kept(name, season, episode)
     assert kept is expected, reason
+
+
+def test_another_shows_sub_series_is_not_the_last_season():
+    # Like "Fairy Tail - 100 Years Quest - 02": no alias of the show has those words
+    from scraper.functions.filter_results import filter_results as _  # noqa: F401
+    names_season = sys.modules['scraper.functions.filter_results']._names_wanted_season
+    args = ('Fairy Tail - 100 Years Quest - 02', 'fairy.tail.100.years.quest', 'fairy.tail', set(), 8, {7: 12, 8: 51})
+    assert not names_season(*args, ['fairy.tail', 'fairy.tail.final.series'])
+    assert names_season(*args, ['fairy.tail', 'fairy.tail.100.years.quest'])

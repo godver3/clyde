@@ -283,17 +283,20 @@ def _sub_series_alias_words(alias, main_title):
             and not _YEAR_TOKEN.fullmatch(word)}
 
 
-def _names_wanted_season(original_title, parsed_title, query_title, season_title_words, season, season_counts):
+def _names_wanted_season(original_title, parsed_title, query_title, season_title_words, season, season_counts, aliases=()):
     """Whether a release with no season number says which season it is: by the
-    season's own name, or as a sub-series when the last season is wanted (a
-    sub-series is usually the newest one, and its romanized name isn't in the metadata)."""
+    season's own name, or as a sub-series when the last season is wanted (a sub-series
+    is usually the newest one). The sub-series must be in one of the show's aliases:
+    InuYasha has "Kanketsu-hen", but "Fairy Tail: 100 Years Quest" is another show."""
     words = set(re.findall(r'[a-z0-9]+', normalize_title(original_title).lower()))
     own = {w for w in season_title_words or () if len(w) > 2 and w not in _TITLE_FILLER_WORDS
            and w not in _SUB_SERIES_GENERIC_WORDS} - set(re.findall(r'[a-z0-9]+', query_title or ''))
     if own and own <= words:
         return True
     seasons = [int(s) for s in season_counts or {} if str(s).isdigit() and int(s) > 0]
-    return bool(seasons and season >= max(seasons) and _sub_series_alias_words(parsed_title or '', query_title or ''))
+    extra = _sub_series_alias_words(parsed_title or '', query_title or '')
+    return bool(seasons and season >= max(seasons) and extra
+                and any(extra <= _sub_series_alias_words(alias, query_title or '') for alias in aliases if alias))
 
 
 def _is_nzb_result(result):
@@ -1932,7 +1935,8 @@ def filter_results(
                         and result['target_abs_episode'] not in (result_episodes or [])
                         and not _names_wanted_season(
                             original_title, normalized_parsed_title, normalized_query_title, season_title_words,
-                            original_season or season, season_episode_counts))
+                            original_season or season, season_episode_counts,
+                            [*(normalized_aliases or []), *(alias for alias, _ in alias_similarities)]))
                     parsed_date_str = None # Initialize parsed date string
                     #logging.debug(f"Inspecting parsed_info for '{original_title}': {parsed_info}") # Log parsed_info
 

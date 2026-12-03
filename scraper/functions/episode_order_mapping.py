@@ -8,13 +8,17 @@ The scraper, filter and matcher translate through this mapping. Episodes are
 joined by TVDB/TMDB episode ID, then by a unique absolute number, then by a
 unique title (TMDB episode groups have neither).
 """
+import json
 import logging
+import os
 import re
+import sqlite3
 import threading
 import time
 import unicodedata
 from difflib import SequenceMatcher
 from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
+from urllib.parse import quote
 
 Position = Tuple[int, int]
 
@@ -88,10 +92,17 @@ _SE_TOKEN_RE = re.compile(r'(?i)(?:^|[^a-z0-9])(?:s\d{1,4}(?:[ .]?ep?\d{1,4})?|\
                           r'|season[ ._]\d{1,2}[ ._-]+episode[ ._]\d{1,4})(?=[^a-z0-9]|$)')
 
 
+# "[Group] Show - 05 - Title [1080p]": no S/E, the number is an absolute one
+_NUMBER_TITLE_RE = re.compile(r'[ _]-[ _]+\d{1,4}(?:v\d)?[ _]+-[ _]+(?=[^\W\d_])([^\[]+)')
+
+
 def _title_part(name: str) -> List[str]:
     """Words after the season/episode, where release names put the episode title."""
     m = _SE_TOKEN_RE.search(name or '')
-    return _words(name[m.end():]) if m else []
+    if m:
+        return _words(name[m.end():])
+    m = _NUMBER_TITLE_RE.search(name or '')
+    return _words(m.group(1)) if m else []
 
 
 _FILLER = {'a', 'an', 'and', 'the', 'of'}
@@ -148,6 +159,8 @@ class EpisodeTitles:
                     and (_long_title(words) or self._short_title(words))
                     and not any(_contains(n, words) for n in names)):
                 self._titles[pos].append(words)
+        # Worked out once: every result is checked against every title
+        self._index = [(pos, t, f" {' '.join(t)} ", _long_title(t)) for pos, ts in self._titles.items() for t in ts]
 
     @staticmethod
     def _short_title(words: List[str]) -> bool:
@@ -159,13 +172,18 @@ class EpisodeTitles:
         one also named doesn't count. With a season, short titles only count for
         its episodes: Big Brother's "Nominations" turns up in every season."""
         words = _title_part(name)
-        def named(pos: Position, t: List[str]) -> bool:
-            if _long_title(t):
-                return _contains(words, t)
-            return season in (None, pos[0]) and words[:len(t)] == t and (len(words) == len(t) or bool(_TECH_WORD_RE.fullmatch(words[len(t)])))
-
-        found = {pos: max(hits, key=len) for pos, titles in self._titles.items()
-                 if (hits := [t for t in titles if named(pos, t)])}
+        if not words:
+            return set()
+        text = f" {' '.join(words)} "
+        found: Dict[Position, List[str]] = {}
+        for pos, t, title_text, is_long in self._index:
+            if is_long:
+                hit = title_text in text
+            else:
+                hit = (season in (None, pos[0]) and text.startswith(title_text)
+                       and (len(words) == len(t) or bool(_TECH_WORD_RE.fullmatch(words[len(t)]))))
+            if hit and len(t) > len(found.get(pos, ())):
+                found[pos] = t
         return {p for p, t in found.items()
                 if not any(len(o) > len(t) and _contains(o, t) for o in found.values())}
 
@@ -190,6 +208,77 @@ class EpisodeTitles:
                     if a[:n] == b[:n] or _worded_within(a, b):
                         return None
         return min(named)
+
+
+_titles_cache: Dict[str, Tuple[float, Optional[EpisodeTitles]]] = {}
+_TITLES_TTL = 600
+
+
+def _stored_titles(imdb_id: str) -> Optional[EpisodeTitles]:
+    from cli_battery.app.direct_api import LEGO_MASTERS_US_IMDB_ID
+    if imdb_id == LEGO_MASTERS_US_IMDB_ID:
+        return None  # its seasons are renumbered after they're read
+    path = os.path.join(os.environ.get('USER_DB_CONTENT', '/user/db_content'), 'cli_battery.db')
+    if not os.path.exists(path):
+        return None
+    conn = sqlite3.connect(f'file:{quote(path)}?mode=ro', uri=True, timeout=10)
+    try:
+        show = conn.execute("SELECT id, title FROM items WHERE imdb_id = ? AND type = 'show'", (imdb_id,)).fetchone()
+        if not show:
+            return None
+        rows = conn.execute(
+            "SELECT s.season_number, e.episode_number, e.title FROM episodes e JOIN seasons s ON s.id = e.season_id "
+            "WHERE s.item_id = ? AND s.season_number > 0", (show[0],)).fetchall()
+        stored = conn.execute("SELECT value FROM metadata WHERE item_id = ? AND key = 'aliases'", (show[0],)).fetchone()
+    finally:
+        conn.close()
+    aliases = stored[0] if stored else None
+    for _ in range(2):  # stored as JSON text inside a JSON column
+        if isinstance(aliases, str):
+            aliases = json.loads(aliases)
+    names = [a for group in (aliases.values() if isinstance(aliases, dict) else []) for a in group or []]
+    return EpisodeTitles([((s, e), t) for s, e, t in rows], [show[1], *names])
+
+
+def stored_episode_titles(imdb_id: Optional[str]) -> Optional[EpisodeTitles]:
+    """The show's episode titles (in the order it uses) as cli_battery has them
+    stored; None when it has none. Only reads the database, never fetches."""
+    if not imdb_id:
+        return None
+    now = time.monotonic()
+    with _cache_lock:
+        hit = _titles_cache.get(imdb_id)
+    if hit and now - hit[0] < _TITLES_TTL:
+        return hit[1]
+    try:
+        titles = _stored_titles(imdb_id)
+    except Exception as e:
+        logging.warning(f"Could not read the episode titles of {imdb_id}: {e}")
+        titles = None
+    with _cache_lock:
+        if len(_titles_cache) > 500:
+            _titles_cache.clear()
+        _titles_cache[imdb_id] = (now, titles)
+    return titles
+
+
+def drop_other_episodes(scored: List[Tuple[float, Dict[str, Any]]], imdb_id: Optional[str], season: Optional[int],
+                        episode: Optional[int]) -> List[Tuple[float, Dict[str, Any]]]:
+    """Upgrade Hub candidates [(score, result)] without those a search would reject
+    as another episode: by title, and for a show in another order by its numbers.
+    episode None = season packs."""
+    if not scored or not season:
+        return scored
+    results = [r for _, r in scored]
+    mapping = order_mapping(imdb_id)
+    if mapping:
+        results, _ = mapping.split_conflicting(results, (season, episode))
+    if episode is not None:
+        titles = stored_episode_titles(imdb_id)
+        if titles:
+            results, _ = split_by_title(results, titles, (season, episode))
+    kept = {id(r) for r in results}
+    return [(s, r) for s, r in scored if id(r) in kept]
 
 
 def split_by_title(results: List[Dict[str, Any]], titles: EpisodeTitles,
@@ -392,5 +481,7 @@ def clear_order_mapping_cache(imdb_id: Optional[str] = None) -> None:
     with _cache_lock:
         if imdb_id is None:
             _cache.clear()
+            _titles_cache.clear()
         else:
             _cache.pop(imdb_id, None)
+            _titles_cache.pop(imdb_id, None)
