@@ -635,3 +635,30 @@ def test_debrid_rate_limit_is_waited_out(monkeypatch):
     answers[:] = [RuntimeError('404')]
     with pytest.raises(RuntimeError):
         worker._patiently(call)
+
+
+def test_found_songs_follow_their_album_to_its_musicbrainz_id(quiet_import, monkeypatch):
+    def direct(songs):
+        if not store.get('x-1'):
+            store.add('x-1', artist='A', title='B')
+            store.update('x-1', state=store.READY, songs=[['One', '/1']])
+        return {s['pos']: ('x-1', 'One') for s in songs if s['title'] == 'One'}
+
+    def backup(s):
+        store.rekey('x-1', 'm1', {'One': 'One'}, title='B')
+        return 'm1', s['title']
+    monkeypatch.setattr(importer, '_direct', direct)
+    monkeypatch.setattr(importer, '_single', lambda s: ('', ''))
+    monkeypatch.setattr(importer, '_find_album', backup)
+    monkeypatch.setattr(importer, '_add', lambda mbid, titles: set(titles))
+    iid = store.add_import('L', [_song('Missing'), _song('One')])
+    store.set_import(iid, state='fetching')
+    importer._run(iid)
+    assert {s['title']: s['mbid'] for s in store.import_songs(iid)} == {'Missing': 'm1', 'One': 'm1'}
+
+
+def test_song_length_is_the_middle_one(monkeypatch):
+    from music import catalog
+    catalog._cache.clear()
+    monkeypatch.setattr(catalog, '_mb', lambda *a, **k: {'recordings': [{'length': 247000}, {'length': 206000}, {}, {'length': 246000}]})
+    assert catalog.song_ms('SEUM71301326') == 246000 and catalog.song_ms('') == 0

@@ -373,6 +373,11 @@ def _finish(mount, album: dict, job: str, info: dict, cfg: dict) -> bool:
     for path in set(album['files']) - set(links):  # the replaced release's links
         if os.path.islink(path):
             os.unlink(path)
+    if album['folder'] and album['folder'] != folder:  # the album was renamed (year added)
+        try:
+            os.rmdir(album['folder'])  # only when empty
+        except OSError:
+            pass
     store.update(album['mbid'], state=store.READY, error='', folder=folder, files=links,
                  songs=[[t, os.path.join(folder, os.path.basename(f))] for t, f in picked.items()])
     logger.info('%s - %s: ready, %d tracks from %s', album['artist'], album['title'], len(links), name)

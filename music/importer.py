@@ -226,9 +226,10 @@ def _get_songs(iid: int, songs: List[dict]) -> None:
     known = [s for s in songs if s['mbid'] and s['song'] and not s['mbid'].startswith(worker.DIRECT)
              and match.normalize(match.plain(s['song'])) == match.normalize(match.plain(s['title']))]
     got = _direct(songs)
+    for pos, found in got.items():  # before the backup runs: it can give the album its MusicBrainz id
+        store.set_songs(iid, [pos], 'ready', *found)
     for s in songs:
         if s['pos'] in got:
-            store.set_songs(iid, [s['pos']], 'ready', *got[s['pos']])
             continue
         if _state(iid) != 'fetching':
             return

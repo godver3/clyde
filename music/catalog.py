@@ -211,8 +211,10 @@ def song_ms(isrc: str) -> int:
     """The recording's length, 0 when unknown."""
     if not re.fullmatch(r'[A-Za-z0-9]{12}', isrc or ''):
         return 0
-    return _cached('ms:' + isrc, 86400, lambda: next((r['length'] for r in _mb('recording', query=f'isrc:{isrc}', limit=5).get('recordings', [])
-                                                      if r.get('length')), 0))
+    def load():  # one code can sit on several recordings (an edit, a typo): the middle one
+        lengths = sorted(r['length'] for r in _mb('recording', query=f'isrc:{isrc}', limit=10).get('recordings', []) if r.get('length'))
+        return lengths[len(lengths) // 2] if lengths else 0
+    return _cached('ms:' + isrc, 86400, load)
 
 
 def by_song(artist: str, title: str) -> List[str]:
