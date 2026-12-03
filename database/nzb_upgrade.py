@@ -18,7 +18,6 @@ the year (2020 vs 2022) and strict title threshold would reject it.
 
 import logging
 import xml.etree.ElementTree as ET
-from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Dict, List, Optional, Tuple
 
 from utilities.settings import load_config
@@ -600,37 +599,34 @@ def scan_nzb_upgrades(
     upgrade_candidates: List[Dict] = []
     pack_candidates:    List[Dict] = []
     total = len(movies) + len(episodes) + len(season_groups)
-    futures: Dict = {}
+    done = 0
 
-    with ThreadPoolExecutor(max_workers=min(max_workers, max(1, total))) as pool_ex:
+    def _jobs():
         for m in movies:
-            f = pool_ex.submit(scan_nzb_movie, m, pool_movie, threshold,
-                               default_version, not_wanted_hashes)
-            futures[f] = ('movie', m)
+            yield False, 'movie', scan_nzb_movie, (
+                m, pool_movie, threshold, default_version, not_wanted_hashes)
         for ep in episodes:
-            f = pool_ex.submit(scan_nzb_episode, ep, pool_tv, threshold,
-                               default_version, not_wanted_hashes)
-            futures[f] = ('episode', ep)
+            yield False, 'episode', scan_nzb_episode, (
+                ep, pool_tv, threshold, default_version, not_wanted_hashes)
         for (imdb_id, season_num), eps in season_groups.items():
-            f = pool_ex.submit(scan_nzb_season_pack, imdb_id, season_num, eps,
-                               pool_tv, pack_threshold, default_version, not_wanted_hashes)
-            futures[f] = ('pack', (imdb_id, season_num))
+            yield False, 'pack', scan_nzb_season_pack, (
+                imdb_id, season_num, eps, pool_tv, pack_threshold, default_version, not_wanted_hashes)
 
-        done = 0
-        for future in as_completed(futures):
-            ftype, item = futures[future]
-            try:
-                r = future.result()
-                if r:
-                    if ftype == 'pack':
-                        pack_candidates.append(r)
-                    else:
-                        upgrade_candidates.append(r)
-            except Exception as e:
-                logger.debug(f'[NZB_UPGRADE] Worker error ({ftype}): {e}')
-            done += 1
-            if progress_callback:
-                progress_callback(done, total)
+    def _on_done(ftype, future):
+        nonlocal done
+        try:
+            r = future.result()
+            if r:
+                (pack_candidates if ftype == 'pack' else upgrade_candidates).append(r)
+        except Exception as e:
+            logger.debug(f'[NZB_UPGRADE] Worker error ({ftype}): {e}')
+        done += 1
+        if progress_callback:
+            progress_callback(done, total)
+
+    # The pool is already in memory, so this is scoring only (see _run_scoring).
+    from database.zilean_upgrade import _run_scoring
+    _run_scoring(_jobs(), max_workers, _on_done)
 
     logger.info(f'[NZB_UPGRADE] Scan complete: {len(upgrade_candidates)} upgrade(s), '
                 f'{len(pack_candidates)} pack(s)')

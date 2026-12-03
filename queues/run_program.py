@@ -72,6 +72,8 @@ def _build_scheduler_config():
     executors = {
         'default': ThreadPoolExecutor(max_workers=1),  # scheduled/maintenance tasks — sequential
         'queue': ThreadPoolExecutor(max_workers=queue_workers),
+        # Playback repairs scrape for replacements, which can take minutes.
+        'repair': ThreadPoolExecutor(max_workers=1),
     }
     job_defaults = {
         'coalesce': True,
