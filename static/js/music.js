@@ -35,7 +35,10 @@
     }
     // Chart albums have no id: they are recognised by artist and title.
     const nameKey = a => (a.artist + '|' + a.title.replace(/\s*[([][^)\]]*[)\]]|\s+-\s+(EP|Single)$/g, '')).toLowerCase();
+    const songKey = (artist, title) => artist.toLowerCase().split(/,| & | feat/)[0] + '|' + title.toLowerCase().replace(/\s*[([].*$|\s+-\s+.*$/, '');
+    let songs = new Map();  // what is known of single songs: key -> state
     function find(a) {
+        if (a.song) { const s = songs.get(songKey(a.artist, a.title)); return s && { state: s, only: [] }; }
         // An album from an import can have an id of its own: go by name then.
         return mine.get(a.mbid) || [...mine.values()].find(m => nameKey(m) === nameKey(a) && (!a.mbid || m.mbid.startsWith('x-')));
     }
@@ -48,6 +51,15 @@
             b.onclick = e => { e.stopPropagation(); fn(b); };
             bar.append(b);
         };
+        if (a.song) {
+            if (!m || m.state === 'failed') add('fa-plus', m ? 'Try again' : 'Add song', '', async b => {
+                b.disabled = true;
+                const r = await api('request-song', a);
+                if (!r.success) { b.disabled = false; alert(r.error); return; }
+                loadMine();
+            });
+            return bar;
+        }
         if (!m || m.state === 'failed' || (m.state === 'ready' && m.only.length)) {
             add('fa-plus', m && m.state === 'failed' ? 'Try again' : 'Add album', '', async b => {
                 b.disabled = true;
@@ -76,11 +88,11 @@
         $('mu-grid').replaceChildren(...albums.map(a => {
             const b = el('div', 'mu-card'), c = cover(a), m = find(a);
             b.tabIndex = 0; b.setAttribute('role', 'button');
-            b.onkeydown = e => { if (e.key === 'Enter' && e.target === b) open(a); };
+            b.onkeydown = e => { if (e.key === 'Enter' && e.target === b) b.click(); };
             c.append(quick(a, m));
             if (m) c.append(el('div', 'mu-badge ' + m.state, label(m)));
             b.append(c, el('b', '', a.title), el('span', '', a.artist), el('span', '', [a.year, a.kind].filter(Boolean).join(' · ')));
-            b.onclick = () => open(a);
+            b.onclick = () => open(a.song ? { artist: a.artist, title: a.album || a.title } : a);
             return b;
         }));
     }
@@ -90,19 +102,21 @@
         return m.state === 'ready' && n ? n + (n === 1 ? ' song' : ' songs') : LABEL[m.state];
     }
 
-    const state = albums => albums.map(a => a.mbid + a.state + a.only.length).join();
+    const state = albums => albums.map(a => a.mbid + a.state + a.only.length).join() + [...songs].join();
     let drawn = '';
     async function loadMine() {
         const d = await api('library');
         if (!d.success) return;
         mine = new Map(d.albums.map(a => [a.mbid, a]));
+        songs = new Map((d.requested || []).map(([artist, title, s]) => [songKey(artist, title), { ready: 'ready', failed: 'failed', nomatch: 'failed' }[s] || 'working']));
+        d.albums.filter(a => a.state === 'ready').forEach(a => a.songs.forEach(s => songs.set(songKey(a.artist, s[0]), 'ready')));
         $('mu-warn').textContent = d.unavailable; $('mu-warn').hidden = !d.unavailable;
         if (LIBRARY) {
             drawMine();
         } else if (shown.length && state(d.albums) !== drawn) draw(shown);
         drawn = state(d.albums);
         clearTimeout(timer);
-        if (d.albums.some(a => a.state === 'wanted' || a.state === 'working')) timer = setTimeout(poll, 3000);
+        if ([...songs.values()].includes('working') || d.albums.some(a => a.state === 'wanted' || a.state === 'working')) timer = setTimeout(poll, 3000);
     }
     function drawMine() {
         const q = $('mu-q').value.trim().toLowerCase(), all = [...mine.values()];
@@ -214,6 +228,14 @@
         box.replaceChildren(head, list);
     }
 
+    document.querySelectorAll('.mu-mode').forEach(b => {
+        b.onclick = () => {
+            document.querySelectorAll('.mu-mode').forEach(x => x.classList.toggle('on', x === b));
+            const chips = [...document.querySelectorAll('.mu-chip[data-mode]')];
+            chips.forEach(c => { c.hidden = c.dataset.mode !== b.dataset.mode; });
+            chips.find(c => !c.hidden).click();
+        };
+    });
     document.querySelectorAll('.mu-chip').forEach(b => {
         b.onclick = () => {
             document.querySelectorAll('.mu-chip').forEach(x => x.classList.toggle('on', x === b));

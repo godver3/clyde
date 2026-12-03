@@ -31,7 +31,7 @@
         if (i.state === 'paused') button('Continue', '', () => act('start'));
         if (i.state === 'done' && missing) button('Retry ' + missing + (missing === 1 ? ' song' : ' songs'), '', () => act('start'));
         if (i.state === 'matching' || i.state === 'fetching') button('Pause', 'sec', () => act('pause'));
-        if (n('ready')) button('Update Plex playlist', 'sec', () => act('playlist'));
+        if (n('ready') && i.kind !== 'requests') button('Update Plex playlist', 'sec', () => act('playlist'));
         if (missing) button(open.has(i.id) ? 'Hide missing songs' : 'Missing songs', 'sec', async () => {
             if (open.has(i.id)) open.delete(i.id);
             else open.set(i.id, (await call('/' + i.id + '/missing')).songs || []);

@@ -103,6 +103,13 @@ def start(iid: int) -> None:
     threading.Thread(target=_run, args=(iid,), daemon=True, name=f'music-import-{iid}').start()
 
 
+def request_song(song: dict) -> None:
+    """Fetch one song, the way an import does."""
+    iid = store.add_request(song)
+    logger.info('requested song: %s - %s', song['artist'], song['title'])
+    start(iid)
+
+
 def resume() -> None:
     for i in store.imports():
         if i['state'] in ('matching', 'fetching'):
@@ -127,6 +134,10 @@ def _run(iid: int) -> None:
     finally:
         with _lock:
             _running.discard(iid)
+        i = store.get_import(iid)
+        if i and i.get('kind') == 'requests' and i['state'] == 'done' and i['counts'].get('matched'):
+            store.set_import(iid, state='fetching')  # asked for while the last one finished
+            start(iid)
 
 
 def _find_album(s: dict) -> tuple:
@@ -312,6 +323,8 @@ def _fetch(iid: int) -> None:
     if _state(iid) != 'fetching':
         return
     store.set_import(iid, state='done', error='')
+    if (store.get_import(iid) or {}).get('kind') == 'requests':
+        return
     for _ in range(6):  # Plex needs a moment to scan the last album
         time.sleep(20)
         if build_playlist(iid):
@@ -349,7 +362,7 @@ def build_playlist(iid: int) -> bool:
 
 def _build_playlist(iid: int) -> bool:
     i, want = store.get_import(iid), []
-    if not i:
+    if not i or i.get('kind') == 'requests':
         return True
     for s in store.import_songs(iid, 'ready'):
         path = dict((store.get(s['mbid']) or {}).get('songs') or []).get(s['song'])

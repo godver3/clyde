@@ -405,21 +405,17 @@ def test_log_lines_and_share(tmp_path, monkeypatch):
     assert 'old' in sent[0] and '0123456789abcdef' not in sent[0]
 
 
-def test_interrupted_work_resumes_once_and_only_when_music_is_used(db, monkeypatch):
+def test_interrupted_work_resumes_only_when_music_is_used(db, monkeypatch):
     from routes import music_routes
-    calls = []
-    monkeypatch.setattr(music_routes, '_resume', lambda: calls.append(1))
-    monkeypatch.setattr(music_routes, '_resumed', False)
-    monkeypatch.setattr(worker, 'enabled', lambda: True)
-    music_routes._resume_once()
+    calls, on = [], [True]
+    monkeypatch.setattr(worker, 'resume', lambda: calls.append(1))
+    monkeypatch.setattr(worker, 'enabled', lambda: on[0])
+    music_routes._resume()
     assert calls == [] and not os.path.exists(store._path())  # no database made for people who do not use music
     store.all_albums()
-    monkeypatch.setattr(music_routes, '_resumed', False)
-    music_routes._resume_once()
-    music_routes._resume_once()
-    for t in __import__('threading').enumerate():
-        if t.name == 'music-resume':
-            t.join(5)
+    music_routes._resume()
+    on[0] = False
+    music_routes._resume()
     assert calls == [1]
 
 
@@ -504,7 +500,6 @@ def test_music_switch(db, monkeypatch):
     from routes import music_routes
     conf = {}
     monkeypatch.setattr(worker, 'get_setting', lambda s, k=None, d=None: conf.get(k, d))
-    monkeypatch.setattr(music_routes, '_resumed', True)
     app = Flask('t')
     app.register_blueprint(music_routes.music_bp, url_prefix='/music')
     assert not worker.enabled() and app.test_client().get('/music/api/imports').status_code == 404 and 'switched off' in worker.unavailable()
@@ -785,3 +780,26 @@ def test_a_song_comes_out_of_a_pack_and_packs_are_opened_once(db, monkeypatch):
 def test_year_from_isrc():
     assert importer._year({'isrc': 'USUG11801651'}) == '2018' and importer._year({'isrc': 'GBAYE6800011'}) == '1968'
     assert importer._year({'isrc': '', 'year': '2001'}) == '2001' and importer._year({'isrc': 'bad'}) == ''
+
+
+def test_requested_songs_share_one_list_without_a_playlist(quiet_import, monkeypatch):
+    got, built = [], []
+    monkeypatch.setattr(importer, '_direct', lambda songs: got.append(songs[0]['title']) or {s['pos']: ('x-1', s['title']) for s in songs})
+    monkeypatch.setattr(importer, 'build_playlist', lambda i: built.append(i) or True)
+    for title in ('One', 'Two', 'one'):
+        iid = store.add_request({'artist': 'A', 'title': title, 'album': 'B'})
+        importer._run(iid)
+    (i,) = store.imports()
+    assert got == ['One', 'Two', 'One'] and i['counts'] == {'ready': 2} and (i['kind'], i['state'], built) == ('requests', 'done', [])
+    assert store.requested() == [['A', 'One', 'ready'], ['A', 'Two', 'ready']]
+
+
+def test_itunes_songs_and_missing_dates(monkeypatch):
+    from music import catalog
+
+    def entry(**k):
+        return {'im:artist': {'label': 'A'}, 'im:name': {'label': 'S'}, 'im:image': [{'label': 'https://x/55x55bb.png'}], **k}
+    monkeypatch.setattr(catalog, '_get', lambda url: {'feed': {'entry': [entry(**{'im:collection': {'im:name': {'label': 'B'}}}), entry(**{'im:releaseDate': {'label': '2020-01-02T'}})]}})
+    a, b = catalog._itunes('', 'topsongs')
+    assert (a['album'], a['year'], a['song'], a['cover']) == ('B', '', True, 'https://x/300x300bb.png') and (b['album'], b['year']) == ('', '2020')
+    assert 'song' not in catalog._itunes('')[0]

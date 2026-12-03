@@ -12,6 +12,9 @@
 .mu-search{flex:1;min-width:200px!important;max-width:460px}
 .mu-chips{display:flex;gap:6px;overflow-x:auto;padding-bottom:8px;margin-bottom:10px}
 .mu-chip{white-space:nowrap}
+.mu-modes{display:flex;gap:4px;margin-bottom:10px}
+.mu-mode{background:none;border:0;border-bottom:2px solid transparent;color:#999;padding:6px 14px;font-size:1.05em;cursor:pointer}
+.mu-mode.on{color:#fff;border-bottom-color:#2d6cdf}
 .mu-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(160px,1fr));gap:16px}
 .mu-card{cursor:pointer;min-width:0}
 .mu-quick{position:absolute;left:0;right:0;bottom:8px;z-index:2;display:flex;gap:6px;justify-content:center;opacity:0;transition:opacity .15s}
@@ -51,10 +54,13 @@ a.mu-chip{text-decoration:none}.mu-link{color:#7fb0ff}
   </div>
   <div class="mu-warn" id="mu-warn" hidden></div>
   {% if page == 'discover' %}
+  <div class="mu-modes" role="tablist"><button class="mu-mode on" data-mode="albums">Albums</button><button class="mu-mode" data-mode="songs">Songs</button></div>
   <div id="mu-chips" class="mu-chips">
-    <button class="mu-chip on" data-row="charts">Top albums</button>
-    <button class="mu-chip" data-row="new">New releases</button>
-    {% for g in genres %}<button class="mu-chip" data-row="genre" data-q="{{ g }}">{{ g|title }}</button>{% endfor %}
+    <button class="mu-chip on" data-mode="albums" data-row="charts">Top albums</button>
+    <button class="mu-chip" data-mode="albums" data-row="new">New releases</button>
+    <button class="mu-chip" data-mode="songs" data-row="songs" hidden>Popular songs</button>
+    <button class="mu-chip" data-mode="songs" data-row="singles" hidden>Top singles</button>
+    {% for g in genres %}<button class="mu-chip" data-mode="albums" data-row="genre" data-q="{{ g }}">{{ g|title }}</button><button class="mu-chip" data-mode="songs" data-row="genre-songs" data-q="{{ g }}" hidden>{{ g|title }}</button>{% endfor %}
   </div>
   <div id="mu-artists" class="mu-chips" hidden></div>
   {% elif page == 'artist' %}
