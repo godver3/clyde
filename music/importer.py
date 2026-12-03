@@ -203,8 +203,10 @@ def _get_songs(iid: int, songs: List[dict]) -> None:
     if why:
         logger.info('import paused: %s', why)
         return store.set_import(iid, state='paused', error=why)
-    known = [s for s in songs if s['mbid'] and s['song'] and not s['mbid'].startswith(worker.DIRECT)]
-    got = _direct([s for s in songs if s not in known]) if len(known) < len(songs) else {}
+    # Matched before (an older import, or a retry): the backup then needs no new lookup, unless it was another recording.
+    known = [s for s in songs if s['mbid'] and s['song'] and not s['mbid'].startswith(worker.DIRECT)
+             and match.normalize(match.plain(s['song'])) == match.normalize(match.plain(s['title']))]
+    got = _direct(songs)
     for s in songs:
         if s['pos'] in got:
             store.set_songs(iid, [s['pos']], 'ready', *got[s['pos']])
@@ -271,6 +273,8 @@ def _add(mbid: str, titles: List[str]) -> set:
     deadline = time.time() + 1800
     while (mine := store.get(mbid)) and mine['state'] in (store.WANTED, store.WORKING) and time.time() < deadline:
         time.sleep(3)  # the user asked for it at the same time
+    if mine and mine['state'] == store.FAILED and not mine['files']:
+        store.delete(mbid)  # the import's list has the missing songs; no failed albums in the library
     return _in_library(mbid)
 
 

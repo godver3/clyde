@@ -3,7 +3,7 @@
 import logging
 import os
 
-from flask import Blueprint, abort, jsonify, render_template, request
+from flask import Blueprint, abort, jsonify, render_template, request, send_file
 
 from music import catalog, importer, store, worker
 from routes.models import admin_required
@@ -63,6 +63,32 @@ def artists():
 @admin_required
 def import_page():
     return render_template('music_import.html')
+
+
+@music_bp.route('/settings')
+@admin_required
+def settings_page():
+    return render_template('music_settings.html')
+
+
+@music_bp.route('/logs')
+@admin_required
+def logs_page():
+    return render_template('music_logs.html')
+
+
+@music_bp.route('/api/logs')
+@admin_required
+def logs():
+    path = os.path.join(os.environ.get('USER_LOGS', '/user/logs'), 'music.log')
+    if request.args.get('download'):
+        return send_file(path, as_attachment=True, download_name='music.log') if os.path.exists(path) else _fail('No log yet.', 404)
+    try:
+        with open(path, encoding='utf-8', errors='replace') as f:
+            lines = [x.rstrip('\n') for x in f if x.strip()][-2000:]
+    except FileNotFoundError:
+        lines = []
+    return jsonify({'success': True, 'lines': lines})
 
 
 @music_bp.route('/api/discover/<row>')
@@ -212,6 +238,7 @@ def save_settings():
             logger.warning('linking the Plex library failed: %s', type(exc).__name__)
             return _fail(f'Plex refused the change ({type(exc).__name__}). Plex must see the same folder as Clyde.')
     set_setting(worker.SECTION, 'plex_library', library)
+    set_setting(worker.SECTION, 'fallback', bool(data.get('fallback', True)))
     set_setting(worker.SECTION, 'source', data['source'])
     set_setting(worker.SECTION, 'library_path', path)
     set_setting(worker.SECTION, 'quality', data['quality'])

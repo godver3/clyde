@@ -1,0 +1,32 @@
+{% extends "base.html" %}
+{% block title %}Music Settings{% endblock %}
+{% block head %}
+<style>
+.ms{max-width:720px;margin:0 auto;padding:16px;color:#ddd}
+.ms form{background:#1e1e1e;border:1px solid #333;border-radius:8px;padding:16px;display:grid;gap:16px}
+.ms label{display:grid;gap:4px}.ms small{color:#999}
+.ms input[type=text],.ms select{background:#111;color:#ddd;border:1px solid #333;border-radius:6px;padding:8px 10px;font-size:16px;width:100%;box-sizing:border-box}
+.ms .check{display:flex;gap:8px;align-items:center}
+.ms .btn{background:#2d6cdf;color:#fff;border:0;border-radius:6px;padding:8px 18px;cursor:pointer;justify-self:start}
+.ms .warn{background:#2b2213;border:1px solid #6b4e1a;border-radius:8px;padding:10px 14px;margin-bottom:12px;color:#e8d2a8}
+.ms [hidden]{display:none!important}
+</style>
+{% endblock %}
+{% block content %}
+<div class="ms">
+  <h2>Music Settings</h2>
+  <div class="warn" id="ms-warn" hidden></div>
+  <form id="ms-form">
+    <label>Plex music library <select id="ms-plex"><option value="">Not linked</option></select>
+      <small id="ms-hint">Saving adds the music folder to this library if it is not in it yet.</small></label>
+    <label>Music folder <input type="text" id="ms-path" list="ms-folders" placeholder="/mnt/symlinked/Music"><datalist id="ms-folders"></datalist>
+      <small>Albums are linked here as Artist/Album. Clyde and Plex must see this folder, and the mount, at the same path.</small></label>
+    <label>Quality <select id="ms-quality"><option value="flac">FLAC</option><option value="hires">24-bit FLAC</option><option value="mp3">MP3</option></select></label>
+    <label class="check"><input type="checkbox" id="ms-fallback"> Use another quality when there is no working release in this one</label>
+    <label>Source <select id="ms-source"><option value="usenet">Usenet first</option><option value="debrid">Debrid first</option></select>
+      <small>The other one is searched when the first has nothing that works in the quality above.</small></label>
+    <button class="btn">Save</button>
+  </form>
+</div>
+<script src="{{ url_for('static', filename='js/music_settings.js') }}"></script>
+{% endblock %}

@@ -552,20 +552,17 @@ function renderClimountMessage(message, cssClass) {
 }
 
 function fetchClimountLogs() {
-    // The mount tab and the Music tab poll the same kind of lines.
-    const source = currentSource;
-    const label = source === 'music' ? 'Music' : (window.MOUNT_LOG_LABEL || 'cli_mount');
     const levelFilter = document.getElementById('log-level-filter').value.toLowerCase();
     const linesVal = parseInt(document.getElementById('log-lines-select').value, 10) || 1000;
 
-    fetch(`/logs/api/${source === 'music' ? 'music' : 'climount'}/logs?lines=${linesVal}&level=${encodeURIComponent(levelFilter)}&_=${Date.now()}`, { cache: 'no-store' })
+    fetch(`/logs/api/climount/logs?lines=${linesVal}&level=${encodeURIComponent(levelFilter)}&_=${Date.now()}`, { cache: 'no-store' })
     .then(response => response.json())
     .then(data => {
-        if (currentSource !== source) return; // tab switched away while this was in flight
+        if (currentSource !== 'climount') return; // tab switched away while this was in flight
 
         const lastPolled = document.getElementById('climount-last-polled');
         if (lastPolled) {
-            lastPolled.textContent = `${label} polled ${new Date().toLocaleTimeString()}`;
+            lastPolled.textContent = `${window.MOUNT_LOG_LABEL || 'cli_mount'} polled ${new Date().toLocaleTimeString()}`;
             lastPolled.style.display = 'inline';
         }
 
@@ -596,7 +593,7 @@ function fetchClimountLogs() {
 
         logEntries.innerHTML = '';
         if (fragment.childNodes.length === 0) {
-            renderClimountMessage(`No ${label} log lines found.`, 'info');
+            renderClimountMessage(`No ${window.MOUNT_LOG_LABEL || 'cli_mount'} log lines found.`, 'info');
             renderChips();
         } else {
             logEntries.appendChild(fragment);
@@ -608,7 +605,7 @@ function fetchClimountLogs() {
         }
     })
     .catch(error => {
-        if (currentSource !== source) return;
+        if (currentSource !== 'climount') return;
         console.error('Error fetching cli_mount logs:', error);
         renderClimountMessage('Failed to reach cli_mount log endpoint.', 'error');
     });

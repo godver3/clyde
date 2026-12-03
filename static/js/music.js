@@ -91,33 +91,13 @@
     }
 
     const state = albums => albums.map(a => a.mbid + a.state + a.only.length).join();
-    let drawn = '', linked = '';
-    async function loadPlex() {
-        const d = await api('plex-libraries'), select = $('mu-plex');
-        if (!d.success) { $('mu-hint').textContent = d.error; return; }
-        const option = (value, text) => { const o = el('option', '', text); o.value = value; return o; };
-        select.replaceChildren(option('', 'Not linked'), ...d.libraries.map(l => option(l.key, l.title + ' (' + d.server + ')')),
-            option('new', 'Create a new Music library'));
-        select.value = d.libraries.some(l => l.key === linked) ? linked : '';
-        $('mu-folders').replaceChildren(...d.libraries.flatMap(l => l.folders).map(f => option(f, f)));
-        select.onchange = () => {  // the library's own folder is the natural choice
-            const l = d.libraries.find(x => x.key === select.value);
-            if (l && !l.folders.includes($('mu-path').value)) $('mu-path').value = l.folders[0] || '';
-        };
-    }
+    let drawn = '';
     async function loadMine() {
         const d = await api('library');
         if (!d.success) return;
         mine = new Map(d.albums.map(a => [a.mbid, a]));
         $('mu-warn').textContent = d.unavailable; $('mu-warn').hidden = !d.unavailable;
         if (LIBRARY) {
-            if (!$('mu-set').contains(document.activeElement)) {
-                $('mu-path').value = d.settings.library_path;
-                $('mu-quality').value = d.settings.quality;
-                $('mu-source').value = d.settings.source;
-                linked = d.settings.plex_library;
-                if ([...$('mu-plex').options].some(o => o.value === linked)) $('mu-plex').value = linked;
-            }
             drawMine();
         } else if (shown.length && state(d.albums) !== drawn) draw(shown);
         drawn = state(d.albums);
@@ -251,15 +231,7 @@
         discover('search', q);
         findArtists(q);
     };
-    if (LIBRARY) $('mu-set').onsubmit = async e => {
-        e.preventDefault();
-        const r = await api('settings', { library_path: $('mu-path').value, quality: $('mu-quality').value, source: $('mu-source').value, plex_library: $('mu-plex').value });
-        if (!r.success) { alert(r.error); return; }
-        document.activeElement.blur();
-        await loadMine();
-        loadPlex();
-    };
     $('mu-modal').onclick = e => { if (e.target === $('mu-modal')) close(); };
     document.addEventListener('keydown', e => { if (e.key === 'Escape') close(); });
-    loadMine().then(() => { if (LIBRARY) loadPlex(); else if (ARTIST) loadArtist(); else discover('charts'); });
+    loadMine().then(() => { if (ARTIST) loadArtist(); else if (!LIBRARY) discover('charts'); });
 })();

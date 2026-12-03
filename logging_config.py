@@ -268,7 +268,7 @@ def setup_performance_logging(log_dir):
     performance_logger.propagate = False  # Prevent performance logs from propagating to root logger
 
 def setup_music_logging(log_dir):
-    """The Music pages' own log (music.log, the Music tab on the Logs page); not in debug.log."""
+    """The Music pages' own log (music.log, Music -> Logs); not in debug.log."""
     handler = logging.handlers.RotatingFileHandler(
         os.path.join(log_dir, 'music.log'), maxBytes=10*1024*1024, backupCount=2, encoding='utf-8', errors='replace')
     handler.setFormatter(RedactingFormatter('%(asctime)s.%(msecs)03d | %(levelname)s | [%(module)s] %(message)s',

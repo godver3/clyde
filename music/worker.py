@@ -16,7 +16,7 @@ from utilities.settings import get_setting
 logger = logging.getLogger(__name__)
 CATEGORY = 'music'
 SECTION = 'Music'
-MAX_TRIES = 5
+TRIES_PER_QUALITY = 3  # so that bad FLACs do not use up the tries for the MP3s
 IMPORT_WAIT = 600
 _pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix='music')
 _active = set()
@@ -28,6 +28,7 @@ def settings() -> dict:
     return {'library_path': (get_setting(SECTION, 'library_path', '') or '').rstrip('/'),
             'quality': get_setting(SECTION, 'quality', 'flac') or 'flac',
             'source': get_setting(SECTION, 'source', 'usenet') or 'usenet',
+            'fallback': bool(get_setting(SECTION, 'fallback', True)),  # other qualities when there is none of the wanted one
             'plex_library': str(get_setting(SECTION, 'plex_library', '') or '')}
 
 
@@ -270,11 +271,13 @@ def _fetch(mbid: str) -> None:
     for n, search in enumerate(sources, 1):
         results += search(album['artist'], title)
         found = match.rank(results, album['artist'], title, info['min_tracks'], cfg['quality'], tried)
-        if n < len(sources):
+        if n < len(sources) or not cfg.get('fallback', True):
             found = [r for r in found if r['quality'] == cfg['quality']]
+        found = [r for q in dict.fromkeys(r['quality'] for r in found)
+                 for r in [x for x in found if x['quality'] == q][:TRIES_PER_QUALITY]]
         seen += len(found)
         logger.info('%s - %s: %d matching releases (%s)', album['artist'], album['title'], len(found), search.__name__)
-        for r in found[:MAX_TRIES]:
+        for r in found:
             if not store.get(mbid):
                 return  # removed meanwhile
             job = _submit(client, mbid, r)

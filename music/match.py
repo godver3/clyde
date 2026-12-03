@@ -9,12 +9,14 @@ _VIDEO = re.compile(r'\b(x26[45]|h ?26[45]|hevc|xvid|dvdrip|bdrip|web ?rip|1080[
 _QUALIFIERS = set('ltd limited deluxe edition expanded remaster remastered reissue anniversary special bonus tracks track '
                   'explicit clean version us uk eu jp japan advance promo retail digipak cd lp ep album web vinyl cdr '
                   'flac mp3 m4a aac alac wav 24bit 16bit 24 16 bit khz hi res hires lossless v0 320 320kbps 256 kbps cbr vbr bd '
-                  'sacd digital download proper repack reissued the of and complete full'.split())
+                  'sacd digital download proper repack reissued the of and complete full single cdrip cds cdm album rar par2 sfv nzb yenc '
+                  'lyrics included retail mp3s'.split())
 _MARK = re.compile(r'^((19|20)\d\d|\d?cd|\d?lp|web|flac|mp3|24bit|16bit|vinyl|v0|320|320kbps|m4a|alac)$')
 
 
 def normalize(text: str) -> List[str]:
-    t = unicodedata.normalize('NFKD', text or '')
+    t = re.sub('â€[“”™˜]?|Â', ' ', text or '')  # a dash or quote in the wrong encoding
+    t = unicodedata.normalize('NFKD', t)
     t = ''.join(c for c in t if not unicodedata.combining(c)).lower()
     t = re.sub(r"['’`´]", '', t).replace('&', ' and ')
     return re.sub(r'[\W_]+', ' ', t).split()
@@ -37,14 +39,20 @@ def matches(release: str, artist: str, album: str) -> bool:
     if at < 0 or at > 3:  # "[01/12] Artist - Album" at most
         return False
     i = at + len(a)
+    if words[i:i + len(a)] == a and words[i:i + len(b)] != b:
+        i += len(a)  # "Artist - Artist - Album"
+    if words[i:i + 1] and words[i] in ('feat', 'ft', 'featuring'):
+        i = next((k for k in range(i + 1, min(i + 7, len(words))) if words[k:k + len(b)] == b), i)
     while i < len(words) and re.fullmatch(r'(19|20)\d\d', words[i]) and words[i:i + len(b)] != b:
         i += 1  # "Artist - 2008 - Album"
     if words[i:i + len(b)] != b:
         return False
+    catalog = False
     for w in words[i + len(b):]:  # "Ghosts V" is not "Ghosts"
         if _MARK.match(w):
             return True
-        if w not in _QUALIFIERS:
+        catalog = catalog or bool(re.fullmatch(r'\d{5,}', w))  # "756792112-2"
+        if w not in _QUALIFIERS and not (catalog and w.isdigit()) and not re.fullmatch(r'part\d*', w):
             return False
     return True
 
@@ -56,11 +64,25 @@ def quality(release: str) -> str:
     return 'mp3'
 
 
+def _stem(path: str) -> str:
+    return re.sub(r'\.\w+$', '', path.replace('\\', '/').rsplit('/', 1)[-1])
+
+
+def _best_format(files: List[str], hits: List[int]) -> List[int]:
+    """The same song as FLAC and MP3: the FLAC."""
+    flac = [i for i in hits if files[i].lower().endswith('.flac')]
+    return flac if flac and len(flac) < len(hits) else hits
+
+
 def pick_songs(files: List[str], tracks: List[dict], titles: List[str]) -> dict:
     """{title: file} for the titles whose file can be told apart."""
     out, files = {}, sorted(files)
-    names = [normalize(re.sub(r'\.\w+$', '', f.replace('\\', '/').rsplit('/', 1)[-1])) for f in files]
+    names = [normalize(_stem(f)) for f in files]
+    exact = pick_exact(files, [{'title': t} for t in titles], '')
     for title in titles:
+        if title in exact:  # "Far Away", not "Far Away (Live)"
+            out[title] = exact[title]
+            continue
         want = normalize(title)
         ends = [i for i, n in enumerate(names) if want and n[-len(want):] == want]
         hits = ends or [i for i, n in enumerate(names) if want and _find(n, want) >= 0]
@@ -97,7 +119,11 @@ def pick_exact(files: List[str], songs: List[dict], context: str) -> dict:
     """pick_songs without a catalog track list (a Spotify import). A file is a song only when the rest of its
     name is numbers, the artist or album (context), or words every file has: "Go" is not "Here We Go"."""
     files = sorted(files)
-    names = [normalize(re.sub(r'\.\w+$', '', f.replace('\\', '/').rsplit('/', 1)[-1])) for f in files]
+    names = []
+    for f in files:
+        n = normalize(plain(_stem(f).replace('_', ' ')))
+        cut = next((k for k, w in enumerate(n) if k and w in ('feat', 'ft', 'featuring')), len(n))
+        names.append(n[:cut])
     shared = set.intersection(*map(set, names)) if len(names) > 2 else set()
     out = {}
     for s in songs:
@@ -116,6 +142,7 @@ def pick_exact(files: List[str], songs: List[dict], context: str) -> dict:
             numbers = [next((w.lstrip('0') for w in n if w.isdigit()), '') for n in names]
             want = (str(s['n']), f"{s.get('disc') or 1}{int(s['n']):02d}")
             hits = [i for i, x in enumerate(numbers) if x in want] if all(is_noise(n) for n in names) else []
+        hits = _best_format(files, hits)
         if len(hits) == 1:
             out[s['title']] = files[hits[0]]
     return out

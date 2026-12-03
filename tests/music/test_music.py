@@ -17,6 +17,14 @@ from music import importer, match, store, worker
     ('Nine.Inch.Nails.The.Slip.Bonus.2008.DVDrip.x264', 'Nine Inch Nails', 'The Slip', False),
     ('Godspeed You Black Emperor - Slow Riot for Zero Canada -- here is Nine Inch Nails - The Slip', 'Nine Inch Nails',
      'The Slip', False),
+    ('Myles Smith - Stargazing-SINGLE-WEB-2024-iDC', 'Myles Smith', 'Stargazing', True),
+    ('4 Non Blondes-Bigger Better Faster More-756792112-2-CD-FLAC-1992-2Eleven', '4 Non Blondes', 'Bigger, Better, Faster, More !', True),
+    ('[02/15] "4 Non Blondes - 4 Non Blondes - Bigger, Better, Faster, More! (1992) [FLAC].part1.rar"', '4 Non Blondes',
+     'Bigger, Better, Faster, More !', True),
+    ('Bad Meets Evil Featuring Bruno Mars - Hell: The Sequel (2011) MP3', 'Bad Meets Evil', 'Hell: The Sequel', True),
+    ('Bad Meets Evil â€“ Hell The Sequel (Deluxe Edition) (2011) [FLAC', 'Bad Meets Evil', 'Hell: The Sequel', True),
+    ('BAD MEETS EVIL - HELL THE SEQUEL (SCREWED)', 'Bad Meets Evil', 'Hell: The Sequel', False),
+    ('sub urban - cradles (slowed reverb)', 'Sub Urban', 'Cradles', False),
     ('Weezer-Weezer-CD-FLAC-1994-GRP', 'Weezer', 'Weezer', True),
     ('Weezer-Pinkerton-CD-FLAC-1996-GRP', 'Weezer', 'Weezer', False),
     ('Beyonce-Lemonade-WEB-2016-GRP', 'Beyoncé', 'Lemonade', True),
@@ -141,7 +149,8 @@ def test_old_import_keeps_its_matches(quiet_import, monkeypatch):
     importer._run(iid)
     assert store.get_import(iid)['state'] == 'matched' and store.get_import(iid)['counts'] == {'matched': 2}
     added = []
-    monkeypatch.setattr(importer, '_direct', lambda songs: {s['pos']: ('x-1', s['title']) for s in songs})
+    monkeypatch.setattr(importer, '_direct', lambda songs: {s['pos']: ('x-1', s['title']) for s in songs if s['title'] == 'Two'})
+    monkeypatch.setattr(importer, '_find_album', lambda s: 1 / 0)  # already matched: not looked up again
     monkeypatch.setattr(importer, '_add', lambda mbid, titles: added.append(mbid) or set(titles))
     store.set_import(iid, state='fetching')
     importer._run(iid)
@@ -305,3 +314,57 @@ def test_adopt_turns_the_import_album_into_the_musicbrainz_one(db):
     (a,), (s,) = store.all_albums(), store.import_songs(iid)
     assert (a['mbid'], a['only'], a['songs']) == ('m1', ['One'], [['One', '/l/1.flac']]) and (s['mbid'], s['song']) == ('m1', 'One')
     assert 'x-1' not in worker._active
+
+
+def test_discover_lists_survive_restarts_and_refresh_in_the_background(db, monkeypatch):
+    import threading
+    from music import catalog
+    monkeypatch.setattr(catalog, '_kept', None)
+
+    def settle():
+        for t in threading.enumerate():
+            if t.name == 'music-discover':
+                t.join(5)
+    assert catalog._listed('k', 60, lambda: ['slow'], quick=lambda: ['quick']) == ['quick']
+    settle()
+    assert catalog._listed('k', 60, lambda: 1 / 0) == ['slow']
+    monkeypatch.setattr(catalog, '_kept', None)  # a restart
+    assert catalog._listed('k', 60, lambda: 1 / 0) == ['slow']
+    assert catalog._listed('k', -1, lambda: 1 / 0) == ['slow']  # old, and the source is down
+    settle()
+    assert catalog._listed('k', -1, lambda: ['new']) == ['slow']
+    settle()
+    assert catalog._listed('k', 60, lambda: 1 / 0) == ['new'] and not catalog._refreshing
+
+
+def test_failed_import_albums_do_not_stay_in_the_library(db, monkeypatch):
+    monkeypatch.setattr(importer.catalog, 'details', lambda m: {'artist': 'A', 'title': 'B', 'year': '', 'kind': '', 'cover': ''})
+    monkeypatch.setattr(worker, 'fetch_now', lambda m: store.update(m, state=store.FAILED))
+    assert importer._add('m1', ['One']) == set() and store.all_albums() == []
+
+
+def test_the_plain_version_wins_over_live_and_remixes():
+    files = ['/m/05 - Far Away.flac', '/m/13 - Far Away (Live).flac', '/m/14 - Far Away (Remix).flac', '/m/06 Godzilla (feat. Juice WRLD).flac',
+             '/m/mp3/05 - Far Away.mp3']
+    got = match.pick_songs(files, [], ['Far Away', 'Godzilla'])
+    assert got == {'Far Away': files[0], 'Godzilla': files[3]}
+    assert match.pick_exact(files, [{'title': 'Far Away'}], '') == {'Far Away': files[0]}
+
+
+def test_bad_flacs_leave_tries_for_mp3(db, monkeypatch):
+    found = [{'name': f'A-B-FLAC-2008-X{n}', 'bytes': 3e8, 'url': 'u'} for n in range(9)] + [{'name': 'A-B-2008-Y', 'bytes': 8e7, 'url': 'u'}]
+    tried = []
+    monkeypatch.setattr(worker, 'unavailable', lambda: '')
+    monkeypatch.setattr(worker, '_debrid', lambda: None)
+    monkeypatch.setattr(worker, 'search_indexers', lambda a, b: found)
+    worker.search_indexers.__name__ = 'search_indexers'
+    monkeypatch.setattr(worker, '_submit', lambda c, m, r: tried.append(r['quality']) or '')
+    monkeypatch.setattr(worker.catalog, 'details', lambda m: {'tracks': [], 'min_tracks': 1})
+    monkeypatch.setattr('usenet.builtin_client.BuiltinClient.is_enabled', lambda self: True)
+    for fallback, want in ((True, ['flac'] * 3 + ['mp3']), (False, ['flac'] * 3)):
+        monkeypatch.setattr(worker, 'settings', lambda: {'source': 'usenet', 'quality': 'flac', 'library_path': '/l', 'fallback': fallback})
+        tried.clear()
+        store.delete('m1')
+        store.add('m1', artist='A', title='B')
+        worker._fetch('m1')
+        assert tried == want
