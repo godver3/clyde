@@ -1172,3 +1172,41 @@ def test_an_indexer_at_its_limit_rests(monkeypatch):
     cfg = {'url': 'https://x', 'api_key': 'k'}
     assert worker._search_indexer('X_1', cfg, 'q') == [] and worker._search_indexer('X_1', cfg, 'q') == []
     assert calls == [1] and 108 * 60 < worker._resting['X_1'] - worker.time.time() <= 109 * 60
+
+
+def test_builtin_mount_reports_dead_only_for_failures_that_are_not_retryable(monkeypatch):
+    b = worker.mounts.Builtin.__new__(worker.mounts.Builtin)
+    b.why = {}
+    for body, want in (({'status': 'failed', 'error': 'nntp: article not found'}, worker.mounts.DEAD),
+                       ({'status': 'failed', 'retryable': True, 'error': 'timeout'}, worker.mounts.GONE),
+                       ({'status': 'importing'}, worker.mounts.WAITING)):
+        b.client = SimpleNamespace(_call=lambda *a, body=body, **k: (200, body))
+        assert b.files('j') == (want, [])
+    assert b.why == {'j': 'nntp: article not found'}
+
+
+def test_a_release_the_mount_fails_for_good_is_never_tried_again(db, monkeypatch):
+    r = {'name': 'A-B-SINGLE-WEB-2024-X', 'bytes': 3e7, 'url': 'u', 'indexer': 'n'}
+    opened = []
+    mount = SimpleNamespace(usenet=lambda: True, why={}, files=None)
+
+    def files(job, name):
+        mount.why[job] = 'encrypted archive: password needed'
+        return worker.mounts.DEAD, []
+    mount.files = files
+    monkeypatch.setattr(worker, 'unavailable', lambda: '')
+    monkeypatch.setattr(worker, '_debrid', lambda: None)
+    monkeypatch.setattr(worker, 'settings', lambda: {'source': 'usenet', 'quality': 'mp3', 'library_path': '/l'})
+    monkeypatch.setattr(worker, 'search_indexers', lambda a, b: [r])
+    monkeypatch.setattr(worker, '_submit', lambda c, m, rel: opened.append(rel['url']) or 'job')
+    monkeypatch.setattr(worker, '_drop', lambda c, job: None)
+    monkeypatch.setattr(worker.catalog, 'details', lambda m: {'tracks': [], 'min_tracks': 1})
+    monkeypatch.setattr(worker.mounts, 'get', lambda: mount)
+    store.add('m1', artist='A', title='B')
+    worker._fetch('m1')
+    assert opened == ['u'] and store.dead(['A-B-SINGLE-WEB-2024-X|30']) == {'A-B-SINGLE-WEB-2024-X|30'}
+    worker._useless.clear()  # a restart: only the stored list remembers it
+    store.update('m1', state=store.WANTED, tried=[])  # a retry clears the album's tried list
+    worker._fetch('m1')
+    assert opened == ['u'] and store.get('m1')['state'] == store.FAILED
+    assert not worker.fetch_from_packs('m1', 'A', 'B') and opened == ['u']  # nor by the song's own search

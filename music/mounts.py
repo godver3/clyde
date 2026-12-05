@@ -8,6 +8,7 @@ from typing import List, Optional, Tuple
 from utilities.settings import get_setting
 
 READY, WAITING, GONE = 'ready', 'waiting', 'gone'
+DEAD = 'dead'  # the mount failed the release for good (retryable=false): proof it is no use, not a timeout
 CATEGORY = 'music'
 
 
@@ -41,6 +42,7 @@ class Builtin:
     def __init__(self):
         from usenet.builtin_client import BuiltinClient
         self.client = BuiltinClient()
+        self.why = {}  # job -> the engine's error, for a DEAD job
 
     def usenet(self) -> bool:
         return self.client.is_enabled()
@@ -62,6 +64,9 @@ class Builtin:
         status = (body or {}).get('status')
         if code == 200 and status == 'ready' and body.get('path'):
             return READY, _audio([e['path'] for e in body.get('entries') or []])
+        if code == 200 and status == 'failed' and not body.get('retryable'):
+            self.why[job] = body.get('error') or ''
+            return DEAD, []
         return (GONE if code == 404 or status == 'failed' else WAITING), []
 
     def drop(self, job: str) -> None:

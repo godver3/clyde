@@ -384,7 +384,8 @@ def _fetch(mbid: str) -> None:
         kinds = dict.fromkeys((r['quality'], 'magnet' in r) for r in found)
         found = [r for k in kinds for r in [x for x in found if (x['quality'], 'magnet' in x) == k][:TRIES_PER_QUALITY]]
         seen += len(found)
-        found = [r for r in found if time.time() - _useless.get(r['key'], 0) > USELESS_FOR]
+        dead = store.dead([r['key'] for r in found])
+        found = [r for r in found if r['key'] not in dead and time.time() - _useless.get(r['key'], 0) > USELESS_FOR]
         log.append('torrents' if search is search_torrents else 'usenet')
         torrents = sum('magnet' in r for r in found)
         if found or n == len(sources):
@@ -401,7 +402,7 @@ def _fetch(mbid: str) -> None:
                 logger.info('%s: %s', r['name'], 'not cached on the debrid account' if 'magnet' in r else 'could not be added')
                 continue
             store.update(mbid, release_name=r['name'], quality=r['quality'])
-            if _finish(mount, store.get(mbid) or album, job, info, cfg):
+            if _finish(mount, store.get(mbid) or album, job, info, cfg, r['key']):
                 if old:
                     _drop(mount, old)
                 return
@@ -465,7 +466,8 @@ def fetch_from_packs(mbid: str, artist: str, title: str, year: str = '') -> bool
 def _from_holders(mount, mbid: str, artist: str, title: str, cfg: dict) -> bool:
     first = match.primary_artist(artist)
     found = match.holders(search_indexers(first, ' '.join(match.core(title))), first, title)
-    found = [r for r in found if time.time() - _useless.get(r['key'] + title, 0) > USELESS_FOR][:USENET_LOOKS]
+    dead = store.dead([r['key'] for r in found])
+    found = [r for r in found if r['key'] not in dead and time.time() - _useless.get(r['key'] + title, 0) > USELESS_FOR][:USENET_LOOKS]
     for r in found:
         album = store.get(mbid)
         if not album:
@@ -473,7 +475,7 @@ def _from_holders(mount, mbid: str, artist: str, title: str, cfg: dict) -> bool:
         job = _submit(mount, mbid, r)
         if job:
             store.update(mbid, release_name=r['name'], quality=r['quality'], state=store.WORKING)
-            if _finish(mount, store.get(mbid), job, {'tracks': album['tracks'], 'min_tracks': 1}, cfg):
+            if _finish(mount, store.get(mbid), job, {'tracks': album['tracks'], 'min_tracks': 1}, cfg, r['key']):
                 return True
             _drop(mount, job)
             store.update(mbid, job_id='', release_name='')
@@ -660,16 +662,23 @@ def _download_failed(album: dict, d: dict, why: str) -> None:
     store.delete(album['mbid'])  # the import's list has the missing song; no failed albums in the library
 
 
-def _finish(mount, album: dict, job: str, info: dict, cfg: dict) -> bool:
-    """Wait for the import, check it is the whole album, link it. False: try another release."""
+def _finish(mount, album: dict, job: str, info: dict, cfg: dict, key: str = '') -> bool:
+    """Wait for the import, check it is the whole album, link it. False: try another release.
+    key: the release's, to mark it not wanted when the mount fails it for good."""
     deadline, name = time.time() + IMPORT_WAIT, album['release_name'] or job
     while True:
         state, files = mount.files(job, album['release_name'] or '')
         if state == mounts.READY:
             break
-        if state == mounts.GONE or time.time() > deadline:
+        if state == mounts.DEAD and key:
+            why = getattr(mount, 'why', {}).pop(job, '')
+            store.mark_dead(key, name, why)
+            logger.info('%s: the mount failed it for good, marked not wanted (%s)', name, why[:200])
+            return False
+        if state in (mounts.GONE, mounts.DEAD) or time.time() > deadline:
             logger.info('%s: the mount could not use it (incomplete or packed)', name)
-            _useless[(album['tried'] or [''])[-1]] = time.time()
+            if key:
+                _useless[key] = time.time()
             return False
         time.sleep(0.5)
     wanted = [t for t in info['tracks'] if not album['only'] or t['title'] in album['only']]
