@@ -127,21 +127,20 @@ def _get_provider_display(item: dict) -> str:
             pass
         return 'Usenet'
     elif torrent_id and torrent_id != 'Unknown':
-        # Debrid — return configured provider name
+        # Debrid — the provider that added this item (debrid_provider), not the
+        # primary: with a fallback chain the two differ. The primary is only a
+        # guess for items that never recorded one.
         try:
-            from debrid import get_debrid_provider
+            from debrid import get_debrid_provider, get_provider_by_name, _NAME_MAP
+            recorded = str(item.get('debrid_provider') or '').strip()
+            if recorded:
+                provider = get_provider_by_name(recorded)
+                if provider is not None:
+                    return provider.PROVIDER_NAME
+                return _NAME_MAP.get(recorded.lower(), recorded)
             provider = get_debrid_provider()
-            name = type(provider).__name__.replace('Provider', '').replace('Client', '')
-            # Map class name to friendly name
-            _names = {
-                'RealDebrid': 'Real-Debrid',
-                'AllDebrid': 'AllDebrid',
-                'Torbox': 'Torbox',
-                'Premiumize': 'Premiumize',
-                'DebridLink': 'Debrid-Link',
-                'Highway': 'HighWay',
-            }
-            return _names.get(name, name)
+            if provider is not None:
+                return provider.PROVIDER_NAME
         except Exception:
             pass
     return ''

@@ -1,4 +1,5 @@
 from routes.api_tracker import api
+from scraper.functions import fallback_queries as fq
 import copy
 import hashlib
 import logging
@@ -45,6 +46,19 @@ def _cache_set(key: str, results: List) -> None:
         _NZB_CACHE[key] = (time.monotonic(), results)
 
 
+def _prowlarr_base_params(tags_setting: str) -> Dict[str, Any]:
+    """Paging, plus the indexers the instance's tags pick."""
+    base: Dict[str, Any] = {'limit': 1000, 'offset': 0}
+    if tags_setting:
+        try:
+            ids = [int(t.strip()) for t in tags_setting.split(',') if t.strip().isdigit()]
+            if ids:
+                base['indexerIds'] = ids
+        except ValueError:
+            pass
+    return base
+
+
 def _build_prowlarr_params_list(
     title: str,
     year: int,
@@ -57,14 +71,7 @@ def _build_prowlarr_params_list(
     tags_setting: str,
 ) -> List[Dict[str, Any]]:
     """Always build both ID-based and title-based queries to run simultaneously."""
-    base = {'limit': 1000, 'offset': 0}
-    if tags_setting:
-        try:
-            ids = [int(t.strip()) for t in tags_setting.split(',') if t.strip().isdigit()]
-            if ids:
-                base['indexerIds'] = ids
-        except ValueError:
-            pass
+    base = _prowlarr_base_params(tags_setting)
 
     params_list = []
     clean_title = rename_special_characters(title)
@@ -112,6 +119,28 @@ def _build_prowlarr_params_list(
     return params_list
 
 
+def _prowlarr_fallback_params(title: str, content_type: str, season: Optional[int], episode: Optional[int],
+                              multi: bool, episode_formats: Optional[Dict[str, str]], tags_setting: str,
+                              results: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Extra free-text searches for what the normal ones missed (issue #632),
+    only when the results so far hold nothing of the kind: "<title> Season N"
+    for a pack search with no pack of the season, "<title> 07" (the absolute
+    number) for an anime episode with no result. Sent as plain searches: with
+    season/episode attached, indexers drop names that carry neither."""
+    if content_type.lower() != 'episode' or season is None:
+        return []
+    base = _prowlarr_base_params(tags_setting)
+    clean_title = rename_special_characters(title)
+    if episode is None or multi:
+        if fq.has_season_pack(results, season):
+            return []
+        return [{**base, 'type': 'search', 'query': fq.season_pack_query(clean_title, season)}]
+    absolute = fq.absolute_number(episode_formats)
+    if absolute is None or fq.has_episode(results, season, episode, absolute):
+        return []
+    return [{**base, 'type': 'search', 'query': fq.absolute_query(clean_title, absolute)}]
+
+
 def scrape_prowlarr_instance(
     instance: str,
     settings: Dict[str, Any],
@@ -122,8 +151,11 @@ def scrape_prowlarr_instance(
     season: Optional[int] = None,
     episode: Optional[int] = None,
     multi: bool = False,
-    tmdb_id: Optional[str] = None
+    tmdb_id: Optional[str] = None,
+    episode_formats: Optional[Dict[str, str]] = None,
 ) -> List[Dict[str, Any]]:
+    """episode_formats: set for anime episodes (scraper.convert_anime_episode_format);
+    its 'absolute' number allows a "<title> 07" search (see _prowlarr_fallback_params)."""
     logging.info(f"Scraping Prowlarr instance: {instance} for '{title}' ({year})")
     prowlarr_url = settings.get('url', '').rstrip('/')
     prowlarr_api_key = settings.get('api_key', '')
@@ -185,15 +217,25 @@ def scrape_prowlarr_instance(
             copy_fn=copy.deepcopy,
         )
 
-    # Run all queries in parallel
-    all_instance_results: List[Dict[str, Any]] = []
-    if len(params_list) == 1:
-        all_instance_results = _fetch_coalesced(params_list[0])
-    else:
-        with ContextThreadPoolExecutor(max_workers=2) as ex:
-            futures = [ex.submit(_fetch_coalesced, p) for p in params_list]
-            for f in as_completed(futures):
-                all_instance_results.extend(f.result())
+    def _run_all(plist):
+        out: List[Dict[str, Any]] = []
+        if len(plist) == 1:
+            out.extend(_fetch_coalesced(plist[0]))
+        elif plist:
+            with ContextThreadPoolExecutor(max_workers=len(plist)) as ex:
+                futures = [ex.submit(_fetch_coalesced, p) for p in plist]
+                for f in as_completed(futures):
+                    out.extend(f.result())
+        return out
+
+    # Run all queries in parallel, then the extra searches if they're needed
+    all_instance_results: List[Dict[str, Any]] = _run_all(params_list)
+    extra = _prowlarr_fallback_params(title, content_type, season, episode, multi, episode_formats,
+                                      tags_setting, all_instance_results)
+    if extra:
+        logging.info(f"Prowlarr '{instance}': nothing for this {'season pack' if (episode is None or multi) else 'episode'} "
+                     f"yet; also searching {', '.join(repr(p['query']) for p in extra)}")
+        all_instance_results.extend(_run_all(extra))
 
     seen_keys = set()
     unique_results = []
