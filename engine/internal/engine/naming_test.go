@@ -156,7 +156,7 @@ func TestReleaseWithNoAllowedFileFails(t *testing.T) {
 	// A debrid torrent with only hidden files is flagged, not mounted.
 	e.AddDebrid("rd-9", "Only.Ts", "", "rd", []DebridFile{{Name: "a.ts", Size: 5, Ref: "9:1"}})
 	_, res, _ := e.Store.Get("rd-9")
-	if !e.HiddenByExtension(res) || e.FolderPath("rd-9") != "" {
+	if !e.HiddenByExtension("", res) || e.FolderPath("rd-9") != "" {
 		t.Fatal("debrid job with only .ts should be hidden by extension")
 	}
 }

@@ -535,7 +535,10 @@ class BuiltinClient(UnsupportedFeaturesMixin):
         if not self.is_enabled():
             return []
         items = []
+        music = {j.get('id') for j in self._jobs() if j.get('category') == 'music'}  # no media_items row to repair
         for e in self._broken_entries():
+            if e.get('job_id') in music:
+                continue
             for f in e['broken_files'] or [{}]:
                 item = dict(e)
                 item['file_name'] = f.get('file_name', '')

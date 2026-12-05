@@ -1,0 +1,259 @@
+(function () {
+    'use strict';
+    const $ = id => document.getElementById(id);
+    const LABEL = { wanted: 'Queued', working: 'Fetching', ready: 'In library', failed: 'Failed', downloading: 'Downloading' };
+    const LIBRARY = document.querySelector('.mu').dataset.page === 'library', ARTIST = document.querySelector('.mu').dataset.artist;
+    let mine = new Map(), shown = [], view = 0, timer = null, openId = '';
+
+    function el(tag, cls, text) {
+        const e = document.createElement(tag);
+        if (cls) e.className = cls;
+        if (text !== undefined) e.textContent = text;
+        return e;
+    }
+    async function api(path, body) {
+        try {
+            const r = await fetch('/music/api/' + path, body ? {
+                method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body)
+            } : {});
+            return await r.json();
+        } catch (e) {
+            return { success: false, error: 'Clyde did not answer.' };
+        }
+    }
+    function note(text) { $('mu-note').textContent = text || ''; $('mu-note').hidden = !text; }
+    function cover(a) {
+        const c = el('div', 'mu-cover');
+        c.append(el('i', 'fa-solid fa-music'));
+        if (/^https:\/\//.test(a.cover || '')) {
+            const img = el('img');
+            img.loading = 'lazy'; img.alt = ''; img.src = a.cover;
+            img.onerror = () => img.remove();
+            c.append(img);
+        }
+        return c;
+    }
+    // Chart albums have no id: they are recognised by artist and title.
+    const nameKey = a => (a.artist + '|' + a.title.replace(/\s*[([][^)\]]*[)\]]|\s+-\s+(EP|Single)$/g, '')).toLowerCase();
+    const songKey = (artist, title) => artist.toLowerCase().split(/,| & | feat/)[0] + '|' + title.toLowerCase().replace(/\s*[([].*$|\s+-\s+.*$/, '');
+    let songs = new Map();  // what is known of single songs: key -> state
+    function find(a) {
+        if (a.song) { const s = songs.get(songKey(a.artist, a.title)); return s && { state: s, only: [] }; }
+        // An album from an import can have an id of its own: go by name then.
+        return mine.get(a.mbid) || [...mine.values()].find(m => nameKey(m) === nameKey(a) && (!a.mbid || m.mbid.startsWith('x-')));
+    }
+    function quick(a, m) {
+        const bar = el('div', 'mu-quick');
+        const add = (icon, title, cls, fn) => {
+            const b = el('button', cls);
+            b.type = 'button'; b.title = title; b.setAttribute('aria-label', title + ': ' + a.title);
+            b.append(el('i', 'fa-solid ' + icon));
+            b.onclick = e => { e.stopPropagation(); fn(b); };
+            bar.append(b);
+        };
+        if (a.song) {
+            if (!m || m.state === 'failed') add('fa-plus', m ? 'Try again' : 'Add song', '', async b => {
+                b.disabled = true;
+                const r = await api('request-song', a);
+                if (!r.success) { b.disabled = false; alert(r.error); return; }
+                loadMine();
+            });
+            return bar;
+        }
+        if (!m || m.state === 'failed' || (m.state === 'ready' && m.only.length)) {
+            add('fa-plus', m && m.state === 'failed' ? 'Try again' : 'Add album', '', async b => {
+                b.disabled = true;
+                const r = await api('request', m ? { mbid: a.mbid || m.mbid, retry: m.state === 'failed' } : a.mbid ? { mbid: a.mbid } : { artist: a.artist, title: a.title });
+                if (!r.success) { b.disabled = false; alert(r.error); return; }
+                if (!a.mbid) a.mbid = r.mbid;
+                loadMine();
+            });
+        }
+        if (m) {
+            add('fa-trash', 'Remove', 'del', async b => {
+                if (!b.classList.contains('sure')) {  // the second click removes
+                    b.classList.add('sure'); b.textContent = 'Remove?';
+                    setTimeout(() => { if (b.isConnected && !b.disabled) { b.classList.remove('sure'); b.replaceChildren(el('i', 'fa-solid fa-trash')); } }, 3000);
+                    return;
+                }
+                b.disabled = true;
+                await api('remove', { mbid: m.mbid });
+                loadMine();
+            });
+        }
+        return bar;
+    }
+    function draw(albums) {
+        shown = albums;
+        $('mu-grid').replaceChildren(...albums.map(a => {
+            const b = el('div', 'mu-card'), c = cover(a), m = find(a);
+            b.tabIndex = 0; b.setAttribute('role', 'button');
+            b.onkeydown = e => { if (e.key === 'Enter' && e.target === b) b.click(); };
+            c.append(quick(a, m));
+            if (m) c.append(el('div', 'mu-badge ' + m.state, label(m)));
+            b.append(c, el('b', '', a.title), el('span', '', a.artist), el('span', '', [a.year, a.kind].filter(Boolean).join(' · ')));
+            b.onclick = () => open(a.song ? { artist: a.artist, title: a.album || a.title } : a);
+            return b;
+        }));
+    }
+
+    function label(m) {
+        const n = m.only.length;
+        return m.state === 'ready' && n ? n + (n === 1 ? ' song' : ' songs') : LABEL[m.state];
+    }
+
+    const state = albums => albums.map(a => a.mbid + a.state + a.only.length).join() + [...songs].join();
+    let drawn = '';
+    async function loadMine() {
+        const d = await api('library');
+        if (!d.success) return;
+        mine = new Map(d.albums.map(a => [a.mbid, a]));
+        songs = new Map((d.requested || []).map(([artist, title, s]) => [songKey(artist, title), { ready: 'ready', failed: 'failed', nomatch: 'failed' }[s] || 'working']));
+        d.albums.filter(a => a.state === 'ready').forEach(a => a.songs.forEach(s => songs.set(songKey(a.artist, s[0]), 'ready')));
+        $('mu-warn').textContent = d.unavailable; $('mu-warn').hidden = !d.unavailable;
+        if (LIBRARY) {
+            drawMine();
+        } else if (shown.length && state(d.albums) !== drawn) draw(shown);
+        drawn = state(d.albums);
+        clearTimeout(timer);
+        if ([...songs.values()].includes('working') || d.albums.some(a => a.state === 'wanted' || a.state === 'working')) timer = setTimeout(poll, 3000);
+    }
+    function drawMine() {
+        const q = $('mu-q').value.trim().toLowerCase(), all = [...mine.values()];
+        const hits = all.filter(a => (a.artist + ' ' + a.title).toLowerCase().includes(q));
+        draw(hits);
+        note(hits.length ? '' : all.length ? 'Nothing matches.' : 'No albums yet. Find one under Music, Discover.');
+    }
+    async function poll() {
+        const before = openId && (mine.get(openId) || {}).state;
+        await loadMine();
+        if (openId && (mine.get(openId) || {}).state !== before) open({ mbid: openId });
+    }
+    const artistUrl = mbid => '/music/artist/' + encodeURIComponent(mbid);
+    function artistLine(al) {
+        const line = el('div');
+        if (!al.artist_mbid || al.artist_mbid === ARTIST || al.artist === 'Various Artists') { line.textContent = al.artist; return line; }
+        const a = el('a', 'mu-link', al.artist);
+        a.href = artistUrl(al.artist_mbid); a.title = 'All releases by this artist';
+        line.append(a);
+        return line;
+    }
+    async function findArtists(q) {
+        const row = $('mu-artists'), id = view;
+        row.hidden = true;
+        const d = q ? await api('artists?q=' + encodeURIComponent(q)) : {};
+        if (id !== view || !d.success || !d.artists.length) return;
+        row.replaceChildren(...d.artists.map(x => {
+            const a = el('a', 'mu-chip', x.name + (x.about ? ' (' + x.about + ')' : ''));
+            a.href = artistUrl(x.mbid);
+            return a;
+        }));
+        row.hidden = false;
+    }
+    let artist = null;
+    function drawArtist() {
+        const q = $('mu-q').value.trim().toLowerCase(), group = document.querySelector('.mu-chip.on').dataset.group;
+        const hits = artist.albums.filter(a => a.group === group && a.title.toLowerCase().includes(q));
+        draw(hits);
+        note(hits.length ? '' : 'Nothing here.');
+    }
+    async function loadArtist() {
+        note('Loading…');
+        const d = await api('artist/' + ARTIST);
+        if (!d.success) { note(d.error); return; }
+        artist = d.artist;
+        $('mu-title').textContent = artist.name;
+        $('mu-about').textContent = artist.about;
+        const chips = [...document.querySelectorAll('.mu-chip')];
+        chips.forEach(c => {
+            const n = artist.albums.filter(a => a.group === c.dataset.group).length;
+            c.textContent += ' (' + n + ')'; c.hidden = !n;
+        });
+        const first = chips.find(c => !c.hidden) || chips[0];
+        chips.forEach(c => c.classList.toggle('on', c === first));
+        drawArtist();
+    }
+    async function discover(row, q) {
+        const id = ++view;
+        $('mu-grid').replaceChildren();
+        note('Loading…');
+        const d = await api('discover/' + row + (q ? '?q=' + encodeURIComponent(q) : ''));
+        if (id !== view) return;
+        note(d.success ? (d.albums.length ? '' : 'Nothing found.') : d.error);
+        if (d.success) draw(d.albums);
+    }
+    function close() { $('mu-modal').hidden = true; openId = ''; }
+    async function open(a) {
+        const box = $('mu-box'), first = $('mu-modal').hidden;
+        const mark = openId = a.mbid || 'pending';
+        if (first) box.replaceChildren(el('p', 'mu-muted', 'Loading…'));
+        $('mu-modal').hidden = false;
+        const d = await api('album?' + new URLSearchParams(a.mbid ? { mbid: a.mbid } : { artist: a.artist, title: a.title }));
+        if (openId !== mark) return;
+        if (!d.success) { box.replaceChildren(el('p', '', d.error)); return; }
+        const al = d.album, m = d.mine, head = el('div', 'mu-head'), info = el('div'), acts = el('div', 'mu-acts');
+        openId = al.mbid;
+        info.append(el('h3', '', al.title), artistLine(al),
+            el('div', 'mu-muted', [al.year, al.kind, al.tracks.length + ' tracks'].filter(Boolean).join(' · ')));
+        if (m) info.append(el('div', 'mu-muted', label(m) + (m.error ? ': ' + m.error : '') + (m.release_name ? ' · ' + m.release_name : '')));
+        const button = (text, cls, fn) => { const b = el('button', 'mu-btn ' + cls, text); b.onclick = () => fn(b); acts.append(b); };
+        const ask = async (b, body) => {
+            b.disabled = true;
+            const r = await api('request', { mbid: al.mbid, ...body });
+            if (!r.success) { b.disabled = false; alert(r.error); return; }
+            await loadMine(); open(al);
+        };
+        if (m && m.state === 'failed') button('Try again', '', b => ask(b, { retry: true }));
+        if (!m || (m.only.length && (m.state === 'ready' || m.state === 'failed'))) button('Add album', m && m.state === 'failed' ? 'sec' : '', b => ask(b, {}));
+        if (m) {
+            button('Remove', 'sec', async () => {
+                if (!confirm('Remove "' + al.title + '" from your library and the mount?')) return;
+                await api('remove', { mbid: m.mbid }); close(); loadMine();
+            });
+        }
+        button('Close', 'sec', close);
+        info.append(acts); head.append(cover(al), info);
+        const list = el('ol', 'mu-tracks');
+        al.tracks.forEach((t, i) => {
+            const li = el('li');
+            li.append(el('span', 'mu-muted', i + 1), el('span', 't', t.title));
+            if (t.ms) li.append(el('span', 'mu-muted', Math.floor(t.ms / 60000) + ':' + String(Math.floor(t.ms / 1000) % 60).padStart(2, '0')));
+            if (!m || (m.state === 'ready' && m.only.length && !m.only.includes(t.title))) {
+                const b = el('button', 'mu-btn sec', 'Add song');
+                b.onclick = () => ask(b, { song: t.title });
+                li.append(b);
+            } else if (m.only.includes(t.title)) li.append(el('span', 'mu-muted', '✓'));
+            list.append(li);
+        });
+        box.replaceChildren(head, list);
+    }
+
+    document.querySelectorAll('.mu-mode').forEach(b => {
+        b.onclick = () => {
+            document.querySelectorAll('.mu-mode').forEach(x => x.classList.toggle('on', x === b));
+            const chips = [...document.querySelectorAll('.mu-chip[data-mode]')];
+            chips.forEach(c => { c.hidden = c.dataset.mode !== b.dataset.mode; });
+            chips.find(c => !c.hidden).click();
+        };
+    });
+    document.querySelectorAll('.mu-chip').forEach(b => {
+        b.onclick = () => {
+            document.querySelectorAll('.mu-chip').forEach(x => x.classList.toggle('on', x === b));
+            if (ARTIST) { if (artist) drawArtist(); return; }
+            discover(b.dataset.row, b.dataset.q);
+            findArtists('');
+        };
+    });
+    if (LIBRARY) $('mu-q').oninput = drawMine;
+    else if (ARTIST) $('mu-q').oninput = () => { if (artist) drawArtist(); };
+    else $('mu-q').onkeydown = e => {
+        const q = $('mu-q').value.trim();
+        if (e.key !== 'Enter' || !q) return;
+        document.querySelectorAll('.mu-chip').forEach(x => x.classList.remove('on'));
+        discover('search', q);
+        findArtists(q);
+    };
+    $('mu-modal').onclick = e => { if (e.target === $('mu-modal')) close(); };
+    document.addEventListener('keydown', e => { if (e.key === 'Escape') close(); });
+    loadMine().then(() => { if (ARTIST) loadArtist(); else if (!LIBRARY) discover('charts'); });
+})();

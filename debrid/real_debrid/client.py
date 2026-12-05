@@ -15,6 +15,7 @@ from ..base import DebridProvider, TooManyDownloadsError, ProviderUnavailableErr
 from ..common import (
     extract_hash_from_magnet,
     timed_lru_cache,
+    is_audio_file,
     is_video_file,
     is_unwanted_file,
 )
@@ -880,6 +881,89 @@ class RealDebridProvider(DebridProvider):
                 logging.error(f"Error getting torrent info: {str(e)}")
                 self.update_status(torrent_id, TorrentStatus.ERROR)
             return None
+
+    def add_music(self, magnet_link: str, on_added, wanted=None) -> Optional[str]:
+        """Add a torrent for its audio files, only if RD has them cached (add_torrent
+        selects video files only). wanted(paths) narrows that to some of the audio files (one
+        song of a discography); nothing wanted inside: not kept. on_added(torrent_id) runs before the files are
+        selected, so the mount sync already knows the torrent is music."""
+        hash_value = extract_hash_from_magnet(magnet_link)
+        if not hash_value or rd_blocked_hashes.is_blocked(hash_value):
+            return None
+        try:
+            result = make_request('POST', '/torrents/addMagnet', self.api_key, data={'magnet': magnet_link})
+        except ProviderUnavailableError as exc:
+            if '451' in str(exc):
+                rd_blocked_hashes.mark_blocked(hash_value)
+                return None
+            raise
+        torrent_id = (result or {}).get('id')
+        if not torrent_id:
+            return None
+        done = False
+        try:
+            on_added(torrent_id)
+            selected = False
+            for _ in range(20):
+                info = make_request('GET', f'/torrents/info/{torrent_id}', self.api_key) or {}
+                status = info.get('status')
+                if status == 'downloaded':
+                    done = True
+                    return torrent_id
+                if status == 'waiting_files_selection' and not selected:
+                    audio = [f for f in info.get('files') or [] if is_audio_file(f.get('path', ''))]
+                    if wanted:
+                        keep = set(wanted([f['path'] for f in audio]))
+                        audio = [f for f in audio if f['path'] in keep]
+                    elif any(f.get('path', '').lower().endswith('.flac') for f in audio):
+                        # A disc image's cue sheet: the mount cuts the image into its tracks.
+                        audio += [f for f in info.get('files') or [] if f.get('path', '').lower().endswith('.cue')]
+                    ids = [str(f['id']) for f in audio]
+                    if not ids:
+                        return None
+                    make_request('POST', f'/torrents/selectFiles/{torrent_id}', self.api_key, data={'files': ','.join(ids)})
+                    selected = True
+                elif status not in ('magnet_conversion', 'waiting_files_selection', 'queued'):
+                    return None  # downloading: not cached
+                time.sleep(1)
+            return None
+        finally:
+            if not done:
+                self.remove_torrent(torrent_id, 'Music: not cached', skip_hash_tracking=True)
+
+    def download_music(self, magnet_link: str, on_added, wanted) -> Optional[str]:
+        """Have RD download the wanted audio files of a torrent it has not cached (RD's servers do the
+        downloading). The torrent is kept while RD downloads it; its id, or None when it has none of
+        the wanted files or RD can't read it."""
+        hash_value = extract_hash_from_magnet(magnet_link)
+        if not hash_value or rd_blocked_hashes.is_blocked(hash_value):
+            return None
+        result = make_request('POST', '/torrents/addMagnet', self.api_key, data={'magnet': magnet_link})
+        torrent_id = (result or {}).get('id')
+        if not torrent_id:
+            return None
+        keep = False
+        try:
+            on_added(torrent_id)
+            for _ in range(60):  # an uncached magnet needs its peers to show the file list
+                info = make_request('GET', f'/torrents/info/{torrent_id}', self.api_key) or {}
+                status = info.get('status')
+                if status == 'waiting_files_selection':
+                    audio = [f for f in info.get('files') or [] if is_audio_file(f.get('path', ''))]
+                    chosen = set(wanted([f['path'] for f in audio]))
+                    ids = [str(f['id']) for f in audio if f['path'] in chosen]
+                    if not ids:
+                        return None
+                    make_request('POST', f'/torrents/selectFiles/{torrent_id}', self.api_key, data={'files': ','.join(ids)})
+                    keep = True
+                    return torrent_id
+                if status not in ('magnet_conversion', 'queued'):
+                    return None  # an error, or already selected by someone else's add
+                time.sleep(2)
+            return None
+        finally:
+            if not keep:
+                self.remove_torrent(torrent_id, 'Music: no download', skip_hash_tracking=True)
 
     # ---- built-in mount ---------------------------------------------------
 

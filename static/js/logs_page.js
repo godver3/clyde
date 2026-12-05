@@ -470,16 +470,17 @@ document.getElementById('log-lines-select').addEventListener('change', (event) =
 });
 
 // ── LOG SOURCE TABS (Clyde live stream vs cli_mount polled logs) ──────
-let currentSource = 'clidebrid';
+// The Music page (templates/music_logs.html) shows only its own log: LOG_SOURCE = 'music'.
+let currentSource = window.LOG_SOURCE || 'clidebrid';
 let climountPollTimer = null;
 
 const CLIMOUNT_LEVEL_CLASS = {
-    DEBUG: 'debug', INFO: 'info', WARN: 'warning',
-    ERROR: 'error', FATAL: 'critical', PANIC: 'critical'
+    DEBUG: 'debug', INFO: 'info', WARN: 'warning', WARNING: 'warning',
+    ERROR: 'error', FATAL: 'critical', PANIC: 'critical', CRITICAL: 'critical'
 };
 
 // Format: "2026-08-22 18:48:32 | INFO  | [component] rest of message key=value ..."
-const CLIMOUNT_LINE_RE = /^(\S+\s+\S+)\s*\|\s*(DEBUG|INFO|WARN|ERROR|FATAL|PANIC)\s*\|\s*(?:\[([^\]]+)\]\s*)?(.*)$/i;
+const CLIMOUNT_LINE_RE = /^(\S+\s+\S+)\s*\|\s*(DEBUG|INFO|WARN|WARNING|ERROR|FATAL|PANIC|CRITICAL)\s*\|\s*(?:\[([^\]]+)\]\s*)?(.*)$/i;
 
 function renderClimountLogLine(line) {
     const div = document.createElement('div');
@@ -552,17 +553,19 @@ function renderClimountMessage(message, cssClass) {
 }
 
 function fetchClimountLogs() {
+    const source = currentSource;
+    const label = source === 'music' ? 'Music' : (window.MOUNT_LOG_LABEL || 'cli_mount');
     const levelFilter = document.getElementById('log-level-filter').value.toLowerCase();
     const linesVal = parseInt(document.getElementById('log-lines-select').value, 10) || 1000;
 
-    fetch(`/logs/api/climount/logs?lines=${linesVal}&level=${encodeURIComponent(levelFilter)}&_=${Date.now()}`, { cache: 'no-store' })
+    fetch(`${source === 'music' ? '/music/api/logs' : '/logs/api/climount/logs'}?lines=${linesVal}&level=${encodeURIComponent(levelFilter)}&_=${Date.now()}`, { cache: 'no-store' })
     .then(response => response.json())
     .then(data => {
-        if (currentSource !== 'climount') return; // tab switched away while this was in flight
+        if (currentSource !== source) return; // tab switched away while this was in flight
 
         const lastPolled = document.getElementById('climount-last-polled');
         if (lastPolled) {
-            lastPolled.textContent = `${window.MOUNT_LOG_LABEL || 'cli_mount'} polled ${new Date().toLocaleTimeString()}`;
+            lastPolled.textContent = `${label} polled ${new Date().toLocaleTimeString()}`;
             lastPolled.style.display = 'inline';
         }
 
@@ -593,7 +596,7 @@ function fetchClimountLogs() {
 
         logEntries.innerHTML = '';
         if (fragment.childNodes.length === 0) {
-            renderClimountMessage(`No ${window.MOUNT_LOG_LABEL || 'cli_mount'} log lines found.`, 'info');
+            renderClimountMessage(`No ${label} log lines found.`, 'info');
             renderChips();
         } else {
             logEntries.appendChild(fragment);
@@ -605,9 +608,9 @@ function fetchClimountLogs() {
         }
     })
     .catch(error => {
-        if (currentSource !== 'climount') return;
-        console.error('Error fetching cli_mount logs:', error);
-        renderClimountMessage('Failed to reach cli_mount log endpoint.', 'error');
+        if (currentSource !== source) return;
+        console.error(`Error fetching ${label} logs:`, error);
+        renderClimountMessage(`Failed to reach the ${label} log endpoint.`, 'error');
     });
 }
 
@@ -677,6 +680,8 @@ function initialLoad() {
     const tab = params.get('source') && document.querySelector('.log-source-tab[data-source="' + params.get('source') + '"]');
     if (tab && params.get('source') !== currentSource) {
         tab.click();
+    } else if (currentSource !== 'clidebrid') {
+        startClimountPolling();
     } else {
         updateLogs(true);
     }
@@ -782,12 +787,13 @@ function shareLogs(endpoint, button, urlLink, defaultLabel) {
 }
 
 document.getElementById('share-logs-btn').addEventListener('click', function() {
-    shareLogs('/logs/api/logs/share', this, document.getElementById('share-url'), 'Share Clyde Logs')
+    const name = currentSource === 'music' ? 'Music' : 'Clyde';
+    shareLogs(currentSource === 'music' ? '/music/api/logs/share' : '/logs/api/logs/share', this, document.getElementById('share-url'), `Share ${name} Logs`)
         .then(url => {
             showPopup({
                 type: POPUP_TYPES.SUCCESS,
                 title: 'Success!',
-                message: `Clyde logs uploaded successfully to paste.c-net.org! URL: ${url}`,
+                message: `${name} logs uploaded successfully to paste.c-net.org! URL: ${url}`,
                 autoClose: 10000
             });
         })

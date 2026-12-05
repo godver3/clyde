@@ -6,6 +6,7 @@ from .torrent import (
 )
 from .utils import (
     extract_hash_from_magnet,
+    is_audio_file,
     is_video_file,
     is_unwanted_file,
     is_promo_file,
@@ -27,6 +28,7 @@ __all__ = [
     'extract_hash_from_file',
     'RateLimiter',
     'timed_lru_cache',
+    'is_audio_file',
     'is_video_file',
     'is_unwanted_file',
     'is_promo_file',

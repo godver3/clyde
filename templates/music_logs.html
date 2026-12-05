@@ -1,0 +1,53 @@
+{% extends "base.html" %}
+{% block head %}
+<link rel="stylesheet" href="{{ url_for('static', filename='css/tangerine/tangerine_logs.css') }}">
+<script>window.LOG_SOURCE = 'music';</script>
+{% endblock %}
+{% block title %}Music Logs{% endblock %}
+
+{% block content %}
+{# Same page as logs.html (styles and logs_page.js), for music.log alone. #}
+<div class="log-container">
+    <div class="log-controls">
+        <select id="log-level-filter">
+            <option value="all">All Levels</option>
+            <option value="debug">Debug</option>
+            <option value="info">Info</option>
+            <option value="warning">Warning</option>
+            <option value="error">Error</option>
+            <option value="critical">Critical</option>
+        </select>
+        <select id="log-lines-select" title="Number of log lines to display">
+            <option value="100">100 lines</option>
+            <option value="500">500 lines</option>
+            <option value="1000" selected>1000 lines</option>
+            <option value="2000">2000 lines</option>
+            <option value="5000">5000 lines</option>
+        </select>
+        <input type="text" id="log-search" placeholder="Filter logs...">
+        <div class="share-button-group">
+            <div class="share-item">
+                <button id="share-logs-btn" title="Share the music log via paste.c-net.org. Anyone with the link can read it.">
+                    Share Music Logs
+                    <div class="share-progress" style="width: 0%"></div>
+                </button>
+                <a id="share-url" class="share-result-url" href="#" target="_blank" title="Click to open shared logs"></a>
+                <button id="copy-url-btn" class="copy-url-btn" title="Copy URL to clipboard" data-target="share-url">
+                    <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 5H6a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2v-1M8 5a2 2 0 002 2h2a2 2 0 002-2M8 5a2 2 0 012-2h2a2 2 0 012 2m0 0h2a2 2 0 012 2v3m2 4H10m0 0l3-3m-3 3l3 3" />
+                    </svg>
+                </button>
+            </div>
+        </div>
+        <button class="bottom-button" onclick="scrollToBottomAndResume()">⭳ Bottom</button>
+        <div id="pause-indicator">Logging paused...</div>
+        <span id="climount-last-polled" style="display:none;"></span>
+    </div>
+    <div id="log-filter-chips" class="log-filter-chips"></div>
+    <div id="log-entries"></div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script src="{{ url_for('static', filename='js/logs_page.js') }}"></script>
+{% endblock %}

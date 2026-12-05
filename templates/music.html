@@ -1,0 +1,80 @@
+{% extends "base.html" %}
+{% block title %}Music {{ page|title }}{% endblock %}
+{% block head %}
+<style>
+.mu{max-width:1500px;margin:0 auto;padding:16px;color:#ddd}
+.mu [hidden],.mu-modal[hidden]{display:none!important}
+.mu-top{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:12px}
+.mu-top h2{margin:0 8px 0 0}
+.mu-chip{background:#262626;color:#bbb;border:1px solid #3a3a3a;border-radius:16px;padding:6px 14px;cursor:pointer}
+.mu-chip.on{background:#2d6cdf;border-color:#2d6cdf;color:#fff}
+.mu input,.mu select{background:#111;color:#ddd;border:1px solid #333;border-radius:6px;padding:8px 10px;font-size:16px;min-width:0}
+.mu-search{flex:1;min-width:200px!important;max-width:460px}
+.mu-chips{display:flex;gap:6px;overflow-x:auto;padding-bottom:8px;margin-bottom:10px}
+.mu-chip{white-space:nowrap}
+.mu-modes{display:flex;gap:4px;margin-bottom:10px}
+.mu-mode{background:none;border:0;border-bottom:2px solid transparent;color:#999;padding:6px 14px;font-size:1.05em;cursor:pointer}
+.mu-mode.on{color:#fff;border-bottom-color:#2d6cdf}
+.mu-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(160px,1fr));gap:16px}
+.mu-card{cursor:pointer;min-width:0}
+.mu-quick{position:absolute;left:0;right:0;bottom:8px;z-index:2;display:flex;gap:6px;justify-content:center;opacity:0;transition:opacity .15s}
+.mu-card:hover .mu-quick,.mu-card:focus-within .mu-quick{opacity:1}
+@media(hover:none){.mu-quick{opacity:1}}
+.mu-quick button{width:32px;height:32px;border-radius:8px;border:1px solid rgba(74,222,128,.35);background:rgba(10,10,10,.75);color:#4ade80;font-size:14px;padding:0;cursor:pointer}
+.mu-quick button.del{border-color:rgba(248,113,113,.35);color:#f87171}
+.mu-quick button.sure{width:auto;padding:0 10px;background:#b33;color:#fff}
+.mu-quick button:disabled{opacity:.5}
+.mu-cover{position:relative;aspect-ratio:1;border-radius:8px;overflow:hidden;background:#262626;display:flex;align-items:center;justify-content:center;color:#555;font-size:2.4em}
+.mu-cover img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+.mu-card b,.mu-card span{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.mu-card b{margin-top:6px}.mu-card span{color:#999;font-size:.88em}
+.mu-badge{position:absolute;left:6px;top:6px;z-index:1;font-size:12px;background:#2d6cdf;color:#fff;border-radius:10px;padding:2px 8px}
+.mu-badge.ready{background:#2e8b57}.mu-badge.failed{background:#b33}
+.mu-note{color:#999;padding:24px 0}.mu-warn{background:#2b2213;border:1px solid #6b4e1a;border-radius:8px;padding:10px 14px;margin-bottom:12px;color:#e8d2a8}
+.mu-btn{background:#2d6cdf;color:#fff;border:0;border-radius:6px;padding:8px 14px;cursor:pointer}
+.mu-btn.sec{background:#3a3a3a}.mu-btn:disabled{opacity:.5}
+.mu-modal{position:fixed;inset:0;z-index:2000;background:rgba(0,0,0,.7);display:flex;align-items:center;justify-content:center;padding:12px}
+.mu-box{background:#1e1e1e;color:#ddd;border:1px solid #333;border-radius:10px;width:100%;max-width:680px;max-height:85vh;overflow:auto;padding:16px}
+.mu-head{display:flex;gap:14px;align-items:flex-start}.mu-head .mu-cover{width:130px;flex:none}
+a.mu-chip{text-decoration:none}.mu-link{color:#7fb0ff}
+.mu-head h3{margin:0 0 4px}.mu-muted{color:#999}
+.mu-acts{display:flex;gap:8px;margin-top:10px;flex-wrap:wrap}
+.mu-tracks{list-style:none;margin:14px 0 0;padding:0}
+.mu-tracks li{display:flex;gap:10px;padding:7px 4px;border-bottom:1px solid #2a2a2a}
+.mu-tracks .t{flex:1;min-width:0;overflow-wrap:anywhere}
+.mu-tracks button{padding:3px 10px;font-size:13px}
+@media(max-width:600px){.mu-grid{grid-template-columns:repeat(2,1fr);gap:12px}.mu-head .mu-cover{width:96px}}
+</style>
+{% endblock %}
+{% block content %}
+<div class="mu" data-page="{{ page }}" data-artist="{{ artist|default('') }}">
+  <div class="mu-top">
+    <h2 id="mu-title">Music {{ page|title }}</h2>
+    <input class="mu-search" id="mu-q" type="search" placeholder="{{ {'library': 'Filter your music', 'artist': 'Filter this artist'}.get(page, 'Search albums or artists') }}" autocomplete="off">
+  </div>
+  <div class="mu-warn" id="mu-warn" hidden></div>
+  {% if page == 'discover' %}
+  <div class="mu-modes" role="tablist"><button class="mu-mode on" data-mode="albums">Albums</button><button class="mu-mode" data-mode="songs">Songs</button></div>
+  <div id="mu-chips" class="mu-chips">
+    <button class="mu-chip on" data-mode="albums" data-row="charts">Top albums</button>
+    <button class="mu-chip" data-mode="albums" data-row="new">New releases</button>
+    <button class="mu-chip" data-mode="songs" data-row="songs" hidden>Popular songs</button>
+    <button class="mu-chip" data-mode="songs" data-row="singles" hidden>Top singles</button>
+    {% for g in genres %}<button class="mu-chip" data-mode="albums" data-row="genre" data-q="{{ g }}">{{ g|title }}</button><button class="mu-chip" data-mode="songs" data-row="genre-songs" data-q="{{ g }}" hidden>{{ g|title }}</button>{% endfor %}
+  </div>
+  <div id="mu-artists" class="mu-chips" hidden></div>
+  {% elif page == 'artist' %}
+  <p class="mu-muted" id="mu-about"></p>
+  <div class="mu-chips">
+    <button class="mu-chip on" data-group="album">Albums</button>
+    <button class="mu-chip" data-group="ep">EPs</button>
+    <button class="mu-chip" data-group="single">Singles</button>
+    <button class="mu-chip" data-group="other">Live, compilations and more</button>
+  </div>
+  {% endif %}
+  <div id="mu-grid" class="mu-grid"></div>
+  <div id="mu-note" class="mu-note" hidden></div>
+</div>
+<div class="mu-modal" id="mu-modal" hidden><div class="mu-box" id="mu-box" role="dialog" aria-modal="true"></div></div>
+<script src="{{ url_for('static', filename='js/music.js') }}"></script>
+{% endblock %}

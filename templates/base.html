@@ -232,6 +232,18 @@
                     <a class="st-nav-btn" href="{{ url_for('mount.index') }}" style="text-decoration:none">Mount</a>
                 </div>
                 {% endif %}
+                {% if music_available() %}
+                <div class="st-nav-item" id="st-dd-music">
+                    <button class="st-nav-btn" onclick="stToggleDD('st-dd-music')">Music <i class="fa-solid fa-chevron-down st-arr"></i></button>
+                    <div class="st-nav-dropdown">
+                        <a class="st-nav-dd-item" href="{{ url_for('music.index') }}"><i class="fa-solid fa-plus"></i> Discover</a>
+                        <a class="st-nav-dd-item" href="{{ url_for('music.library_page') }}"><i class="fa-solid fa-music"></i> Library</a>
+                        <a class="st-nav-dd-item" href="{{ url_for('music.import_page') }}"><i class="fa-solid fa-file-import"></i> Import</a>
+                        <a class="st-nav-dd-item" href="{{ url_for('music.settings_page') }}"><i class="fa-solid fa-gear"></i> Settings</a>
+                        <a class="st-nav-dd-item" href="{{ url_for('music.logs_page') }}"><i class="fa-solid fa-file-lines"></i> Logs</a>
+                    </div>
+                </div>
+                {% endif %}
 
                 <!-- Tools -->
                 <div class="st-nav-item" id="st-dd-tools">
@@ -421,6 +433,22 @@
                     <!-- Mount -->
                     <div class="st-nav-acc-section" id="st-acc-mount">
                         <a class="st-nav-mob-item" href="{{ url_for('mount.index') }}"><i class="fa-solid fa-hard-drive"></i> Mount</a>
+                    </div>
+
+                    {% endif %}
+                    {% if music_available() %}
+                    <!-- Music -->
+                    <div class="st-nav-acc-section" id="st-acc-music">
+                        <div class="st-nav-acc-hdr" onclick="stToggleAcc('st-acc-music')">
+                            Music <i class="fa-solid fa-chevron-down st-acc-arr"></i>
+                        </div>
+                        <div class="st-nav-acc-body">
+                            <a class="st-nav-mob-item" href="{{ url_for('music.index') }}"><i class="fa-solid fa-plus"></i> Discover</a>
+                            <a class="st-nav-mob-item" href="{{ url_for('music.library_page') }}"><i class="fa-solid fa-music"></i> Library</a>
+                            <a class="st-nav-mob-item" href="{{ url_for('music.import_page') }}"><i class="fa-solid fa-file-import"></i> Import</a>
+                            <a class="st-nav-mob-item" href="{{ url_for('music.settings_page') }}"><i class="fa-solid fa-gear"></i> Settings</a>
+                            <a class="st-nav-mob-item" href="{{ url_for('music.logs_page') }}"><i class="fa-solid fa-file-lines"></i> Logs</a>
+                        </div>
                     </div>
                     {% endif %}
 

@@ -197,6 +197,9 @@
         color: #f39c12;
     }
 
+    /* tangerine_base.css centres and pads every .error */
+    #log-entries .log-entry.error { text-align: left; padding: 2px 5px; }
+    #log-entries .log-entry .error { padding: 0; }
     .log-entry.error {
         border-left-color: #e74c3c;
         color: #e74c3c;
