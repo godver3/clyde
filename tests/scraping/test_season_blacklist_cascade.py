@@ -106,6 +106,40 @@ class HandleNoResultsWiringTest(unittest.TestCase):
         self.assertEqual(cascade.call_args.kwargs['exempt_episodes'], {5, 9, 12})
         self.assertNotIn(3, q._season_episodes_seen)
 
+    def test_season_prefetch_evidence_also_exempts(self):
+        # Issue #632 (Saiki K. S1, NZB packs off): E01 had only 720p and its own
+        # search saw only E01, but the NZB season prefetch had just found
+        # releases for E02-E24. Those siblings must get their own search.
+        from scraper import newznab
+        newznab.clear_season_cache()
+        self.addCleanup(newznab.clear_season_cache)
+
+        def nzb(title, seasons, episodes):
+            return {'title': title, 'parsed_info': {'seasons': seasons, 'episodes': episodes}}
+        prefetched = [nzb('Show.S04E07.1080p.WEB', [4], [7]),
+                      nzb('Show.S04E08E09.1080p.WEB', [4], [8, 9]),
+                      nzb('Show.S04.1080p.WEB', [4], []),               # a pack: no episode
+                      nzb('Show.S03E10.1080p.WEB', [3], [10]),          # another season
+                      nzb('Show.S01-S04.1080p', [1, 2, 3, 4], [11])]    # can't tell the season
+        with newznab._SEASON_CACHE_LOCK:
+            newznab._SEASON_CACHE[newznab._season_cache_key('http://idx/api', '21424426', 4)] = (
+                newznab.time.monotonic(), prefetched, True)
+            newznab._SEASON_CACHE[newznab._season_cache_key('http://old/api', '21424426', 4)] = (
+                newznab.time.monotonic() - newznab._SEASON_CACHE_TTL - 1, [nzb('Show.S04E02', [4], [2])], True)
+        self.assertEqual(newznab.season_prefetch_episodes('tt21424426', 4), {7, 8, 9})
+
+        q = ScrapingQueue()
+        item = dict(_ep(3, 3), state='Scraping')
+        q.add_item(dict(item))
+        q._note_season_episodes_seen(item, SEASON_SEARCH)
+        qm = mock.MagicMock()
+        qm.generate_identifier.return_value = 'S04E03'
+        with mock.patch.object(ScrapingQueue, 'is_item_old', return_value=True), \
+             mock.patch.object(ScrapingQueue, 'reset_not_wanted_check'):
+            q.handle_no_results(item, qm)
+        cascade = qm.queues.__getitem__.return_value.blacklist_old_season_items
+        self.assertEqual(cascade.call_args.kwargs['exempt_episodes'], {5, 7, 8, 9, 12})
+
     def test_movies_record_nothing(self):
         q = ScrapingQueue()
         q._note_season_episodes_seen({'id': 1, 'type': 'movie', 'season_number': None}, SEASON_SEARCH)

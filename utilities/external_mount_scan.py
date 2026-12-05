@@ -120,6 +120,12 @@ USENET_PREFIX = 'usenet:'
 LAST_RUN_WRITE_INTERVAL = 60 * 60
 
 _SCAN_LOCK = threading.Lock()
+# Set by the "Stop" button to end a bulk import (include_existing) after the
+# folder in progress; cleared when the next scan starts.
+_STOP = threading.Event()
+# Direct Mount bulk imports ask the media server for one targeted scan per
+# folder; this gap keeps a mount full of folders from arriving all at once.
+BULK_SCAN_GAP_SECONDS = 2.0
 _warned_all_dir = False
 _DUP_SUFFIX_RE = re.compile(r'\s*\(\d+\)\s*$')
 
@@ -585,8 +591,14 @@ def _give_up(entry: Dict, name: str, why: str, summary: Dict) -> None:
     logging.warning(f"[ExternalScan] giving up on '{name}' after {why}")
 
 
-def _run_import(name: str, scan_path: str, symlink_base_path: str):
-    """Run the pipeline; returns its progress dict."""
+def request_stop() -> None:
+    """Stop a running bulk import after the folder in progress."""
+    _STOP.set()
+
+
+def _run_import(name: str, scan_path: str, symlink_base_path: str, deferred: Optional[Dict] = None):
+    """Run the pipeline; returns its progress dict. With `deferred` (bulk
+    import), media-server scans and notifications are collected there."""
     from routes.debug_routes import _run_rclone_to_symlink_task, rclone_scan_progress
     task_id = str(uuid.uuid4())
     # Same call the rclone webhook makes - metadata lookup, DB insert
@@ -608,6 +620,7 @@ def _run_import(name: str, scan_path: str, symlink_base_path: str):
         name,                # assumed_item_title_from_path
         False,               # user_initiated - see above
         skip_known_paths=True,  # a retry must not re-insert files that already imported
+        **({'deferred': deferred} if deferred is not None else {}),
     )
     return rclone_scan_progress.pop(task_id, None) or {}
 
@@ -671,8 +684,14 @@ def _request_media_server_scan(scan_path: str, name: str) -> str:
     return outcome
 
 
-def scan_mount_for_external_adds() -> Dict:
+def scan_mount_for_external_adds(include_existing: bool = False) -> Dict:
     """Scan the mount(s) for folders cli_debrid has no record of and import them.
+
+    include_existing (the "Import what's already on the mount" button): folders
+    recorded as baseline -- there before the task was first enabled, or seen
+    after a long gap -- are imported too, without the settle wait and without
+    the per-run cap. Every other safeguard (already tracked, Clyde's own
+    leftovers, blacklisted releases) still applies.
 
     Returns a summary dict for logging. Never runs concurrently with itself.
     """
@@ -687,18 +706,20 @@ def scan_mount_for_external_adds() -> Dict:
         'pending': 0,
         'ours': 0,
         'given_up': 0,
+        'stopped': False,
     }
     if not _SCAN_LOCK.acquire(blocking=False):
         summary['skipped_reason'] = 'previous external scan still running'
         return summary
+    _STOP.clear()
     try:
-        _scan(summary)
+        _scan(summary, include_existing)
     finally:
         _SCAN_LOCK.release()
     return summary
 
 
-def _scan(summary: Dict) -> None:
+def _scan(summary: Dict, include_existing: bool = False) -> None:
     mode = get_setting('File Management', 'file_collection_management', 'Symlinked/Local')
     plex_mode = mode == 'Plex'
     if mode != 'Symlinked/Local' and not plex_mode:
@@ -754,6 +775,10 @@ def _scan(summary: Dict) -> None:
         # Old state files have no meta; they keep working, it is added now.
         meta = state[META_KEY] = {}
         dirty = True
+    if include_existing:
+        for key, entry in state.items():
+            if key != META_KEY and isinstance(entry, dict) and entry.pop('baseline', None):
+                dirty = True
     prev_last_run = meta.get('last_run')
     long_gap = bool(prev_last_run) and (now - prev_last_run) > LONG_GAP_SECONDS
     if not prev_last_run or now - prev_last_run >= LAST_RUN_WRITE_INTERVAL:
@@ -792,7 +817,7 @@ def _scan(summary: Dict) -> None:
         old_path = rm.get('scan_path')
         relocated = (old_path is not None and old_path != root['path']) or \
                     (old_path is None and root['swapped'] and bool(root_keys))
-        if first_run or relocated or long_gap:
+        if (first_run or relocated or long_gap) and not include_existing:
             added = 0
             for key, _name, _p in entries:
                 if key not in state:
@@ -888,6 +913,13 @@ def _scan(summary: Dict) -> None:
             continue
 
         entry = state.get(key)
+        if entry is None and include_existing:
+            # Asked for by hand: import now. A folder still uploading reads as
+            # "no media yet" below and is retried on the timer.
+            entry = state[key] = {'first_seen': now, 'seen_runs': 1}
+            dirty = True
+            ready.append((key, name, path))
+            continue
         if entry is None:
             # First sight: record only. It may still be mid-upload.
             state[key] = {'first_seen': now, 'seen_runs': 1, 'pending': True}
@@ -901,7 +933,7 @@ def _scan(summary: Dict) -> None:
         seen_runs = entry.get('seen_runs', 2)  # old entries predate settling
         entry['seen_runs'] = seen_runs + 1
         dirty = True
-        if seen_runs + 1 < 2 or now - entry.get('first_seen', 0) < SETTLE_SECONDS:
+        if not include_existing and (seen_runs + 1 < 2 or now - entry.get('first_seen', 0) < SETTLE_SECONDS):
             summary['pending'] += 1
             continue
         state[key] = entry
@@ -912,10 +944,17 @@ def _scan(summary: Dict) -> None:
         finish()
         return
 
+    cap = len(ready) if include_existing else MAX_IMPORTS_PER_RUN
     logging.info(f"[ExternalScan] {len(ready)} mount entries with no database record; "
-                 f"importing up to {MAX_IMPORTS_PER_RUN} this run.")
+                 f"importing up to {cap} this run.")
 
-    for key, name, scan_path in ready[:MAX_IMPORTS_PER_RUN]:
+    deferred = {'scans': [], 'notifications': []} if include_existing else None
+    for i, (key, name, scan_path) in enumerate(ready[:cap]):
+        if include_existing and _STOP.is_set():
+            summary['stopped'] = True
+            logging.info(f"[ExternalScan] Import of existing mount content stopped after "
+                         f"{i} of {len(ready)} folders.")
+            break
         entry = state[key]
         first_seen = entry.get('first_seen', now)
         if entry.get('no_media') and now - first_seen >= PENDING_GIVE_UP_SECONDS:
@@ -931,6 +970,9 @@ def _scan(summary: Dict) -> None:
                 # Scanned moments ago by something else; plex_update_item would skip it.
                 summary['pending'] += 1
                 continue
+            if include_existing and i and _STOP.wait(BULK_SCAN_GAP_SECONDS):
+                summary['stopped'] = True
+                break
             logging.info(f"[ExternalScan] Requesting media server scan of external add: {scan_path}")
             try:
                 outcome = _request_media_server_scan(scan_path, name)
@@ -961,7 +1003,7 @@ def _scan(summary: Dict) -> None:
         logging.info(f"[ExternalScan] Importing external add: {scan_path}")
         attempt_used = True
         try:
-            progress = _run_import(name, scan_path, symlink_base_path)
+            progress = _run_import(name, scan_path, symlink_base_path, deferred)
             if progress.get('busy'):
                 # Another scan (e.g. the webhook) is importing this path right
                 # now: not empty, not failed. Retry next run, consume nothing.
@@ -1013,3 +1055,39 @@ def _scan(summary: Dict) -> None:
         dirty = True
 
     finish()
+    if include_existing:
+        _finish_bulk_import(summary, deferred, symlink_base_path, plex_mode)
+
+
+def _finish_bulk_import(summary: Dict, deferred: Optional[Dict], symlink_base_path: str, plex_mode: bool) -> None:
+    """After the "Import what's already on the mount" run: a few coalesced
+    media-server scans instead of one per folder, and one summary notification
+    instead of a 'collected' message per item."""
+    collected = 0
+    if deferred is not None and not plex_mode:
+        try:
+            from routes.debug_routes.rclone_scan import flush_deferred_imports, symlink_scan_floor
+            sent = flush_deferred_imports(deferred, 'bulk-import', symlink_scan_floor(symlink_base_path))
+            collected = sent['collected']
+            summary['media_server_scans'] = sent['scans']
+        except Exception as e:
+            logging.error(f"[ExternalScan] Bulk import media server scans failed: {e}", exc_info=True)
+    if not summary['imported']:
+        return
+    what = (f"{collected} item(s) from {summary['imported']} folder(s)" if collected
+            else f"{summary['imported']} folder(s)")
+    if plex_mode:
+        what += " (the media server's library sync collects them)"
+    extra = []
+    if summary['failed']:
+        extra.append(f"{summary['failed']} failed")
+    if summary.get('stopped'):
+        extra.append('stopped early')
+    message = f"Imported {what} already on the mount" + (f"; {', '.join(extra)}" if extra else '') + '.'
+    try:
+        from routes.notifications import _send_notifications, get_enabled_notifications
+        enabled = get_enabled_notifications()
+        if enabled:
+            _send_notifications(message, enabled, notification_category='program_info')
+    except Exception as e:
+        logging.warning(f"[ExternalScan] Could not send the bulk import summary: {e}")

@@ -2073,6 +2073,20 @@ class ScrapingQueue:
     def handle_no_results(self, item: Dict[str, Any], queue_manager):
         item_identifier = queue_manager.generate_identifier(item)
         season_episodes_seen = self._season_episodes_seen.pop(item.get('id'), set())
+        if item.get('type') == 'episode':
+            # Releases the NZB season prefetch found for the other episodes also
+            # count: with NZB packs off, this episode's own search only ever
+            # sees this episode.
+            try:
+                from scraper.newznab import season_prefetch_episodes
+                prefetched = season_prefetch_episodes(item.get('imdb_id'), item.get('season_number'),
+                                                      item.get('title') or '')
+                if prefetched - season_episodes_seen:
+                    logging.info(f"{item_identifier}: the season prefetch found releases for episodes "
+                                 f"{sorted(prefetched)}; those siblings get their own search")
+                season_episodes_seen = season_episodes_seen | prefetched
+            except Exception as e:
+                logging.debug(f"{item_identifier}: no season prefetch episodes: {e}")
         is_upgrade = item.get('upgrading') or item.get('upgrading_from') is not None
 
         # --- Handle Upgrade Failure ---

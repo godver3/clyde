@@ -664,6 +664,32 @@ def _season_cached_episode(endpoint: str, clean_imdb: str, season: int,
     return copy.deepcopy(matches) if matches else None
 
 
+def season_prefetch_episodes(imdb_id: Optional[str], season: Optional[int], title: str = '') -> set:
+    """Episode numbers of `season` that any fresh season prefetch (any indexer)
+    found a release for. A sibling of a failed old episode with releases here
+    has something to search for, so it isn't blacklisted with it (issue #632:
+    E01 had only 720p, and all of E02-E24 were blacklisted though the prefetch
+    had just found 1080p releases for every one)."""
+    if season is None:
+        return set()
+    clean_imdb = (imdb_id or '').replace('tt', '')
+    show = clean_imdb or ('title:' + re.sub(r'\s+', ' ', (title or '').lower()).strip())
+    now = time.monotonic()
+    with _SEASON_CACHE_LOCK:
+        entries = [v for k, v in _SEASON_CACHE.items()
+                   if k[1] == show and k[2] == int(season) and now - v[0] <= _SEASON_CACHE_TTL]
+    seen = set()
+    for _, results, _complete in entries:
+        for r in results:
+            pi = r.get('parsed_info') or {}
+            if list(pi.get('seasons') or []) != [int(season)]:
+                continue
+            eps = pi.get('episodes') or []
+            if 0 < len(eps) <= _SEASON_MAX_EPISODES:
+                seen.update(int(e) for e in eps)
+    return seen
+
+
 def clear_season_cache() -> None:
     with _SEASON_CACHE_LOCK:
         _SEASON_CACHE.clear()

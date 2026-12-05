@@ -3,7 +3,8 @@
 (function () {
     'use strict';
 
-    const _RS_LIMIT = 20;
+    // Three runs per page; the arrows page through older ones.
+    const _RS_LIMIT = 3;
     let _rsOffset = 0;
     let _rsTotal = 0;
     let _rsLoaded = false;

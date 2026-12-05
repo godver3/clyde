@@ -237,6 +237,95 @@ def _flush_plex_scans(items: list, task_id: str) -> None:
             logging.error(f"[RcloneScan {task_id}] Failed to trigger Plex update for {folder}: {plex_err}", exc_info=True)
 
 
+def _find_waiting_row(item: dict):
+    """(id, version) of the not-yet-collected row this imported file fills, or None
+    (see database/waiting_rows.py)."""
+    from database.core import get_db_connection
+    from database.waiting_rows import find_waiting_row
+    conn = get_db_connection()
+    try:
+        return find_waiting_row(conn, item.get('imdb_id'), item.get('tmdb_id'), item.get('type'),
+                                item.get('season_number'), item.get('episode_number'), item.get('version'))
+    finally:
+        conn.close()
+
+
+def _adopt_waiting_row(row_id: int, item: dict) -> bool:
+    """Mark the waiting row Collected with the imported file. False when the row
+    left the adoptable states in the meantime (a scrape moved it on)."""
+    from database.core import get_db_connection
+    from database.waiting_rows import adopt_waiting_row
+    conn = get_db_connection()
+    try:
+        ok = adopt_waiting_row(conn, row_id, {k: item.get(k) for k in (
+            'location_on_disk', 'original_path_for_symlink', 'filled_by_file', 'filled_by_title')})
+        conn.commit()
+        return ok
+    finally:
+        conn.close()
+
+
+def _hand_off_imported(plex_items: list, notification_items: list, task_id: str, deferred) -> None:
+    """Send the scans and notifications now, or append them to `deferred`."""
+    if deferred is None:
+        _flush_imported(plex_items, notification_items, task_id)
+        return
+    deferred.setdefault('scans', []).extend(plex_items)
+    deferred.setdefault('notifications', []).extend(notification_items)
+    plex_items.clear()
+    notification_items.clear()
+
+
+def _depth(path: str) -> int:
+    return len([p for p in os.path.abspath(path).split(os.sep) if p])
+
+
+def coalesce_scan_folders(folders, limit: int = 25, min_depth: int = 0) -> list:
+    """At most `limit` folders covering all of `folders` where possible: while
+    there are too many, each is replaced by its parent (a bulk import of 2,000
+    movies becomes a scan of the Movies folder, not 2,000 scans). Never climbs
+    above `min_depth` path components: a folder above the library's own root
+    matches no library section, so its scan would do nothing."""
+    current = sorted({os.path.abspath(f) for f in folders if f})
+    while len(current) > limit:
+        parents = sorted({os.path.dirname(f) if _depth(f) > min_depth else f for f in current})
+        if parents == current:
+            break
+        current = parents
+    # Drop folders inside another one in the list: scanning the parent covers them.
+    return [f for f in current
+            if not any(f != o and f.startswith(o.rstrip(os.sep) + os.sep) for o in current)]
+
+
+def symlink_scan_floor(symlink_base_path: str) -> int:
+    """Path depth of the deepest organising folder get_symlink_path puts files
+    under (root/[type]/[resolution]/[version]): a folder at this depth is inside
+    whichever library holds it, wherever the library points."""
+    org = sum(1 for key, default in (('symlink_organize_by_type', True),
+                                     ('symlink_organize_by_resolution', False),
+                                     ('symlink_organize_by_version', False))
+              if get_setting('File Management', key, default))
+    return _depth(symlink_base_path) + org
+
+
+def flush_deferred_imports(deferred: dict, task_id: str, min_depth: int, limit: int = 25) -> dict:
+    """Send what a bulk import deferred: media-server scans of at most `limit`
+    folders per item type (the type picks the library section), coalesced no
+    higher than `min_depth`. The per-item 'collected' notifications are not sent;
+    the caller sends one summary. Returns {'scans': n, 'collected': n}."""
+    by_type = {}
+    for item in deferred.get('scans') or []:
+        folder = _scan_folder_for_item(item)
+        if folder:
+            by_type.setdefault(item.get('type') or 'movie', set()).add(folder)
+    scan_items = [{'full_path': folder, 'type': itype, 'title': os.path.basename(folder)}
+                  for itype, folders in by_type.items()
+                  for folder in coalesce_scan_folders(folders, limit, min_depth)]
+    if scan_items:
+        _flush_plex_scans(scan_items, task_id)
+    return {'scans': len(scan_items), 'collected': len(deferred.get('notifications') or [])}
+
+
 def _flush_imported(plex_items: list, notification_items: list, task_id: str) -> None:
     """Send the batched scans and notifications once, then empty the lists."""
     try:
@@ -266,7 +355,7 @@ def _flush_collected_notifications(items: list, task_id: str) -> None:
         logging.error(f"[RcloneScan {task_id}] Failed to send notifications: {notify_err}", exc_info=True)
 
 
-def _run_rclone_to_symlink_task(rclone_mount_path_str, symlink_base_path_str, dry_run, task_id, trigger_plex_update_on_success: bool = False, assumed_item_title_from_path: str = None, user_initiated: bool = False, skip_known_paths: bool = False): # Add new parameter
+def _run_rclone_to_symlink_task(rclone_mount_path_str, symlink_base_path_str, dry_run, task_id, trigger_plex_update_on_success: bool = False, assumed_item_title_from_path: str = None, user_initiated: bool = False, skip_known_paths: bool = False, deferred: dict = None): # Add new parameter
     """Background task to scan Rclone mount, fetch metadata, and create DB entries/symlinks.
 
     user_initiated is passed straight to add_media_item, where it bypasses the
@@ -282,6 +371,12 @@ def _run_rclone_to_symlink_task(rclone_mount_path_str, symlink_base_path_str, dr
     that only partly imported does not insert the files that did import a second
     time (processed_original_files is no longer persisted, so it cannot do this).
     It is off for the webhook/manual scan, which may legitimately re-run a file.
+
+    deferred: a dict with 'scans' and 'notifications' lists. When given, the
+    media-server scans and 'collected' notifications are appended there instead
+    of being sent, so a bulk import (the "Import what's already on the mount"
+    button) can send one summary and a few coalesced scans at the end rather
+    than one of each per folder. Not carried over to a queued re-run.
     """
 
     # --- Progress File Setup ---
@@ -849,6 +944,16 @@ def _run_rclone_to_symlink_task(rclone_mount_path_str, symlink_base_path_str, dr
                 'genres': raw_genres_list, # Store raw list for get_symlink_path
                 'content_source': item_content_source, # Use the determined content_source
             }
+            # A row still waiting for this file (Wanted/Scraping/Sleeping/Unreleased)
+            # is filled in place rather than duplicated; it keeps its own version.
+            waiting_row = None
+            try:
+                waiting_row = _find_waiting_row(item_for_db)
+            except Exception as e:
+                logging.warning(f"[RcloneScan {task_id}] Waiting-row lookup failed for {item_path.name}: {e}")
+            if waiting_row:
+                item_for_db['version'] = waiting_row[1]
+
             item_for_db_filtered_for_symlink = {k: v for k, v in item_for_db.items() if v is not None} # Use this for get_symlink_path
 
             # 4. Generate Symlink Path
@@ -876,7 +981,8 @@ def _run_rclone_to_symlink_task(rclone_mount_path_str, symlink_base_path_str, dr
                     'parsed_type': current_parsed_type, 'fetched_title': item_for_db_filtered_for_symlink.get('title'), # use _for_symlink version for title consistency in preview
                     'imdb_id': final_imdb_id, 'tmdb_id': final_tmdb_id,
                     'version': current_parsed_version, 'symlink_path': symlink_dest_path,
-                    'action': 'CREATE DB Entry & Symlink'
+                    'action': (f'FILL waiting item {waiting_row[0]} & Symlink' if waiting_row
+                               else 'CREATE DB Entry & Symlink')
                 }
                 preview_list.append(preview_data)
                 update_progress(preview=preview_list, items_processed=items_processed)
@@ -896,10 +1002,19 @@ def _run_rclone_to_symlink_task(rclone_mount_path_str, symlink_base_path_str, dr
                     # it was briefly derived from trigger_plex_update_on_success,
                     # which silently handed the bypass to the periodic mount scan
                     # and let it re-import releases the queues had just blacklisted.
-                    item_id_from_db = add_media_item(
-                        item_for_db_filtered_for_db,
-                        user_initiated=user_initiated
-                    )
+                    if waiting_row and _adopt_waiting_row(waiting_row[0], item_for_db_filtered_for_db):
+                        item_id_from_db = waiting_row[0]
+                        logging.info(f"[RcloneScan {task_id}] {item_path.name} fills waiting item "
+                                     f"{item_id_from_db} (version {waiting_row[1]}); marked Collected "
+                                     f"instead of adding a second row.")
+                    else:
+                        if waiting_row:
+                            # The row moved on (e.g. a scrape took it to Adding) since the lookup.
+                            waiting_row = None
+                        item_id_from_db = add_media_item(
+                            item_for_db_filtered_for_db,
+                            user_initiated=user_initiated
+                        )
                     if not item_id_from_db:
                         raise Exception(_describe_add_media_item_failure(item_for_db_filtered_for_db))
                     items_added_to_db += 1; update_progress(items_added_to_db=items_added_to_db)
@@ -1007,9 +1122,28 @@ def _run_rclone_to_symlink_task(rclone_mount_path_str, symlink_base_path_str, dr
                     except Exception as e:
                         logging.error(f"[RcloneScan {task_id}] Symlink creation error for {symlink_dest_path} (DB ID {item_id_from_db}): {e}", exc_info=True)
                         symlink_errors += 1; error_list.append(f"Symlink Error ({item_path.name}): {e}"); update_progress(symlink_errors=symlink_errors, errors=error_list)
+                        if waiting_row:
+                            # The row was waiting before this import; with no symlink it
+                            # must go on waiting, not sit as Collected with no file.
+                            try:
+                                from database.core import get_db_connection
+                                _c = get_db_connection()
+                                try:
+                                    _c.execute("UPDATE media_items SET state = 'Wanted', location_on_disk = NULL, "
+                                               "original_path_for_symlink = NULL, filled_by_file = NULL, "
+                                               "filled_by_title = NULL, collected_at = NULL, "
+                                               "original_collected_at = CASE WHEN original_collected_at = collected_at "
+                                               "THEN NULL ELSE original_collected_at END WHERE id = ?",
+                                               (item_id_from_db,))
+                                    _c.commit()
+                                finally:
+                                    _c.close()
+                            except Exception as _rev_err:
+                                logging.error(f"[RcloneScan {task_id}] Could not return item {item_id_from_db} "
+                                              f"to Wanted after the symlink failed: {_rev_err}")
             update_progress(items_processed=items_processed)
 
-        _flush_imported(plex_scan_items, notification_items, task_id)
+        _hand_off_imported(plex_scan_items, notification_items, task_id, deferred)
 
         final_message_parts = [
             f"Rclone scan finished. Scanned: {total_files_scanned}, Media Files Initially Found: {media_files_found}, Items Chosen for Processing: {items_processed}."
@@ -1048,7 +1182,7 @@ def _run_rclone_to_symlink_task(rclone_mount_path_str, symlink_base_path_str, dr
         update_progress(status='error', message=f'Task failed: {e}', complete=True, success=False)
     finally:
         # Normally already sent (and emptied) above; this catches an error mid-loop.
-        _flush_imported(plex_scan_items, notification_items, task_id)
+        _hand_off_imported(plex_scan_items, notification_items, task_id, deferred)
         with _IN_FLIGHT_LOCK:
             _IN_FLIGHT_SCAN_PATHS.discard(_flight_key)
             rerun = _RERUN_SCAN_ARGS.pop(_flight_key, None)
@@ -1157,3 +1291,54 @@ def resync_symlinks_route():
         logging.error(f"Could not start symlink resync: {e}", exc_info=True)
         return jsonify({'success': False, 'error': f'An error occurred: {e}'}), 500
     return jsonify({'success': True, 'message': 'Symlink resync started in the background. Progress is in the logs.'})
+
+
+# "Import what's already on the mount" (File Management, beside the external-add
+# scan toggle). One run at a time; the page polls the status.
+_existing_import = {'running': False, 'summary': None, 'started': None, 'finished': None}
+_existing_import_lock = threading.Lock()
+
+
+def _run_existing_import():
+    from utilities.external_mount_scan import scan_mount_for_external_adds
+    summary = None
+    try:
+        summary = scan_mount_for_external_adds(include_existing=True)
+        logging.info(f"[ExternalScan] Import of existing mount content finished: {summary}")
+    except Exception as e:
+        logging.error(f"[ExternalScan] Import of existing mount content failed: {e}", exc_info=True)
+        summary = {'skipped_reason': f'error: {e}'}
+    finally:
+        with _existing_import_lock:
+            _existing_import.update(running=False, summary=summary, finished=time.time())
+
+
+@debug_bp.route('/api/external_scan/import_existing', methods=['POST'])
+@admin_required
+def external_scan_import_existing():
+    """Import folders already on the mount that Clyde has no record of."""
+    with _existing_import_lock:
+        if _existing_import['running']:
+            return jsonify({'success': False, 'error': 'An import is already running.'}), 409
+        _existing_import.update(running=True, summary=None, started=time.time(), finished=None)
+    threading.Thread(target=_run_existing_import, daemon=True, name='external-import-existing').start()
+    return jsonify({'success': True}), 202
+
+
+@debug_bp.route('/api/external_scan/import_existing', methods=['GET'])
+@admin_required
+def external_scan_import_existing_status():
+    with _existing_import_lock:
+        return jsonify(dict(_existing_import))
+
+
+@debug_bp.route('/api/external_scan/import_existing/stop', methods=['POST'])
+@admin_required
+def external_scan_import_existing_stop():
+    """Stop the running import after the folder in progress."""
+    from utilities.external_mount_scan import request_stop
+    with _existing_import_lock:
+        if not _existing_import['running']:
+            return jsonify({'success': False, 'error': 'No import is running.'}), 409
+    request_stop()
+    return jsonify({'success': True})

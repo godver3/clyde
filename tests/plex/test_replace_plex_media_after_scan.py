@@ -65,9 +65,12 @@ class RemoveReplacedPlexMediaTests(unittest.TestCase):
         remove.assert_called_once_with('Spider-Man', OLD, None)
         self.assertEqual(elapsed, 20)  # removed only once the third lookup saw the new file
 
-    def test_timeout_still_removes_old_version(self):
+    def test_timeout_keeps_old_version(self):
+        # The old file may be the item's only version in Plex; removing it before the new
+        # one is in deleted the whole item (Plex "Report Issue" left users with nothing).
         ok, remove, elapsed = self._run(_FakeSection([_movie(OLD)]), timeout=30)
-        remove.assert_called_once_with('Spider-Man', OLD, None)
+        self.assertFalse(ok)
+        remove.assert_not_called()
         self.assertGreaterEqual(elapsed, 30)
 
 

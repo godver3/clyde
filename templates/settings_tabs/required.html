@@ -147,8 +147,70 @@
                 {% if value.description %}
                     <p class="settings-description">{{ value.description }}</p>
                 {% endif %}
+                {% if key == 'scan_mount_for_external_adds' %}
+                    <div class="external-import-existing" style="margin-top:8px">
+                        <button type="button" id="external-import-existing-btn" class="required-settings-btn btn-secondary">
+                            <i class="fa-solid fa-file-import"></i> Import what's already on the mount
+                        </button>
+                        <button type="button" id="external-import-existing-stop" class="required-settings-btn btn-secondary" style="display:none">
+                            <i class="fa-solid fa-stop"></i> Stop
+                        </button>
+                        <span id="external-import-existing-status" class="settings-description" style="margin-left:8px"></span>
+                        <p class="settings-description">Imports the folders that were on the mount before this scan was turned on (it skips those on purpose). Folders Clyde added itself, already has, or blacklisted are still skipped. Uses the saved settings: save first if you changed the paths. A large mount can take a while; it runs in the background, and Stop ends it after the folder in progress. In Symlinked/Local you get one notification with the totals rather than one per item.</p>
+                    </div>
+                    <script>
+                    (function () {
+                        const btn = document.getElementById('external-import-existing-btn');
+                        const out = document.getElementById('external-import-existing-status');
+                        const stopBtn = document.getElementById('external-import-existing-stop');
+                        if (!btn) return;
+                        function running(on) {
+                            btn.disabled = on;
+                            stopBtn.style.display = on ? '' : 'none';
+                            stopBtn.disabled = false;
+                        }
+                        const url = '/debug/api/external_scan/import_existing';
+                        function describe(s) {
+                            if (!s) return 'Finished.';
+                            if (s.skipped_reason) return 'Not run: ' + s.skipped_reason;
+                            const parts = [s.imported + ' imported'];
+                            if (s.failed) parts.push(s.failed + ' failed');
+                            if (s.pending) parts.push(s.pending + ' waiting for files');
+                            if (s.ours || s.rejected) parts.push(((s.ours || 0) + (s.rejected || 0)) + ' skipped as Clyde’s own or blacklisted');
+                            return (s.stopped ? 'Stopped: ' : 'Done: ') + parts.join(', ') + '.';
+                        }
+                        async function poll() {
+                            try {
+                                const j = await (await fetch(url)).json();
+                                if (j.running) { setTimeout(poll, 3000); return; }
+                                out.textContent = describe(j.summary);
+                            } catch (e) { out.textContent = 'Could not read the import status.'; }
+                            running(false);
+                        }
+                        stopBtn.addEventListener('click', async function () {
+                            stopBtn.disabled = true;
+                            out.textContent = 'Stopping after the current folder…';
+                            try { await fetch(url + '/stop', { method: 'POST' }); } catch (e) {}
+                        });
+                        btn.addEventListener('click', async function () {
+                            if (!confirm('Import everything on the mount that Clyde has no record of? This can add a lot of items.')) return;
+                            running(true);
+                            out.textContent = 'Importing…';
+                            try {
+                                const r = await fetch(url, { method: 'POST' });
+                                const j = await r.json();
+                                if (!j.success) out.textContent = j.error || 'Could not start.';
+                                poll();
+                            } catch (e) { out.textContent = 'Failed: ' + e; running(false); }
+                        });
+                        fetch(url).then(r => r.json()).then(j => {
+                            if (j.running) { running(true); out.textContent = 'Importing…'; poll(); }
+                        }).catch(() => {});
+                    })();
+                    </script>
+                {% endif %}
             </div>
-            
+
             <!-- Insert Media Server Selection after symlinked_files_path -->
             {% if key == 'symlinked_files_path' %}
             <!-- Media Server Selection for Symlinked/Local -->
