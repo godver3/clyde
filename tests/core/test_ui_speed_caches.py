@@ -248,3 +248,25 @@ def test_trending_is_served_stale_while_one_refresh_runs(fresh_modules, monkeypa
         time.sleep(0.01)
     assert scraper_routes.fetch_all_trending_parallel()['trendingMovies'] == [2]
     assert len(fetches) == 2
+
+
+def test_provider_display_names_the_debrid_provider_that_added_the_item(fresh_modules, monkeypatch):
+    # Discord 12-03: Real-Debrid primary with a Torbox fallback; an item added by
+    # Torbox (file under the TB mount folder) showed "Provider: Real-Debrid".
+    from routes import queues_routes
+    import debrid
+
+    class _P:
+        def __init__(self, name):
+            self.PROVIDER_NAME = name
+
+    rd, tb = _P('Real-Debrid'), _P('Torbox')
+    monkeypatch.setattr(debrid, 'get_debrid_providers', lambda: [rd, tb])
+    monkeypatch.setattr(debrid, 'get_debrid_provider', lambda: rd)
+    show = queues_routes._get_provider_display
+    assert show({'id': 1, 'filled_by_torrent_id': 'T1', 'debrid_provider': 'Torbox'}) == 'Torbox'
+    assert show({'id': 2, 'filled_by_torrent_id': 'T2', 'debrid_provider': 'torbox'}) == 'Torbox'
+    # Nothing recorded: the primary is the best guess.
+    assert show({'id': 3, 'filled_by_torrent_id': 'T3', 'debrid_provider': None}) == 'Real-Debrid'
+    # Recorded provider no longer configured: still name it, not the primary.
+    assert show({'id': 4, 'filled_by_torrent_id': 'T4', 'debrid_provider': 'alldebrid'}) == 'AllDebrid'
