@@ -124,9 +124,23 @@ def convert_season_words(title: str) -> str:
     return _SEASON_WORD_RE.sub(lambda m: f"S{int(m.group(1)):02d}", title)
 
 
+# Fansub episode names with the dash glued to the title: "[Moozzi2] Saiki Kusuo
+# no Sainan-07 [BD 1920x1080 x.264 Flac]". PTT reads "Title - 07 [...]" as
+# episode 7 but finds no episode in "Title-07 [...]". Only names that open with
+# a [group] tag and put a bracket, a v2 tag or the end right after the number.
+_GLUED_DASH_EPISODE_RE = re.compile(r'^(\s*\[[^\]]+\][^\[\]()]*?[A-Za-z])-(\d{2,3})((?:v\d)?\s*(?:[\[(]|$))')
+
+
+def convert_glued_dash_episode(title: str) -> str:
+    """"[Grp] Show-07 [1080p]" -> "[Grp] Show - 07 [1080p]" so PTT reads episode 7."""
+    if not title or '-' not in title:
+        return title
+    return _GLUED_DASH_EPISODE_RE.sub(r'\1 - \2\3', title, count=1)
+
+
 def parse_title_unwrapped(title: str, parse=parse_title) -> Dict[str, Any]:
     """PTT parse that retries without the wrapper when a bracket-wrapped name yields no title."""
-    title = convert_season_words(title)
+    title = convert_glued_dash_episode(convert_season_words(title))
     result = _drop_group_season(title, parse(title))
     if not result.get('title'):
         inner = unwrap_release_title(title)
