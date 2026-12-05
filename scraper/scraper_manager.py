@@ -189,6 +189,8 @@ class ScraperManager:
                          common_args["is_translated_search"] = is_translated
                     elif scraper_type == 'Prowlarr':
                          common_args["tmdb_id"] = tmdb_id
+                         # Anime: its absolute episode number allows a "<title> 07" search.
+                         common_args["episode_formats"] = episode_formats if is_anime and is_episode else None
                          # Prowlarr's scrape_prowlarr_instance function signature:
                          # (instance, settings, imdb_id, title, year, content_type,
                          #  season, episode, multi, tmdb_id)
@@ -200,7 +202,7 @@ class ScraperManager:
                          # Will use TMDB as fallback when IMDB is not available
                     elif scraper_type == 'Newznab':
                          common_args["tmdb_id"] = tmdb_id
-                         # Anime: its absolute episode number adds a "<title> 07" search.
+                         # Anime: its absolute episode number allows a "<title> 07" search.
                          common_args["episode_formats"] = episode_formats if is_anime and is_episode else None
                     # Add more elif for other scrapers if they need specific args
 
