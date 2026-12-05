@@ -989,6 +989,14 @@ def scrape(imdb_id: str, tmdb_id: str, title: str, year: int, content_type: str,
                     is_translated_search=is_translated, # Pass the flag here
                     is_anime=is_anime # Pass the is_anime flag
                 )
+            # Torrents already in the debrid account (opt-in): scored like any
+            # other result; the name pre-filter here is loose, the filters below decide.
+            try:
+                from scraper import debrid_account
+                if debrid_account.enabled():
+                    all_results = list(all_results or []) + debrid_account.search([search_title])
+            except Exception as e:
+                logging.warning(f"[_do_scrape] Debrid account search failed for '{search_title}': {e}")
             task_timings['scraping'] = time.time() - task_start
             logging.debug(f"[_do_scrape] scraper_manager.scrape_all for '{search_title}' returned: {len(all_results)} raw items.")
 
