@@ -64,3 +64,31 @@ def test_debridlink_connectivity_reports_auth_and_network_errors(monkeypatch):
         ok_, detail = p.check_connectivity()
         assert ok_ is False
         assert detail['type'] == kind and detail['message'] == str(exc)
+
+
+@pytest.mark.parametrize('cls', PROVIDER_CLASSES, ids=lambda c: c.__name__)
+def test_provider_answers_cached_torrent_title(cls):
+    # torrent_processor calls get_cached_torrent_title after every cache hit on a
+    # torrent already in the account. Debrid-Link lacked it, so every such grab
+    # failed with AttributeError (a user's own uploads were never collected).
+    p = cls()
+    assert p.get_cached_torrent_title('0' * 40) is None
+
+
+def test_debridlink_preexisting_cached_torrent_keeps_its_name(monkeypatch):
+    import asyncio
+    from debrid.debridlink import client as dl
+
+    h = '6a6721a81eece9a00ff1e7fb1353ab46ac795495'
+    seedbox = [{'id': 'abc123', 'hashString': h.upper(), 'name': 'Dar-E-Nijaat - S01E16 - Episode 16.mp4',
+                'downloadPercent': 100, 'downloaded': True, 'status': 100, 'files': []}]
+    monkeypatch.setattr(dl, 'get_all_torrents', lambda api_key: seedbox)
+    monkeypatch.setattr(dl, 'make_request', lambda *a, **k: pytest.fail('a pre-existing torrent is not re-added'))
+    p = debrid.DebridLinkProvider()
+    p._api_key = 'k'
+    monkeypatch.setattr(p, '_is_complete', lambda t: True)
+    result = asyncio.run(p.is_cached(f'magnet:?xt=urn:btih:{h}'))
+    assert result is True
+    assert p.get_cached_torrent_id(h) == 'abc123'
+    assert p.get_cached_torrent_title(h) == 'Dar-E-Nijaat - S01E16 - Episode 16.mp4'
+    assert p.get_cached_torrent_title(h.upper()) == 'Dar-E-Nijaat - S01E16 - Episode 16.mp4'

@@ -249,6 +249,11 @@ class DebridProvider(ABC):
         """Get stored torrent ID for a cached hash"""
         pass
 
+    def get_cached_torrent_title(self, hash_value: str) -> Optional[str]:
+        """Stored torrent name for a cached hash, or None. The Adding queue calls
+        this after every cache hit; providers that keep names override it."""
+        return None
+
     @abstractmethod
     def list_active_torrents(self) -> List[Dict]:
         """

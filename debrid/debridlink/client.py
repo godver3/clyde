@@ -42,6 +42,7 @@ class DebridLinkProvider(DebridProvider):
         super().__init__()
         self._cached_torrent_ids: Dict[str, str] = {}   # hash → torrent id
         self._all_torrent_ids:    Dict[str, str] = {}   # hash → torrent id
+        self._cached_torrent_titles: Dict[str, str] = {}  # hash → torrent name
 
     # ── Auth ────────────────────────────────────────────────────────────────
 
@@ -207,6 +208,7 @@ class DebridLinkProvider(DebridProvider):
                     is_complete = self._is_complete(existing)
                     if is_complete:
                         self._cached_torrent_ids[hash_value] = torrent_id
+                        self._remember_title(hash_value, existing.get('name'))
                     results[hash_value] = is_complete
                     continue
 
@@ -322,6 +324,7 @@ class DebridLinkProvider(DebridProvider):
                     tid = str(existing.get('id', ''))
                     self._all_torrent_ids[hash_value]    = tid
                     self._cached_torrent_ids[hash_value] = tid
+                    self._remember_title(hash_value, existing.get('name'))
                     return tid
 
             if temp_file_path:
@@ -415,6 +418,7 @@ class DebridLinkProvider(DebridProvider):
                 self._all_torrent_ids[h] = torrent_id
                 if self._is_complete(t):
                     self._cached_torrent_ids[h] = torrent_id
+                    self._remember_title(h, info.get('filename') or t.get('name'))
             return info
         except Exception as e:
             logger.error(f"Debrid-Link get_torrent_info error for {torrent_id}: {e}")
@@ -543,6 +547,8 @@ class DebridLinkProvider(DebridProvider):
                                     if tid != torrent_id}
         self._all_torrent_ids    = {h: tid for h, tid in self._all_torrent_ids.items()
                                     if tid != torrent_id}
+        self._cached_torrent_titles = {h: t for h, t in self._cached_torrent_titles.items()
+                                       if h in self._cached_torrent_ids}
         logger.info(f"Debrid-Link torrent {torrent_id} deleted ({removal_reason})")
         return True
 
@@ -702,3 +708,14 @@ class DebridLinkProvider(DebridProvider):
 
     def get_cached_torrent_id(self, hash_value: str) -> Optional[str]:
         return self._cached_torrent_ids.get((hash_value or '').lower())
+
+    def get_cached_torrent_title(self, hash_value: str) -> Optional[str]:
+        # The Adding queue asks for this after a cache hit on a torrent that was
+        # already in the seedbox; without it every such grab failed with an
+        # AttributeError (a user's own uploads, found by Comet's debrid-account
+        # search or Clyde's, could never be collected from the Wanted queue).
+        return self._cached_torrent_titles.get((hash_value or '').lower())
+
+    def _remember_title(self, hash_value: str, title) -> None:
+        if hash_value and title:
+            self._cached_torrent_titles[hash_value.lower()] = str(title)
