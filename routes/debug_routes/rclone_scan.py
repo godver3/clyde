@@ -237,6 +237,78 @@ def _flush_plex_scans(items: list, task_id: str) -> None:
             logging.error(f"[RcloneScan {task_id}] Failed to trigger Plex update for {folder}: {plex_err}", exc_info=True)
 
 
+# Rows an import may take over instead of inserting a second row beside them.
+# Adding/Checking/Pending Uncached/Upgrading are left alone: Clyde already has a
+# release on the way for those, and taking the row would orphan that grab.
+_ADOPTABLE_STATES = ('Wanted', 'Scraping', 'Sleeping', 'Unreleased')
+
+
+def _find_waiting_row(item: dict):
+    """(id, version) of the not-yet-collected row this imported file fills, or None.
+
+    An external add of something Clyde is still looking for used to be inserted
+    as a separate Collected row. The waiting row stayed Wanted, got scraped and
+    grabbed anyway (a second copy added to the debrid account), and was then
+    dropped by move_to_collected's duplicate check. Taking that row over instead
+    stops the second grab.
+
+    Same imdb (or tmdb) id, type and season/episode, and the same version once
+    the reverse parser's '*' markers are stripped. A file whose version the
+    parser could not place (it falls back to the default, marked '**') takes
+    the only waiting row when there is exactly one.
+    """
+    from database.core import get_db_connection
+    id_col, id_val = ('imdb_id', item.get('imdb_id')) if item.get('imdb_id') else ('tmdb_id', item.get('tmdb_id'))
+    if not id_val or item.get('type') not in ('movie', 'episode'):
+        return None
+    where = [f"{id_col} = ?", "type = ?", f"state IN ({','.join('?' * len(_ADOPTABLE_STATES))})",
+             "(ghostlisted IS NULL OR ghostlisted = 0)"]
+    params = [id_val, item['type'], *_ADOPTABLE_STATES]
+    if item['type'] == 'episode':
+        if item.get('season_number') is None or item.get('episode_number') is None:
+            return None
+        where += ["season_number = ?", "episode_number = ?"]
+        params += [item['season_number'], item['episode_number']]
+    conn = get_db_connection()
+    try:
+        rows = conn.execute(f"SELECT id, version FROM media_items WHERE {' AND '.join(where)} ORDER BY id",
+                            params).fetchall()
+    finally:
+        conn.close()
+    if not rows:
+        return None
+    version = str(item.get('version') or '')
+    clean = version.rstrip('*')
+    for row in rows:
+        if (row['version'] or '').rstrip('*') == clean:
+            return row['id'], row['version']
+    if version.endswith('**') and len(rows) == 1:
+        return rows[0]['id'], rows[0]['version']
+    return None
+
+
+def _adopt_waiting_row(row_id: int, item: dict) -> bool:
+    """Mark the waiting row Collected with the imported file. False when the row
+    left the adoptable states in the meantime (a scrape moved it on)."""
+    from database.core import get_db_connection
+    conn = get_db_connection()
+    try:
+        now = datetime.now()
+        cur = conn.execute(
+            f"UPDATE media_items SET state = 'Collected', collected_at = ?, "
+            f"original_collected_at = COALESCE(original_collected_at, ?), "
+            f"location_on_disk = ?, original_path_for_symlink = ?, filled_by_file = ?, "
+            f"filled_by_title = ?, last_updated = ? "
+            f"WHERE id = ? AND state IN ({','.join('?' * len(_ADOPTABLE_STATES))}) "
+            f"AND (ghostlisted IS NULL OR ghostlisted = 0)",
+            (now, now, item.get('location_on_disk'), item.get('original_path_for_symlink'),
+             item.get('filled_by_file'), item.get('filled_by_title'), now, row_id, *_ADOPTABLE_STATES))
+        conn.commit()
+        return cur.rowcount == 1
+    finally:
+        conn.close()
+
+
 def _flush_imported(plex_items: list, notification_items: list, task_id: str) -> None:
     """Send the batched scans and notifications once, then empty the lists."""
     try:
@@ -849,6 +921,16 @@ def _run_rclone_to_symlink_task(rclone_mount_path_str, symlink_base_path_str, dr
                 'genres': raw_genres_list, # Store raw list for get_symlink_path
                 'content_source': item_content_source, # Use the determined content_source
             }
+            # A row still waiting for this file (Wanted/Scraping/Sleeping/Unreleased)
+            # is filled in place rather than duplicated; it keeps its own version.
+            waiting_row = None
+            try:
+                waiting_row = _find_waiting_row(item_for_db)
+            except Exception as e:
+                logging.warning(f"[RcloneScan {task_id}] Waiting-row lookup failed for {item_path.name}: {e}")
+            if waiting_row:
+                item_for_db['version'] = waiting_row[1]
+
             item_for_db_filtered_for_symlink = {k: v for k, v in item_for_db.items() if v is not None} # Use this for get_symlink_path
 
             # 4. Generate Symlink Path
@@ -876,7 +958,8 @@ def _run_rclone_to_symlink_task(rclone_mount_path_str, symlink_base_path_str, dr
                     'parsed_type': current_parsed_type, 'fetched_title': item_for_db_filtered_for_symlink.get('title'), # use _for_symlink version for title consistency in preview
                     'imdb_id': final_imdb_id, 'tmdb_id': final_tmdb_id,
                     'version': current_parsed_version, 'symlink_path': symlink_dest_path,
-                    'action': 'CREATE DB Entry & Symlink'
+                    'action': (f'FILL waiting item {waiting_row[0]} & Symlink' if waiting_row
+                               else 'CREATE DB Entry & Symlink')
                 }
                 preview_list.append(preview_data)
                 update_progress(preview=preview_list, items_processed=items_processed)
@@ -896,10 +979,19 @@ def _run_rclone_to_symlink_task(rclone_mount_path_str, symlink_base_path_str, dr
                     # it was briefly derived from trigger_plex_update_on_success,
                     # which silently handed the bypass to the periodic mount scan
                     # and let it re-import releases the queues had just blacklisted.
-                    item_id_from_db = add_media_item(
-                        item_for_db_filtered_for_db,
-                        user_initiated=user_initiated
-                    )
+                    if waiting_row and _adopt_waiting_row(waiting_row[0], item_for_db_filtered_for_db):
+                        item_id_from_db = waiting_row[0]
+                        logging.info(f"[RcloneScan {task_id}] {item_path.name} fills waiting item "
+                                     f"{item_id_from_db} (version {waiting_row[1]}); marked Collected "
+                                     f"instead of adding a second row.")
+                    else:
+                        if waiting_row:
+                            # The row moved on (e.g. a scrape took it to Adding) since the lookup.
+                            waiting_row = None
+                        item_id_from_db = add_media_item(
+                            item_for_db_filtered_for_db,
+                            user_initiated=user_initiated
+                        )
                     if not item_id_from_db:
                         raise Exception(_describe_add_media_item_failure(item_for_db_filtered_for_db))
                     items_added_to_db += 1; update_progress(items_added_to_db=items_added_to_db)
@@ -1007,6 +1099,25 @@ def _run_rclone_to_symlink_task(rclone_mount_path_str, symlink_base_path_str, dr
                     except Exception as e:
                         logging.error(f"[RcloneScan {task_id}] Symlink creation error for {symlink_dest_path} (DB ID {item_id_from_db}): {e}", exc_info=True)
                         symlink_errors += 1; error_list.append(f"Symlink Error ({item_path.name}): {e}"); update_progress(symlink_errors=symlink_errors, errors=error_list)
+                        if waiting_row:
+                            # The row was waiting before this import; with no symlink it
+                            # must go on waiting, not sit as Collected with no file.
+                            try:
+                                from database.core import get_db_connection
+                                _c = get_db_connection()
+                                try:
+                                    _c.execute("UPDATE media_items SET state = 'Wanted', location_on_disk = NULL, "
+                                               "original_path_for_symlink = NULL, filled_by_file = NULL, "
+                                               "filled_by_title = NULL, collected_at = NULL, "
+                                               "original_collected_at = CASE WHEN original_collected_at = collected_at "
+                                               "THEN NULL ELSE original_collected_at END WHERE id = ?",
+                                               (item_id_from_db,))
+                                    _c.commit()
+                                finally:
+                                    _c.close()
+                            except Exception as _rev_err:
+                                logging.error(f"[RcloneScan {task_id}] Could not return item {item_id_from_db} "
+                                              f"to Wanted after the symlink failed: {_rev_err}")
             update_progress(items_processed=items_processed)
 
         _flush_imported(plex_scan_items, notification_items, task_id)
