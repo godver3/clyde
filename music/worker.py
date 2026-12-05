@@ -23,8 +23,27 @@ IMPORT_WAIT = 600
 _pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix='music')
 _active = set()
 _active_lock = threading.Lock()
-_useless = {}  # release -> when the mount or the debrid account had no use for it
-USELESS_FOR = 3600
+_useless = {}  # release (or release + song title) -> until when it is left out; music.db's skips keeps it over restarts
+USELESS_FOR = 3600  # the mount could not use it, for no proven reason (a timeout)
+NOT_CACHED_FOR = 86400  # not cached on the debrid account: caches change, but not by the minute
+NOT_IN_IT_FOR = 30 * 86400  # opened, and the song is not in it
+SEARCH_FOR = 86400  # a search's results are used again for this long: retries spend no indexer API hits
+
+
+def _skip(key: str, seconds: float) -> None:
+    until = time.time() + seconds
+    _useless[key] = max(until, _useless.get(key, 0))
+    store.set_skip(key, until)
+
+
+def _skipped(keys: List[str]) -> set:
+    now = time.time()
+    return {k for k in keys if _useless.get(k, 0) > now} | store.skipped(keys, now)
+
+
+def forget_skips() -> None:
+    _useless.clear()
+    store.clear_skips()
 DIRECT = 'x-'  # ids of albums known only from an import, not from MusicBrainz
 
 
@@ -173,8 +192,20 @@ def search_indexers(artist: str, album: str) -> List[dict]:
                if c.get('type') == 'Newznab' and c.get('enabled') and c.get('url') and c.get('api_key')]
     if not sources:
         return []
+    cache = 'usenet:' + ','.join(sorted(n for n, _ in sources)) + ':' + q
+    cached = store.cached_search(cache, time.time() - SEARCH_FOR)
+    if cached is not None:
+        return cached
     with ThreadPoolExecutor(max_workers=len(sources)) as pool:
-        return [r for found in pool.map(lambda s: _search_indexer(s[0], s[1], q), sources) for r in found]
+        answers = list(pool.map(lambda s: _search_indexer(s[0], s[1], q), sources))
+    out = [r for found in answers for r in found]
+    if all(found is not None and not isinstance(found, _Unanswered) for found in answers):
+        store.keep_search(cache, out)  # every indexer answered: kept, a retry uses it
+    return out
+
+
+class _Unanswered(list):
+    """An indexer's results when it did not answer (resting, out of API hits, an error): not kept as a search result."""
 
 
 _resting: dict = {}  # indexer -> until when it is not searched: it said its request limit is reached
@@ -185,7 +216,7 @@ def _search_indexer(name: str, cfg: dict, q: str) -> List[dict]:
     from usenet import indexer_quota
     out = []
     if not indexer_quota.allow(name, 'api') or time.time() < _resting.get(name, 0):
-        return out
+        return _Unanswered()
     url = cfg['url'].rstrip('/')
     url = url if url.endswith('/api') else url + '/api'
     try:
@@ -197,7 +228,7 @@ def _search_indexer(name: str, cfg: dict, q: str) -> List[dict]:
             wait = re.search(r'(\d+)\s*minute', why)
             _resting[name] = time.time() + (int(wait.group(1)) if wait else 60) * 60
             logger.warning('%s: %s; not searched until then', name, why)
-            return out
+            return _Unanswered()
         for item in ET.fromstring(r.content).iter('item'):
             enc = item.find('enclosure')
             link = (enc.get('url') if enc is not None else '') or item.findtext('link') or ''
@@ -207,16 +238,26 @@ def _search_indexer(name: str, cfg: dict, q: str) -> List[dict]:
                             'bytes': int(size or 0), 'indexer': name})
     except Exception as exc:
         logger.warning('%s: search failed (%s)', name, type(exc).__name__)  # exc text holds the API key
+        return _Unanswered(out)
     return out
 
 
 def search_torrents(artist: str, album: str) -> List[dict]:
     from routes.api_tracker import api
     out, q = [], match.query_text(f'{artist} {album}')
-    for name, cfg in (get_setting('Scrapers') or {}).items():
+    scrapers = [(n, c) for n, c in (get_setting('Scrapers') or {}).items()
+                if c.get('type') in ('Jackett', 'Prowlarr') and c.get('enabled') and (c.get('url') or '').strip()]
+    knaben = bool(get_setting(SECTION, 'knaben', False))
+    cache = 'torrents:' + ','.join(sorted(n for n, _ in scrapers)) + (',knaben' if knaben else '') + ':' + q
+    cached = store.cached_search(cache, time.time() - SEARCH_FOR)
+    if cached is not None:
+        for r in cached:  # a .torrent fetched since the search was kept
+            if r.get('link') and not r.get('magnet'):
+                r['magnet'] = _magnets.get(r['link'], ('',))[0]
+        return cached
+    answered = True
+    for name, cfg in scrapers:
         kind, url = cfg.get('type'), (cfg.get('url') or '').rstrip('/')
-        if kind not in ('Jackett', 'Prowlarr') or not cfg.get('enabled') or not url:
-            continue
         try:
             if kind == 'Jackett':
                 params = {'apikey': cfg.get('api', ''), 'Query': q, 'Category[]': '3000'}
@@ -241,8 +282,13 @@ def search_torrents(artist: str, album: str) -> List[dict]:
                                 'magnet': magnet, 'indexer': name, 'seeders': int(seeders or 0), **({'link': link} if link else {})})
         except Exception as exc:
             logger.warning('%s: search failed (%s)', name, type(exc).__name__)
-    if get_setting(SECTION, 'knaben', False):
-        out += search_knaben(q)
+            answered = False
+    if knaben:
+        found = search_knaben(q)
+        answered = answered and not isinstance(found, _Unanswered)
+        out += found
+    if answered:
+        store.keep_search(cache, out)  # every source answered: kept, a retry uses it
     return out
 
 
@@ -261,7 +307,7 @@ def search_knaben(q: str) -> List[dict]:
         hits = resp.json().get('hits') or []
     except Exception as exc:
         logger.warning('Knaben: search failed (%s)', type(exc).__name__)
-        return []
+        return _Unanswered()
     out = []
     for h in hits:
         magnet = h.get('magnetUrl') or ''
@@ -417,8 +463,11 @@ def _fetch(mbid: str) -> None:
         kinds = dict.fromkeys((r['quality'], 'magnet' in r) for r in found)
         found = [r for k in kinds for r in [x for x in found if (x['quality'], 'magnet' in x) == k][:TRIES_PER_QUALITY]]
         seen += len(found)
-        dead = store.dead([r['key'] for r in found])
-        found = [r for r in found if r['key'] not in dead and time.time() - _useless.get(r['key'], 0) > USELESS_FOR]
+        keys = [r['key'] for r in found]
+        # A song: also the releases already opened that did not have it.
+        songs = album.get('only') or []
+        out = store.dead(keys) | _skipped(keys + [k + t for k in keys for t in songs])
+        found = [r for r in found if r['key'] not in out and not (songs and all(r['key'] + t in out for t in songs))]
         log.append('torrents' if search is search_torrents else 'usenet')
         torrents = sum('magnet' in r for r in found)
         if found or n == len(sources):
@@ -431,7 +480,7 @@ def _fetch(mbid: str) -> None:
             tried.append(r['key'])
             store.update(mbid, tried=tried)
             if not job:
-                _useless[r['key']] = time.time()
+                _skip(r['key'], NOT_CACHED_FOR if 'magnet' in r else USELESS_FOR)
                 logger.info('%s: %s', r['name'], 'not cached on the debrid account' if 'magnet' in r else 'could not be added')
                 continue
             store.update(mbid, release_name=r['name'], quality=r['quality'])
@@ -474,7 +523,7 @@ def fetch_from_packs(mbid: str, artist: str, title: str, year: str = '') -> bool
             found, looks = match.packs(search_torrents(query, ''), artist, year if kind == 'charts' else ''), 0
             for r in found:
                 known = store.listing(r['hash']) if r['hash'] else None
-                if known is not None and not match.song_files(known, artist, title) or time.time() - _useless.get(r['key'] + title, 0) < USELESS_FOR:
+                if known is not None and not match.song_files(known, artist, title) or _skipped([r['key'] + title]):
                     continue
                 if looks >= PACK_TRIES[kind]:
                     break
@@ -488,7 +537,7 @@ def fetch_from_packs(mbid: str, artist: str, title: str, year: str = '') -> bool
                 except DebridBusy:
                     logger.info('%s - %s: the debrid service is busy, not looking further', artist, title)
                     return False
-                _useless[r['key'] + title] = time.time()
+                _skip(r['key'] + title, NOT_CACHED_FOR)
             logger.info('%s - %s: not in the torrents for "%s" (%d found, %d opened)', artist, title, query, len(found), looks)
         return False
     finally:
@@ -499,8 +548,9 @@ def fetch_from_packs(mbid: str, artist: str, title: str, year: str = '') -> bool
 def _from_holders(mount, mbid: str, artist: str, title: str, cfg: dict) -> bool:
     first = match.primary_artist(artist)
     found = match.holders(search_indexers(first, ' '.join(match.core(title))), first, title)
-    dead = store.dead([r['key'] for r in found])
-    found = [r for r in found if r['key'] not in dead and time.time() - _useless.get(r['key'] + title, 0) > USELESS_FOR][:USENET_LOOKS]
+    keys = [r['key'] for r in found]
+    out = store.dead(keys) | _skipped(keys + [k + title for k in keys])
+    found = [r for r in found if r['key'] not in out and r['key'] + title not in out][:USENET_LOOKS]
     for r in found:
         album = store.get(mbid)
         if not album:
@@ -512,7 +562,7 @@ def _from_holders(mount, mbid: str, artist: str, title: str, cfg: dict) -> bool:
                 return True
             _drop(mount, job)
             store.update(mbid, job_id='', release_name='')
-        _useless[r['key'] + title] = time.time()
+        _skip(r['key'] + title, USELESS_FOR)  # a longer skip set by _finish (song not in it) stays
     logger.info('%s - %s: not in the usenet releases that name it (%d opened)', artist, title, len(found))
     return False
 
@@ -711,7 +761,7 @@ def _finish(mount, album: dict, job: str, info: dict, cfg: dict, key: str = '') 
         if state in (mounts.GONE, mounts.DEAD) or time.time() > deadline:
             logger.info('%s: the mount could not use it (incomplete or packed)', name)
             if key:
-                _useless[key] = time.time()
+                _skip(key, USELESS_FOR)
             return False
         time.sleep(0.5)
     wanted = [t for t in info['tracks'] if not album['only'] or t['title'] in album['only']]
@@ -732,6 +782,8 @@ def _finish(mount, album: dict, job: str, info: dict, cfg: dict, key: str = '') 
         if not picked or (missing and album['files']):
             logger.info('%s: songs not found in it: %s. Its files: %s', name, ', '.join(missing),
                         '; '.join(os.path.basename(f) for f in sorted(files)[:25]))
+            for t in missing if key else []:
+                _skip(key + t, NOT_IN_IT_FOR)
             return False
         files = list(picked.values())
         store.update(album['mbid'], only=[t for t in album['only'] if t in picked])

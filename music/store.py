@@ -35,6 +35,10 @@ def _connect() -> sqlite3.Connection:
     conn.execute('CREATE TABLE IF NOT EXISTS listings (hash TEXT PRIMARY KEY, paths TEXT)')  # audio files of torrents looked into
     # Not wanted: releases the mount failed for good (articles gone, encrypted, no audio). Never tried again.
     conn.execute('CREATE TABLE IF NOT EXISTS dead_releases (key TEXT PRIMARY KEY, name TEXT, why TEXT, at REAL)')
+    # Releases (or release + song) to leave out until a time: not cached, the song is not in it... Kept over restarts and retries.
+    conn.execute('CREATE TABLE IF NOT EXISTS skips (key TEXT PRIMARY KEY, until REAL)')
+    # Search results, so a retry does not spend indexer API hits on a search made a moment ago.
+    conn.execute('CREATE TABLE IF NOT EXISTS searches (query TEXT PRIMARY KEY, at REAL, results TEXT)')
     # Songs the debrid account downloads; started: when the torrent was added (0: waits for a free slot). The import song to
     # mark ready when it is in.
     conn.execute('CREATE TABLE IF NOT EXISTS downloads (mbid TEXT PRIMARY KEY, import_id INTEGER, pos INTEGER, started REAL)')
@@ -135,6 +139,37 @@ def dead(keys: List[str]) -> set:
     with closing(_connect()) as conn:
         return {r[0] for r in conn.execute(
             f"SELECT key FROM dead_releases WHERE key IN ({','.join('?' * len(keys))})", keys)}
+
+
+def set_skip(key: str, until: float) -> None:
+    with closing(_connect()) as conn, conn:
+        conn.execute('INSERT INTO skips VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET until=MAX(until, excluded.until)', (key, until))
+
+
+def skipped(keys: List[str], now: float) -> set:
+    keys = list(dict.fromkeys(keys))
+    if not keys:
+        return set()
+    with closing(_connect()) as conn:
+        return {r[0] for r in conn.execute(
+            f"SELECT key FROM skips WHERE until > ? AND key IN ({','.join('?' * len(keys))})", [now, *keys])}
+
+
+def clear_skips() -> None:
+    with closing(_connect()) as conn, conn:
+        conn.execute('DELETE FROM skips')
+
+
+def cached_search(query: str, newer_than: float) -> Optional[List[dict]]:
+    with closing(_connect()) as conn:
+        r = conn.execute('SELECT results FROM searches WHERE query=? AND at > ?', (query, newer_than)).fetchone()
+    return json.loads(r['results']) if r else None
+
+
+def keep_search(query: str, results: List[dict]) -> None:
+    with closing(_connect()) as conn, conn:
+        conn.execute('DELETE FROM searches WHERE at < ?', (time.time() - 7 * 86400,))
+        conn.execute('INSERT OR REPLACE INTO searches VALUES (?, ?, ?)', (query, time.time(), json.dumps(results)))
 
 
 def request_seen(source: str, request_id) -> bool:

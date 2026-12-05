@@ -388,7 +388,7 @@ def test_bad_flacs_leave_tries_for_mp3(db, monkeypatch):
     for fallback, want in ((True, ['flac'] * 3 + ['mp3']), (False, ['flac'] * 3)):
         monkeypatch.setattr(worker, 'settings', lambda: {'source': 'usenet', 'quality': 'flac', 'library_path': '/l', 'fallback': fallback})
         tried.clear()
-        worker._useless.clear()
+        worker.forget_skips()
         store.delete('m1')
         store.add('m1', artist='A', title='B')
         worker._fetch('m1')
@@ -678,7 +678,7 @@ def test_song_length_is_the_middle_one(monkeypatch):
     assert catalog.song_ms('SEUM71301326') == 246000 and catalog.song_ms('') == 0
 
 
-def test_seeders_only_count_for_downloads(monkeypatch):
+def test_seeders_only_count_for_downloads(db, monkeypatch):
     rows = [{'Title': 'A - B', 'Size': 1, 'Seeders': n, 'InfoHash': 'h' * 40} for n in (0, None, 5)] + [{'Title': 'no link', 'Seeders': 9}]
     monkeypatch.setattr(worker, 'get_setting', lambda s, *a: {'Jackett_1': {'type': 'Jackett', 'enabled': True, 'url': 'http://j', 'api': 'k'}} if s == 'Scrapers' else None)
     from routes import api_tracker
@@ -689,7 +689,7 @@ def test_seeders_only_count_for_downloads(monkeypatch):
     assert [r['seeders'] for r in ranked] == [0, 0, 5]  # and the ranking does not look at them
 
 
-def test_a_tracker_without_magnets_is_fetched_only_when_tried(monkeypatch):
+def test_a_tracker_without_magnets_is_fetched_only_when_tried(db, monkeypatch):
     import bencodepy
     import hashlib
     info = {b'name': b'A - B', b'piece length': 1, b'pieces': b''}
@@ -942,7 +942,7 @@ def test_a_song_comes_out_of_a_pack_and_packs_are_opened_once(db, monkeypatch):
     def busy(*a):
         raise RuntimeError('429 Too Many Requests')
     monkeypatch.setattr(P, 'add_music', busy)
-    worker._useless.clear()
+    worker.forget_skips()
     assert importer._from_packs(_song('One', artist='B')) == ('', '') and not worker._active
 
 
@@ -1212,7 +1212,7 @@ def test_a_release_the_mount_fails_for_good_is_never_tried_again(db, monkeypatch
     assert not worker.fetch_from_packs('m1', 'A', 'B') and opened == ['u']  # nor by the song's own search
 
 
-def test_knaben_results_join_the_torrent_search_only_when_switched_on(monkeypatch):
+def test_knaben_results_join_the_torrent_search_only_when_switched_on(db, monkeypatch):
     sent = []
     hits = [{'title': 'Stormzy - Heavy Is the Head (2019) Mp3 (320kbps)', 'bytes': 130526740, 'seeders': 10, 'tracker': 'The Pirate Bay',
              'magnetUrl': None, 'hash': 'ab' * 20, 'link': None},
@@ -1230,3 +1230,52 @@ def test_knaben_results_join_the_torrent_search_only_when_switched_on(monkeypatc
     assert sent[0][0] == worker.KNABEN_URL and sent[0][1]['categories'] == [worker.KNABEN_AUDIO]
     assert [(r['magnet'], r.get('link'), r['indexer']) for r in out] == [
         ('magnet:?xt=urn:btih:' + 'ab' * 20, None, 'Knaben (The Pirate Bay)'), ('', 'https://knaben.org/t/1', 'Knaben (1337x)')]
+
+
+def test_a_retry_uses_the_kept_search_and_no_indexer_hit(db, monkeypatch):
+    calls = []
+    xml = b'<rss><channel><item><title>A-B-FLAC-2008-X</title><enclosure url="http://n/get/1" length="300"/></item></channel></rss>'
+
+    def get(url, **k):
+        calls.append(k['params']['q'])
+        if fail:
+            raise TimeoutError()
+        return SimpleNamespace(status_code=200, text=xml.decode(), content=xml)
+    from routes import api_tracker
+    monkeypatch.setattr(api_tracker.api, 'get', get)
+    monkeypatch.setattr(worker, 'get_setting', lambda s, *a: {'N': {'type': 'Newznab', 'enabled': True, 'url': 'http://n', 'api_key': 'k'}}
+                        if s == 'Scrapers' else None)
+    monkeypatch.setattr('usenet.indexer_quota.allow', lambda *a: True)
+    fail = True
+    assert worker.search_indexers('A', 'B') == [] and len(calls) == 1
+    fail = False  # a failed search is not kept: asked again
+    assert [r['name'] for r in worker.search_indexers('A', 'B')] == ['A-B-FLAC-2008-X'] and len(calls) == 2
+    assert [r['name'] for r in worker.search_indexers('A', 'B')] == ['A-B-FLAC-2008-X'] and len(calls) == 2
+    monkeypatch.setattr(worker, 'SEARCH_FOR', -1)
+    worker.search_indexers('A', 'B')
+    assert len(calls) == 3
+
+
+def test_a_release_without_the_song_is_not_opened_again_for_it(db, monkeypatch):
+    r = {'name': 'T-Freaks-WEB-2014-Z', 'bytes': 1e7, 'url': 'u', 'indexer': 'n'}
+    opened = []
+    mount = SimpleNamespace(usenet=lambda: True, files=lambda job, name: (worker.mounts.READY, ['/m/01-t-freaks_(extended_mix).mp3']))
+    monkeypatch.setattr(worker, 'unavailable', lambda: '')
+    monkeypatch.setattr(worker, '_debrid', lambda: None)
+    monkeypatch.setattr(worker, 'settings', lambda: {'source': 'usenet', 'quality': 'mp3', 'library_path': '/l'})
+    monkeypatch.setattr(worker, 'search_indexers', lambda a, b: [r])
+    monkeypatch.setattr(worker, '_submit', lambda c, m, rel: opened.append(rel['url']) or 'job')
+    monkeypatch.setattr(worker, '_drop', lambda c, job: None)
+    monkeypatch.setattr(worker, '_verify', lambda files, picked, wanted: {})
+    monkeypatch.setattr(worker.catalog, 'details', lambda m: {'tracks': [{'title': 'Freaks - Radio Edit', 'n': 1}], 'min_tracks': 1})
+    monkeypatch.setattr(worker.mounts, 'get', lambda: mount)
+    store.add('s1', artist='T', title='Freaks', only=['Freaks - Radio Edit'])
+    worker._fetch('s1')
+    assert opened == ['u']
+    worker._useless.clear()  # a restart
+    store.update('s1', state=store.WANTED, tried=[])  # a retry
+    worker._fetch('s1')
+    assert opened == ['u'] and store.get('s1')['state'] == store.FAILED
+    store.add('s2', artist='T', title='Freaks', only=['Freaks - Extended Mix'])  # another song may still be in it
+    worker._fetch('s2')
+    assert opened == ['u', 'u']
