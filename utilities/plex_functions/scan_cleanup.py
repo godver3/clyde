@@ -55,8 +55,11 @@ def remove_replaced_plex_media_after_scan(item_title, new_path, old_paths, episo
     keeps its addedAt and watch state. Removing it explicitly also matters when Plex's
     "empty trash automatically" is off, which would otherwise leave it as an unavailable version.
 
-    On timeout the old versions are removed anyway (the previous behaviour), so a stalled scan
-    can't leave dead versions behind.
+    On timeout nothing is removed. The old version may be the item's only one in Plex, and
+    removing it then deleted the whole item until Plex got round to the new file (or for good
+    if that scan never came), so a Plex "Report Issue" replacement could leave users with no
+    file at all. The worst case now is an unavailable old version, which Plex's next trash
+    emptying clears.
     """
     try:
         plex = _file_management_plex()
@@ -65,11 +68,11 @@ def remove_replaced_plex_media_after_scan(item_title, new_path, old_paths, episo
             return False
 
         owner, _ = _wait_for_plex_file(plex, item_title, new_path, episode_title, timeout, interval)
-        if owner is not None:
-            logger.info(f"[REPLACE_PLEX] Plex picked up {os.path.basename(new_path)}; removing replaced version(s) of {item_title}")
-        else:
+        if owner is None:
             logger.warning(f"[REPLACE_PLEX] Plex hadn't picked up {os.path.basename(new_path)} after {timeout}s; "
-                           f"removing replaced version(s) of {item_title} anyway")
+                           f"leaving the replaced version(s) of {item_title} in Plex so the item isn't removed")
+            return False
+        logger.info(f"[REPLACE_PLEX] Plex picked up {os.path.basename(new_path)}; removing replaced version(s) of {item_title}")
 
         removed = True
         for old_path in old_paths:
