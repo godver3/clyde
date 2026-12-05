@@ -192,16 +192,21 @@ def search_indexers(artist: str, album: str) -> List[dict]:
                if c.get('type') == 'Newznab' and c.get('enabled') and c.get('url') and c.get('api_key')]
     if not sources:
         return []
-    cache = 'usenet:' + ','.join(sorted(n for n, _ in sources)) + ':' + q
+    with ThreadPoolExecutor(max_workers=len(sources)) as pool:
+        return [r for found in pool.map(lambda s: _search_indexer_kept(s[0], s[1], q), sources) for r in found]
+
+
+def _search_indexer_kept(name: str, cfg: dict, q: str) -> List[dict]:
+    """One indexer's search, kept SEARCH_FOR when it answered: a retry spends no API hit, and one indexer that is
+    out of API hits does not stop the others' results being kept."""
+    cache = f'usenet:{name}:{q}'
     cached = store.cached_search(cache, time.time() - SEARCH_FOR)
     if cached is not None:
         return cached
-    with ThreadPoolExecutor(max_workers=len(sources)) as pool:
-        answers = list(pool.map(lambda s: _search_indexer(s[0], s[1], q), sources))
-    out = [r for found in answers for r in found]
-    if all(found is not None and not isinstance(found, _Unanswered) for found in answers):
-        store.keep_search(cache, out)  # every indexer answered: kept, a retry uses it
-    return out
+    found = _search_indexer(name, cfg, q)
+    if not isinstance(found, _Unanswered):
+        store.keep_search(cache, found)
+    return found
 
 
 class _Unanswered(list):
@@ -237,7 +242,12 @@ def _search_indexer(name: str, cfg: dict, q: str) -> List[dict]:
                 out.append({'name': (item.findtext('title') or '').strip(), 'url': link,
                             'bytes': int(size or 0), 'indexer': name})
     except Exception as exc:
-        logger.warning('%s: search failed (%s)', name, type(exc).__name__)  # exc text holds the API key
+        status = getattr(getattr(exc, 'response', None), 'status_code', None)
+        if status:  # the indexer refused (out of API hits, down): rest it instead of asking on every search
+            _resting[name] = time.time() + 3600
+            logger.warning('%s: search failed (HTTP %s); not searched for an hour', name, status)
+        else:
+            logger.warning('%s: search failed (%s)', name, type(exc).__name__)  # exc text holds the API key
         return _Unanswered(out)
     return out
 

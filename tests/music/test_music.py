@@ -1243,17 +1243,30 @@ def test_a_retry_uses_the_kept_search_and_no_indexer_hit(db, monkeypatch):
         return SimpleNamespace(status_code=200, text=xml.decode(), content=xml)
     from routes import api_tracker
     monkeypatch.setattr(api_tracker.api, 'get', get)
-    monkeypatch.setattr(worker, 'get_setting', lambda s, *a: {'N': {'type': 'Newznab', 'enabled': True, 'url': 'http://n', 'api_key': 'k'}}
+    monkeypatch.setattr(worker, 'get_setting', lambda s, *a: {'N': {'type': 'Newznab', 'enabled': True, 'url': 'http://n', 'api_key': 'k'},
+                                                              'Out': {'type': 'Newznab', 'enabled': True, 'url': 'http://out', 'api_key': 'k'}}
                         if s == 'Scrapers' else None)
+    monkeypatch.setattr(worker, '_resting', {})
+    real_get = get
+
+    class RefusedError(Exception):
+        response = SimpleNamespace(status_code=503)
+
+    def get(url, **k):  # Out is out of API hits: it rests, and N's results are kept without it
+        if url.startswith('http://out'):
+            calls.append('out')
+            raise RefusedError()
+        return real_get(url, **k)
+    monkeypatch.setattr(api_tracker.api, 'get', get)
     monkeypatch.setattr('usenet.indexer_quota.allow', lambda *a: True)
     fail = True
-    assert worker.search_indexers('A', 'B') == [] and len(calls) == 1
-    fail = False  # a failed search is not kept: asked again
-    assert [r['name'] for r in worker.search_indexers('A', 'B')] == ['A-B-FLAC-2008-X'] and len(calls) == 2
-    assert [r['name'] for r in worker.search_indexers('A', 'B')] == ['A-B-FLAC-2008-X'] and len(calls) == 2
+    assert worker.search_indexers('A', 'B') == [] and sorted(calls) == ['a b', 'out']
+    fail = False  # a failed search is not kept: asked again; Out rests for an hour
+    assert [r['name'] for r in worker.search_indexers('A', 'B')] == ['A-B-FLAC-2008-X'] and len(calls) == 3
+    assert [r['name'] for r in worker.search_indexers('A', 'B')] == ['A-B-FLAC-2008-X'] and len(calls) == 3
     monkeypatch.setattr(worker, 'SEARCH_FOR', -1)
     worker.search_indexers('A', 'B')
-    assert len(calls) == 3
+    assert len(calls) == 4 and 'out' not in calls[2:]
 
 
 def test_a_release_without_the_song_is_not_opened_again_for_it(db, monkeypatch):
