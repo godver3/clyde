@@ -671,8 +671,14 @@ def _request_media_server_scan(scan_path: str, name: str) -> str:
     return outcome
 
 
-def scan_mount_for_external_adds() -> Dict:
+def scan_mount_for_external_adds(include_existing: bool = False) -> Dict:
     """Scan the mount(s) for folders cli_debrid has no record of and import them.
+
+    include_existing (the "Import what's already on the mount" button): folders
+    recorded as baseline -- there before the task was first enabled, or seen
+    after a long gap -- are imported too, without the settle wait and without
+    the per-run cap. Every other safeguard (already tracked, Clyde's own
+    leftovers, blacklisted releases) still applies.
 
     Returns a summary dict for logging. Never runs concurrently with itself.
     """
@@ -692,13 +698,13 @@ def scan_mount_for_external_adds() -> Dict:
         summary['skipped_reason'] = 'previous external scan still running'
         return summary
     try:
-        _scan(summary)
+        _scan(summary, include_existing)
     finally:
         _SCAN_LOCK.release()
     return summary
 
 
-def _scan(summary: Dict) -> None:
+def _scan(summary: Dict, include_existing: bool = False) -> None:
     mode = get_setting('File Management', 'file_collection_management', 'Symlinked/Local')
     plex_mode = mode == 'Plex'
     if mode != 'Symlinked/Local' and not plex_mode:
@@ -754,6 +760,10 @@ def _scan(summary: Dict) -> None:
         # Old state files have no meta; they keep working, it is added now.
         meta = state[META_KEY] = {}
         dirty = True
+    if include_existing:
+        for key, entry in state.items():
+            if key != META_KEY and isinstance(entry, dict) and entry.pop('baseline', None):
+                dirty = True
     prev_last_run = meta.get('last_run')
     long_gap = bool(prev_last_run) and (now - prev_last_run) > LONG_GAP_SECONDS
     if not prev_last_run or now - prev_last_run >= LAST_RUN_WRITE_INTERVAL:
@@ -792,7 +802,7 @@ def _scan(summary: Dict) -> None:
         old_path = rm.get('scan_path')
         relocated = (old_path is not None and old_path != root['path']) or \
                     (old_path is None and root['swapped'] and bool(root_keys))
-        if first_run or relocated or long_gap:
+        if (first_run or relocated or long_gap) and not include_existing:
             added = 0
             for key, _name, _p in entries:
                 if key not in state:
@@ -888,6 +898,13 @@ def _scan(summary: Dict) -> None:
             continue
 
         entry = state.get(key)
+        if entry is None and include_existing:
+            # Asked for by hand: import now. A folder still uploading reads as
+            # "no media yet" below and is retried on the timer.
+            entry = state[key] = {'first_seen': now, 'seen_runs': 1}
+            dirty = True
+            ready.append((key, name, path))
+            continue
         if entry is None:
             # First sight: record only. It may still be mid-upload.
             state[key] = {'first_seen': now, 'seen_runs': 1, 'pending': True}
@@ -901,7 +918,7 @@ def _scan(summary: Dict) -> None:
         seen_runs = entry.get('seen_runs', 2)  # old entries predate settling
         entry['seen_runs'] = seen_runs + 1
         dirty = True
-        if seen_runs + 1 < 2 or now - entry.get('first_seen', 0) < SETTLE_SECONDS:
+        if not include_existing and (seen_runs + 1 < 2 or now - entry.get('first_seen', 0) < SETTLE_SECONDS):
             summary['pending'] += 1
             continue
         state[key] = entry
@@ -912,10 +929,11 @@ def _scan(summary: Dict) -> None:
         finish()
         return
 
+    cap = len(ready) if include_existing else MAX_IMPORTS_PER_RUN
     logging.info(f"[ExternalScan] {len(ready)} mount entries with no database record; "
-                 f"importing up to {MAX_IMPORTS_PER_RUN} this run.")
+                 f"importing up to {cap} this run.")
 
-    for key, name, scan_path in ready[:MAX_IMPORTS_PER_RUN]:
+    for key, name, scan_path in ready[:cap]:
         entry = state[key]
         first_seen = entry.get('first_seen', now)
         if entry.get('no_media') and now - first_seen >= PENDING_GIVE_UP_SECONDS:

@@ -1268,3 +1268,42 @@ def resync_symlinks_route():
         logging.error(f"Could not start symlink resync: {e}", exc_info=True)
         return jsonify({'success': False, 'error': f'An error occurred: {e}'}), 500
     return jsonify({'success': True, 'message': 'Symlink resync started in the background. Progress is in the logs.'})
+
+
+# "Import what's already on the mount" (File Management, beside the external-add
+# scan toggle). One run at a time; the page polls the status.
+_existing_import = {'running': False, 'summary': None, 'started': None, 'finished': None}
+_existing_import_lock = threading.Lock()
+
+
+def _run_existing_import():
+    from utilities.external_mount_scan import scan_mount_for_external_adds
+    summary = None
+    try:
+        summary = scan_mount_for_external_adds(include_existing=True)
+        logging.info(f"[ExternalScan] Import of existing mount content finished: {summary}")
+    except Exception as e:
+        logging.error(f"[ExternalScan] Import of existing mount content failed: {e}", exc_info=True)
+        summary = {'skipped_reason': f'error: {e}'}
+    finally:
+        with _existing_import_lock:
+            _existing_import.update(running=False, summary=summary, finished=time.time())
+
+
+@debug_bp.route('/api/external_scan/import_existing', methods=['POST'])
+@admin_required
+def external_scan_import_existing():
+    """Import folders already on the mount that Clyde has no record of."""
+    with _existing_import_lock:
+        if _existing_import['running']:
+            return jsonify({'success': False, 'error': 'An import is already running.'}), 409
+        _existing_import.update(running=True, summary=None, started=time.time(), finished=None)
+    threading.Thread(target=_run_existing_import, daemon=True, name='external-import-existing').start()
+    return jsonify({'success': True}), 202
+
+
+@debug_bp.route('/api/external_scan/import_existing', methods=['GET'])
+@admin_required
+def external_scan_import_existing_status():
+    with _existing_import_lock:
+        return jsonify(dict(_existing_import))

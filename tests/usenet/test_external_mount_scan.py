@@ -206,6 +206,54 @@ class TestBaselineAndSteadyState(ExternalMountScanTestBase):
         self.assertEqual(mtime_after_baseline, os.path.getmtime(state_path))
 
 
+class TestImportExisting(ExternalMountScanTestBase):
+    """The "Import what's already on the mount" button (include_existing)."""
+
+    def _run_existing(self):
+        with patch.object(ems, 'get_setting',
+                          side_effect=_settings_for(self.mount_dir.name, self.symlink_dir.name, 'Symlinked/Local')):
+            return ems.scan_mount_for_external_adds(include_existing=True)
+
+    def test_baselined_folders_are_imported(self):
+        self._mkfolder('Old.Show.S01')
+        self._mkfolder('Old.Movie.2001')
+        self._run_scan()  # baseline
+        self.import_result = {'items_added_to_db': 1, 'symlinks_created': 1, 'media_files_found': 1}
+        summary = self._run_existing()
+        self.assertEqual(summary['imported'], 2)
+        self.assertEqual(len(self.import_calls), 2)
+        state = self._state()
+        for k in ('Old.Show.S01', 'Old.Movie.2001'):
+            self.assertTrue(state[k]['imported'])
+            self.assertNotIn('baseline', state[k])
+
+    def test_with_no_state_imports_instead_of_baselining(self):
+        self._mkfolder('Old.Show.S01')
+        self.import_result = {'items_added_to_db': 1, 'symlinks_created': 1, 'media_files_found': 1}
+        summary = self._run_existing()
+        self.assertEqual(summary['baselined'], 0)
+        self.assertEqual(summary['imported'], 1)
+        # The timer runs after it don't re-baseline or re-import.
+        self.import_calls.clear()
+        summary = self._run_scan()
+        self.assertEqual(summary['baselined'], 0)
+        self.assertEqual(self.import_calls, [])
+
+    def test_no_per_run_cap(self):
+        for i in range(ems.MAX_IMPORTS_PER_RUN + 3):
+            self._mkfolder(f'Old.Movie.{i}.2001')
+        self._run_scan()
+        self.import_result = {'items_added_to_db': 1, 'symlinks_created': 1, 'media_files_found': 1}
+        summary = self._run_existing()
+        self.assertEqual(summary['imported'], ems.MAX_IMPORTS_PER_RUN + 3)
+
+    def test_given_up_folders_stay_given_up(self):
+        self._mkfolder('Bad.Folder')
+        self._write_state({'Bad.Folder': {'given_up': True, 'attempts': 3, 'first_seen': time.time() - 99999}})
+        self._run_existing()
+        self.assertEqual(self.import_calls, [])
+
+
 class TestImportingNewFolders(ExternalMountScanTestBase):
     def test_new_folder_after_baseline_is_imported(self):
         self._mkfolder('Old.Show.S01')
