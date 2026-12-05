@@ -200,6 +200,8 @@ class ScraperManager:
                          # Will use TMDB as fallback when IMDB is not available
                     elif scraper_type == 'Newznab':
                          common_args["tmdb_id"] = tmdb_id
+                         # Anime: its absolute episode number adds a "<title> 07" search.
+                         common_args["episode_formats"] = episode_formats if is_anime and is_episode else None
                     # Add more elif for other scrapers if they need specific args
 
                     results = self.scrapers[scraper_type](**common_args)

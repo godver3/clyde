@@ -196,4 +196,5 @@ class CountryTextSearchTests(unittest.TestCase):
     def test_episode_query_uses_it(self):
         from scraper.newznab import _build_params_list
         params = _build_params_list('k', '33347879', 'The Traitors (IN)', 2025, 'episode', 2, 1, True)
-        self.assertEqual(['The Traitors India S02'], [p['q'] for p in params if p.get('t') == 'search'])
+        self.assertEqual(['The Traitors India S02', 'The Traitors India Season 2'],
+                         [p['q'] for p in params if p.get('t') == 'search'])

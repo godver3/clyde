@@ -512,7 +512,9 @@ class MediaMatcher:
                 break # Found a match, no need to check others
         
 
-        ptt_result = parse_title(file_basename) # Parse only the basename
+        # "[Grp] Show-07 [BD].mkv": PTT finds no episode with the dash glued on.
+        from scraper.functions.ptt_parser import convert_glued_dash_episode
+        ptt_result = parse_title(convert_glued_dash_episode(file_basename)) # Parse only the basename
         
         # Ensure ptt_result is a dict, even if parse_title returns None or an unexpected type
         parsed_info = ptt_result if isinstance(ptt_result, dict) else {}

@@ -273,6 +273,12 @@ def _build_params_list(
                 query_parts.append(f'S{season:02d}')
         raw = _SANITIZE_RE.sub('', ' '.join(query_parts)).strip()
         params_list.append({'apikey': api_key, 't': 'search', 'q': raw, 'cat': cats, 'limit': 100})
+        # 3. Season packs are often named "Season 1" rather than "S01" (anime
+        # batches especially: "[Arukoru] Show Season 1 [1080p BD]"). Indexers
+        # match words, so "Show S01" never returns them.
+        if season is not None and (episode is None or multi):
+            raw = _SANITIZE_RE.sub('', f'{_text_search_title(title)} Season {season}').strip()
+            params_list.append({'apikey': api_key, 't': 'search', 'q': raw, 'cat': cats, 'limit': 100})
 
     else:
         cats = f'{_CAT_MOVIE},{_CAT_TV}'
@@ -280,6 +286,22 @@ def _build_params_list(
         params_list.append({'apikey': api_key, 't': 'search', 'q': raw, 'cat': cats, 'limit': 100})
 
     return params_list
+
+
+def _absolute_episode_params(api_key: str, title: str, content_type: str,
+                            episode_formats: Optional[Dict[str, str]], multi: bool) -> List[Dict[str, Any]]:
+    """The "<title> 07" text search for an anime episode, or [] when there is no
+    absolute number (not anime, a pack search, or no number known)."""
+    if multi or content_type.lower() != 'episode' or not isinstance(episode_formats, dict):
+        return []
+    try:
+        absolute = int(str(episode_formats.get('absolute') or '').strip())
+    except ValueError:
+        return []
+    if absolute <= 0:
+        return []
+    raw = _SANITIZE_RE.sub('', f'{_text_search_title(title)} {absolute:02d}').strip()
+    return [{'apikey': api_key, 't': 'search', 'q': raw, 'cat': _CAT_TV, 'limit': 100}]
 
 
 def scrape_newznab_instance(
@@ -293,8 +315,11 @@ def scrape_newznab_instance(
     episode: Optional[int] = None,
     multi: bool = False,
     tmdb_id: Optional[str] = None,
+    episode_formats: Optional[Dict[str, str]] = None,
     **kwargs
 ) -> List[Dict[str, Any]]:
+    """episode_formats: set for anime episodes (scraper.convert_anime_episode_format);
+    its 'absolute' number adds a "<title> 07" text search."""
     logging.info(f"Scraping Newznab instance: {instance} for '{title}' ({year})")
 
     url = settings.get('url', '').rstrip('/')
@@ -402,15 +427,23 @@ def scrape_newznab_instance(
             results = _drop_other_titles(results, params['imdbid'], instance)
         return results
 
-    # Run both queries in parallel if there are 2, otherwise just run one
+    # Anime releases are often numbered by absolute episode with no season
+    # ("[Grp] Show - 07 [1080p]"): neither the "SxxEyy" text search nor the
+    # season prefetch finds them, so search the absolute number too.
+    abs_params = _absolute_episode_params(api_key, title, content_type, episode_formats, multi)
+
+    # Run the queries in parallel (one thread each), or just the one
     all_results: List[Dict[str, Any]] = []
     if _served is not None:
-        all_results = _served
-    elif len(params_list) == 1:
-        all_results = _fetch_coalesced(params_list[0])
+        all_results = list(_served)
+        live = abs_params
     else:
-        with ContextThreadPoolExecutor(max_workers=2) as ex:
-            futures = [ex.submit(_fetch_coalesced, p) for p in params_list]
+        live = params_list + abs_params
+    if len(live) == 1:
+        all_results.extend(_fetch_coalesced(live[0]))
+    elif live:
+        with ContextThreadPoolExecutor(max_workers=len(live)) as ex:
+            futures = [ex.submit(_fetch_coalesced, p) for p in live]
             for f in as_completed(futures):
                 all_results.extend(f.result())
 
