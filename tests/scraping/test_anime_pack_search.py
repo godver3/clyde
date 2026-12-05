@@ -110,7 +110,11 @@ class GluedDashEpisodeTests(unittest.TestCase):
                      '[Grp] Spider-Man-2 [1080p]',          # one digit
                      '[Grp] Show-2019 [1080p]',             # a year
                      '[Grp] Show - 07 [1080p]',             # already spaced
-                     '[Grp] Show S01 [1080p x265-07]'):     # inside the tags
+                     '[Grp] Show S01 [1080p x265-07]',      # inside the tags
+                     '[CyC] R-15 (BD 1920x1080 x264 FLAC)',  # the show is "R-15"
+                     '[MrManager] Metal Skin Panic MADOX-01 (1987) - BDRemux',  # an OVA title
+                     '[FHD]IPZ-571',                         # a release code
+                     '[Thz la]ast-056'):                     # no space after the tag
             self.assertEqual(c(name), name, name)
 
     def test_parser_reads_the_episode(self):

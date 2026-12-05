@@ -127,8 +127,11 @@ def convert_season_words(title: str) -> str:
 # Fansub episode names with the dash glued to the title: "[Moozzi2] Saiki Kusuo
 # no Sainan-07 [BD 1920x1080 x.264 Flac]". PTT reads "Title - 07 [...]" as
 # episode 7 but finds no episode in "Title-07 [...]". Only names that open with
-# a [group] tag and put a bracket, a v2 tag or the end right after the number.
-_GLUED_DASH_EPISODE_RE = re.compile(r'^(\s*\[[^\]]+\][^\[\]()]*?[A-Za-z])-(\d{2,3})((?:v\d)?\s*(?:[\[(]|$))')
+# a "[group] " tag and put a bracket, a v2 tag or the end right after the number.
+# The word glued to the number needs a lowercase letter: all-caps words are
+# part of the title ("[CyC] R-15", "MADOX-01") or a release code ("IPZ-571").
+_GLUED_DASH_EPISODE_RE = re.compile(
+    r"^(\s*\[[^\]]+\]\s+[^\[\]()]*?[A-Za-z0-9'!.]*[a-z][A-Za-z0-9'!.]*)-(\d{2,3})((?:v\d)?\s*(?:[\[(]|$))")
 
 
 def convert_glued_dash_episode(title: str) -> str:
