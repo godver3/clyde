@@ -689,6 +689,62 @@ def test_seeders_only_count_for_downloads(monkeypatch):
     assert [r['seeders'] for r in ranked] == [0, 0, 5]  # and the ranking does not look at them
 
 
+def test_a_tracker_without_magnets_is_fetched_only_when_tried(monkeypatch):
+    import bencodepy
+    import hashlib
+    info = {b'name': b'A - B', b'piece length': 1, b'pieces': b''}
+    torrent = bencodepy.encode({b'announce': b'http://bt.t-ru.org/ann?pk=x', b'info': info})
+    hash_ = hashlib.sha1(bencodepy.encode(info)).hexdigest()
+    rows = [{'Title': 'A - B [FLAC]', 'Size': 1, 'Seeders': 6, 'MagnetUri': None, 'Link': 'http://j/dl/rutracker/?x=1'},
+            {'Title': 'A - B (Live)', 'Size': 1, 'Seeders': 2, 'MagnetUri': None, 'Link': 'http://j/dl/rutracker/?x=2'}]
+    fetched, answers = [], {'http://j/dl/rutracker/?x=1': (200, torrent), 'http://j/dl/rutracker/?x=2': (404, b'')}
+
+    def get(url, **k):
+        if 'params' in k:  # the search
+            return SimpleNamespace(json=lambda: {'Results': rows})
+        fetched.append(url)
+        code, body = answers[url]
+        return SimpleNamespace(status_code=code, content=body, headers={})
+    monkeypatch.setattr(worker, 'get_setting', lambda *a: {'Jackett_1': {'type': 'Jackett', 'enabled': True, 'url': 'http://j', 'api': 'k'}})
+    monkeypatch.setattr(worker, '_magnets', {})
+    from routes import api_tracker
+    monkeypatch.setattr(api_tracker.api, 'get', get)
+    found = worker.search_torrents('A', 'B')
+    assert [r['magnet'] for r in found] == ['', ''] and fetched == []  # a search downloads no .torrent
+    good, bad = sorted(match.packs(found, 'A'), key=lambda r: r['link'])
+    magnet = worker._magnet(good)
+    assert magnet.startswith(f'magnet:?xt=urn:btih:{hash_}') and 't-ru.org' in magnet and good['hash'] == hash_
+    assert worker._magnet(bad) == '' and worker._magnet(bad) == '' and len(fetched) == 2  # a failure is not asked again at once
+    assert worker._magnet(good) == magnet and len(fetched) == 2
+    again = worker.search_torrents('A', 'B')  # fetched before: the next search has the magnet, so the listing is known
+    assert again[0]['magnet'] == magnet and again[1]['magnet'] == ''
+    monkeypatch.setattr(worker, 'MAGNET_RETRY', -1)
+    assert worker._magnet(dict(again[1])) == '' and len(fetched) == 3
+
+
+def test_a_tracker_release_is_downloaded_once_by_its_link(quiet_import, monkeypatch):
+    added = []
+
+    class P:
+        def download_music(self, magnet, on_added, wanted):
+            added.append(magnet)
+            return None  # not the song
+    monkeypatch.setattr(worker, '_debrid', lambda: P())
+    monkeypatch.setattr(worker, 'ADD_EVERY', 0)
+    monkeypatch.setattr(worker, '_magnets', {})
+    monkeypatch.setattr(worker, '_magnet', lambda r: r.update(magnet='magnet:?xt=urn:btih:' + 'c' * 40, hash='c' * 40) or r['magnet'])
+    monkeypatch.setattr(worker, 'search_torrents', lambda q, a: [
+        {'name': 'A - One [FLAC]', 'bytes': 1, 'magnet': '', 'link': 'http://j/dl/1', 'indexer': 'j', 'seeders': 9}])
+    album = {'mbid': 'x', 'artist': 'A', 'only': ['One'], 'year': '', 'tried': []}
+    store.add('x', artist='A', title='One', only=['One'], tried=[])
+    assert worker._start_download(P(), album) is False and added == ['magnet:?xt=urn:btih:' + 'c' * 40]
+    album = store.get('x')
+    assert worker._download_candidates(album) == []  # tried: by the name it had before its .torrent was fetched
+    monkeypatch.setattr(worker, 'search_torrents', lambda q, a: [  # and once a later search knows its hash
+        {'name': 'A - One [FLAC]', 'bytes': 1, 'magnet': 'magnet:?xt=urn:btih:' + 'c' * 40, 'link': 'http://j/dl/1', 'indexer': 'j', 'seeders': 9}])
+    assert worker._download_candidates(album) == []
+
+
 def test_rd_downloads_only_the_wanted_song_and_keeps_it(monkeypatch):
     from debrid.real_debrid import client as rd
     for want, kept in ((['/02.FLAC'], True), ([], False)):

@@ -6,6 +6,7 @@ import logging
 import os
 import re
 import subprocess
+import tempfile
 import threading
 import time
 import xml.etree.ElementTree as ET
@@ -221,21 +222,59 @@ def search_torrents(artist: str, album: str) -> List[dict]:
                 if cfg.get('enabled_indexers'):
                     params['Tracker[]'] = [t.strip() for t in cfg['enabled_indexers'].split(',') if t.strip()]
                 rows = api.get(f'{url}/api/v2.0/indexers/all/results', params=params, timeout=60).json().get('Results') or []
-                rows = [(r.get('Title'), r.get('Size'), r.get('MagnetUri'), r.get('InfoHash'), r.get('Seeders')) for r in rows]
+                rows = [(r.get('Title'), r.get('Size'), r.get('MagnetUri'), r.get('InfoHash'), r.get('Seeders'), r.get('Link'))
+                        for r in rows]
             else:
                 rows = api.get(f'{url}/api/v1/search', headers={'X-Api-Key': cfg.get('api', '')}, timeout=60,
                                params={'query': q, 'categories': '3000', 'type': 'search'}).json()
-                rows = [(r.get('title'), r.get('size'), r.get('magnetUrl'), r.get('infoHash'), r.get('seeders'))
+                rows = [(r.get('title'), r.get('size'), r.get('magnetUrl'), r.get('infoHash'), r.get('seeders'), r.get('downloadUrl'))
                         for r in rows if r.get('protocol') != 'usenet']
-            for title, size, magnet, info_hash, seeders in rows:
+            for title, size, magnet, info_hash, seeders, link in rows:
                 if not (magnet or '').startswith('magnet:'):
                     magnet = f'magnet:?xt=urn:btih:{info_hash}' if info_hash else ''
-                if magnet:  # seeders only count for a download (download_song): what is cached plays the same with none
+                # A tracker that gives no magnet (RuTracker): its .torrent, through Jackett/Prowlarr, when it is tried.
+                link = '' if magnet or not (link or '').startswith('http') else link
+                magnet = magnet or _magnets.get(link, ('',))[0]  # fetched before: its hash knows what is inside
+                if magnet or link:  # seeders only count for a download (download_song): what is cached plays the same with none
                     out.append({'name': html.unescape(title or '').replace('\xa0', ' ').strip(), 'bytes': int(size or 0),
-                                'magnet': magnet, 'indexer': name, 'seeders': int(seeders or 0)})
+                                'magnet': magnet, 'indexer': name, 'seeders': int(seeders or 0), **({'link': link} if link else {})})
         except Exception as exc:
             logger.warning('%s: search failed (%s)', name, type(exc).__name__)
     return out
+
+
+_magnets: dict = {}  # a release's .torrent link -> (its magnet, when it was fetched)
+MAGNET_RETRY = 3600  # a .torrent that could not be had is asked for again after this
+
+
+def _magnet(r: dict) -> str:
+    """The release's magnet. A tracker without magnets (RuTracker) has its .torrent fetched through Jackett/Prowlarr,
+    which are logged in, only now that the release is tried: a search does not download a hundred torrent files."""
+    if r.get('magnet') or not r.get('link'):
+        return r.get('magnet') or ''
+    magnet, when = _magnets.get(r['link'], ('', 0))
+    if not magnet and time.time() - when > MAGNET_RETRY:
+        from routes.api_tracker import api
+        from debrid.common.torrent import torrent_to_magnet
+        try:
+            resp = api.get(r['link'], timeout=30, allow_redirects=False)
+            if (resp.headers.get('Location') or '').startswith('magnet:'):
+                magnet = resp.headers['Location']
+            elif resp.status_code == 200 and resp.content[:1] == b'd':  # a bencoded .torrent
+                with tempfile.NamedTemporaryFile(suffix='.torrent') as f:
+                    f.write(resp.content)
+                    f.flush()
+                    magnet = torrent_to_magnet(f.name) or ''
+            if not magnet:
+                logger.info('%s: %s gave no torrent (HTTP %s)', r['name'], r['indexer'], resp.status_code)
+        except Exception as exc:
+            logger.info('%s: %s gave no torrent (%s)', r['name'], r['indexer'], type(exc).__name__)  # the link holds the API key
+        _magnets[r['link']] = (magnet, time.time())
+    r['magnet'] = magnet
+    found = re.search(r'btih:([0-9a-fA-F]{40})', magnet)
+    if found and not r.get('hash'):
+        r['hash'] = found.group(1).lower()
+    return magnet
 
 
 def _queries(artist: str, title: str, first: str = '') -> List[tuple]:
@@ -264,7 +303,8 @@ def _submit(mount, mbid: str, r: dict) -> str:
     p = _debrid()
     key = mount_debrid.provider_key(p)
     try:
-        tid = _patiently(lambda: p.add_music(r['magnet'], lambda t: store.update(mbid, job_id=f'{key}-{t}')))
+        magnet = _magnet(r)
+        tid = _patiently(lambda: p.add_music(magnet, lambda t: store.update(mbid, job_id=f'{key}-{t}'))) if magnet else None
         found = p.mount_files(tid) if tid else None
     except Exception as exc:
         logger.warning('%s: %s', r['name'], exc)
@@ -460,7 +500,8 @@ def _from_pack(mount, album: dict, r: dict, artist: str, title: str, cfg: dict) 
         time.sleep(max(0, _last_add[0] + ADD_EVERY - time.time()))
         _last_add[0] = time.time()
     try:
-        tid = p.add_music(r['magnet'], lambda t: store.update(mbid, job_id=f'{key}-{t}'), wanted)
+        magnet = _magnet(r)
+        tid = p.add_music(magnet, lambda t: store.update(mbid, job_id=f'{key}-{t}'), wanted) if magnet else None
         found = p.mount_files(tid) if tid else None
     except Exception as exc:
         if '429' in str(exc):
@@ -535,7 +576,7 @@ def _download_candidates(album: dict) -> List[dict]:
     words, out = set(match.normalize(title)), {}
     for r in found:
         known = store.listing(r['hash']) if r['hash'] else None
-        if r['seeders'] < DOWNLOAD_SEEDERS or r['hash'] in album['tried'] or known is not None and not match.song_files(known, artist, title):
+        if r['seeders'] < DOWNLOAD_SEEDERS or r['hash'] in album['tried'] or r['key'] in album['tried'] or known is not None and not match.song_files(known, artist, title):
             continue
         out.setdefault(r['hash'] or r['key'], {**r, 'has': known is not None, 'named': words <= set(match.normalize(r['name']))})
     return sorted(out.values(), key=lambda r: (not r['has'], not r['named'], -r['seeders']))
@@ -547,6 +588,7 @@ def _start_download(p, album: dict) -> Optional[bool]:
     artist, title, mbid = album['artist'], album['only'][0], album['mbid']
     key, tried = mount_debrid.provider_key(p), list(album['tried'])
     for r in _download_candidates(album)[:max(0, DOWNLOAD_TRIES - len(tried))]:
+        tag = r['hash'] or r['key']  # as _download_candidates knows it, before a .torrent gives the hash
         def wanted(paths, r=r):
             if r['hash']:
                 store.keep_listing(r['hash'], paths)
@@ -555,7 +597,8 @@ def _start_download(p, album: dict) -> Optional[bool]:
             time.sleep(max(0, _last_add[0] + ADD_EVERY - time.time()))
             _last_add[0] = time.time()
         try:
-            tid = p.download_music(r['magnet'], lambda t: store.update(mbid, job_id=f'{key}-{t}'), wanted)
+            magnet = _magnet(r)
+            tid = p.download_music(magnet, lambda t: store.update(mbid, job_id=f'{key}-{t}'), wanted) if magnet else None
         except Exception as exc:
             store.update(mbid, job_id='')
             if '429' in str(exc) or 'active' in str(exc).lower():
@@ -563,7 +606,7 @@ def _start_download(p, album: dict) -> Optional[bool]:
                 return None
             logger.info('%s: %s', r['name'], exc)
             tid = None
-        tried.append(r['hash'] or r['key'])
+        tried.append(tag)
         store.update(mbid, tried=tried)
         if tid:
             store.update(mbid, job_id=f'{key}-{tid}', release_name=r['name'], quality=r['quality'], state=store.DOWNLOADING,
