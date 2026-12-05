@@ -126,3 +126,48 @@ def test_scrape_adds_account_results(monkeypatch):
     scraper.scrape('tt0371746', '1726', 'Iron Man', 2008, 'movie', '1080p', None, None, False, [])
     assert seen.get('called')
     assert seen['titles'] == ['Iron Man']
+
+
+def test_empty_listing_keeps_the_previous_one_for_one_window(account):
+    p = FakeProvider([_t('Dune.2021.1080p', '1' * 40)])
+    account.append(p)
+    assert da.search(['Dune'])
+    p.torrents = []
+    later = da.time.time() + da.CACHE_SECONDS + 1
+    with mock.patch.object(da.time, 'time', return_value=later):
+        assert da.search(['Dune']), 'a sudden empty listing reads as a failed call'
+    with mock.patch.object(da.time, 'time', return_value=later + da.CACHE_SECONDS + 1):
+        assert da.search(['Dune']) == [], 'empty twice running: the account really is empty'
+
+
+@pytest.mark.parametrize('status', ['dead', 'magnet_error', 'virus', 'error'])
+def test_dead_torrents_are_skipped_even_at_100_percent(account, status):
+    account.append(FakeProvider([_t('Dune.2021.1080p', '1' * 40, progress=100, status=status)]))
+    assert da.search(['Dune']) == []
+
+
+def test_concurrent_scrapes_fetch_the_listing_once(account):
+    import threading
+    started = threading.Event()
+    release = threading.Event()
+
+    class Slow(FakeProvider):
+        def list_active_torrents(self):
+            self.calls += 1
+            started.set()
+            release.wait(5)
+            return self.torrents
+
+    p = Slow([_t('Dune.2021.1080p', '1' * 40)])
+    account.append(p)
+    out = []
+    threads = [threading.Thread(target=lambda: out.append(da.search(['Dune']))) for _ in range(4)]
+    threads[0].start()
+    started.wait(5)
+    for t in threads[1:]:
+        t.start()
+    release.set()
+    for t in threads:
+        t.join(5)
+    assert p.calls == 1
+    assert len(out) == 4 and all(out)

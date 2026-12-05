@@ -237,76 +237,93 @@ def _flush_plex_scans(items: list, task_id: str) -> None:
             logging.error(f"[RcloneScan {task_id}] Failed to trigger Plex update for {folder}: {plex_err}", exc_info=True)
 
 
-# Rows an import may take over instead of inserting a second row beside them.
-# Adding/Checking/Pending Uncached/Upgrading are left alone: Clyde already has a
-# release on the way for those, and taking the row would orphan that grab.
-_ADOPTABLE_STATES = ('Wanted', 'Scraping', 'Sleeping', 'Unreleased')
-
-
 def _find_waiting_row(item: dict):
-    """(id, version) of the not-yet-collected row this imported file fills, or None.
-
-    An external add of something Clyde is still looking for used to be inserted
-    as a separate Collected row. The waiting row stayed Wanted, got scraped and
-    grabbed anyway (a second copy added to the debrid account), and was then
-    dropped by move_to_collected's duplicate check. Taking that row over instead
-    stops the second grab.
-
-    Same imdb (or tmdb) id, type and season/episode, and the same version once
-    the reverse parser's '*' markers are stripped. A file whose version the
-    parser could not place (it falls back to the default, marked '**') takes
-    the only waiting row when there is exactly one.
-    """
+    """(id, version) of the not-yet-collected row this imported file fills, or None
+    (see database/waiting_rows.py)."""
     from database.core import get_db_connection
-    id_col, id_val = ('imdb_id', item.get('imdb_id')) if item.get('imdb_id') else ('tmdb_id', item.get('tmdb_id'))
-    if not id_val or item.get('type') not in ('movie', 'episode'):
-        return None
-    where = [f"{id_col} = ?", "type = ?", f"state IN ({','.join('?' * len(_ADOPTABLE_STATES))})",
-             "(ghostlisted IS NULL OR ghostlisted = 0)"]
-    params = [id_val, item['type'], *_ADOPTABLE_STATES]
-    if item['type'] == 'episode':
-        if item.get('season_number') is None or item.get('episode_number') is None:
-            return None
-        where += ["season_number = ?", "episode_number = ?"]
-        params += [item['season_number'], item['episode_number']]
+    from database.waiting_rows import find_waiting_row
     conn = get_db_connection()
     try:
-        rows = conn.execute(f"SELECT id, version FROM media_items WHERE {' AND '.join(where)} ORDER BY id",
-                            params).fetchall()
+        return find_waiting_row(conn, item.get('imdb_id'), item.get('tmdb_id'), item.get('type'),
+                                item.get('season_number'), item.get('episode_number'), item.get('version'))
     finally:
         conn.close()
-    if not rows:
-        return None
-    version = str(item.get('version') or '')
-    clean = version.rstrip('*')
-    for row in rows:
-        if (row['version'] or '').rstrip('*') == clean:
-            return row['id'], row['version']
-    if version.endswith('**') and len(rows) == 1:
-        return rows[0]['id'], rows[0]['version']
-    return None
 
 
 def _adopt_waiting_row(row_id: int, item: dict) -> bool:
     """Mark the waiting row Collected with the imported file. False when the row
     left the adoptable states in the meantime (a scrape moved it on)."""
     from database.core import get_db_connection
+    from database.waiting_rows import adopt_waiting_row
     conn = get_db_connection()
     try:
-        now = datetime.now()
-        cur = conn.execute(
-            f"UPDATE media_items SET state = 'Collected', collected_at = ?, "
-            f"original_collected_at = COALESCE(original_collected_at, ?), "
-            f"location_on_disk = ?, original_path_for_symlink = ?, filled_by_file = ?, "
-            f"filled_by_title = ?, last_updated = ? "
-            f"WHERE id = ? AND state IN ({','.join('?' * len(_ADOPTABLE_STATES))}) "
-            f"AND (ghostlisted IS NULL OR ghostlisted = 0)",
-            (now, now, item.get('location_on_disk'), item.get('original_path_for_symlink'),
-             item.get('filled_by_file'), item.get('filled_by_title'), now, row_id, *_ADOPTABLE_STATES))
+        ok = adopt_waiting_row(conn, row_id, {k: item.get(k) for k in (
+            'location_on_disk', 'original_path_for_symlink', 'filled_by_file', 'filled_by_title')})
         conn.commit()
-        return cur.rowcount == 1
+        return ok
     finally:
         conn.close()
+
+
+def _hand_off_imported(plex_items: list, notification_items: list, task_id: str, deferred) -> None:
+    """Send the scans and notifications now, or append them to `deferred`."""
+    if deferred is None:
+        _flush_imported(plex_items, notification_items, task_id)
+        return
+    deferred.setdefault('scans', []).extend(plex_items)
+    deferred.setdefault('notifications', []).extend(notification_items)
+    plex_items.clear()
+    notification_items.clear()
+
+
+def _depth(path: str) -> int:
+    return len([p for p in os.path.abspath(path).split(os.sep) if p])
+
+
+def coalesce_scan_folders(folders, limit: int = 25, min_depth: int = 0) -> list:
+    """At most `limit` folders covering all of `folders` where possible: while
+    there are too many, each is replaced by its parent (a bulk import of 2,000
+    movies becomes a scan of the Movies folder, not 2,000 scans). Never climbs
+    above `min_depth` path components: a folder above the library's own root
+    matches no library section, so its scan would do nothing."""
+    current = sorted({os.path.abspath(f) for f in folders if f})
+    while len(current) > limit:
+        parents = sorted({os.path.dirname(f) if _depth(f) > min_depth else f for f in current})
+        if parents == current:
+            break
+        current = parents
+    # Drop folders inside another one in the list: scanning the parent covers them.
+    return [f for f in current
+            if not any(f != o and f.startswith(o.rstrip(os.sep) + os.sep) for o in current)]
+
+
+def symlink_scan_floor(symlink_base_path: str) -> int:
+    """Path depth of the deepest organising folder get_symlink_path puts files
+    under (root/[type]/[resolution]/[version]): a folder at this depth is inside
+    whichever library holds it, wherever the library points."""
+    org = sum(1 for key, default in (('symlink_organize_by_type', True),
+                                     ('symlink_organize_by_resolution', False),
+                                     ('symlink_organize_by_version', False))
+              if get_setting('File Management', key, default))
+    return _depth(symlink_base_path) + org
+
+
+def flush_deferred_imports(deferred: dict, task_id: str, min_depth: int, limit: int = 25) -> dict:
+    """Send what a bulk import deferred: media-server scans of at most `limit`
+    folders per item type (the type picks the library section), coalesced no
+    higher than `min_depth`. The per-item 'collected' notifications are not sent;
+    the caller sends one summary. Returns {'scans': n, 'collected': n}."""
+    by_type = {}
+    for item in deferred.get('scans') or []:
+        folder = _scan_folder_for_item(item)
+        if folder:
+            by_type.setdefault(item.get('type') or 'movie', set()).add(folder)
+    scan_items = [{'full_path': folder, 'type': itype, 'title': os.path.basename(folder)}
+                  for itype, folders in by_type.items()
+                  for folder in coalesce_scan_folders(folders, limit, min_depth)]
+    if scan_items:
+        _flush_plex_scans(scan_items, task_id)
+    return {'scans': len(scan_items), 'collected': len(deferred.get('notifications') or [])}
 
 
 def _flush_imported(plex_items: list, notification_items: list, task_id: str) -> None:
@@ -338,7 +355,7 @@ def _flush_collected_notifications(items: list, task_id: str) -> None:
         logging.error(f"[RcloneScan {task_id}] Failed to send notifications: {notify_err}", exc_info=True)
 
 
-def _run_rclone_to_symlink_task(rclone_mount_path_str, symlink_base_path_str, dry_run, task_id, trigger_plex_update_on_success: bool = False, assumed_item_title_from_path: str = None, user_initiated: bool = False, skip_known_paths: bool = False): # Add new parameter
+def _run_rclone_to_symlink_task(rclone_mount_path_str, symlink_base_path_str, dry_run, task_id, trigger_plex_update_on_success: bool = False, assumed_item_title_from_path: str = None, user_initiated: bool = False, skip_known_paths: bool = False, deferred: dict = None): # Add new parameter
     """Background task to scan Rclone mount, fetch metadata, and create DB entries/symlinks.
 
     user_initiated is passed straight to add_media_item, where it bypasses the
@@ -354,6 +371,12 @@ def _run_rclone_to_symlink_task(rclone_mount_path_str, symlink_base_path_str, dr
     that only partly imported does not insert the files that did import a second
     time (processed_original_files is no longer persisted, so it cannot do this).
     It is off for the webhook/manual scan, which may legitimately re-run a file.
+
+    deferred: a dict with 'scans' and 'notifications' lists. When given, the
+    media-server scans and 'collected' notifications are appended there instead
+    of being sent, so a bulk import (the "Import what's already on the mount"
+    button) can send one summary and a few coalesced scans at the end rather
+    than one of each per folder. Not carried over to a queued re-run.
     """
 
     # --- Progress File Setup ---
@@ -1120,7 +1143,7 @@ def _run_rclone_to_symlink_task(rclone_mount_path_str, symlink_base_path_str, dr
                                               f"to Wanted after the symlink failed: {_rev_err}")
             update_progress(items_processed=items_processed)
 
-        _flush_imported(plex_scan_items, notification_items, task_id)
+        _hand_off_imported(plex_scan_items, notification_items, task_id, deferred)
 
         final_message_parts = [
             f"Rclone scan finished. Scanned: {total_files_scanned}, Media Files Initially Found: {media_files_found}, Items Chosen for Processing: {items_processed}."
@@ -1159,7 +1182,7 @@ def _run_rclone_to_symlink_task(rclone_mount_path_str, symlink_base_path_str, dr
         update_progress(status='error', message=f'Task failed: {e}', complete=True, success=False)
     finally:
         # Normally already sent (and emptied) above; this catches an error mid-loop.
-        _flush_imported(plex_scan_items, notification_items, task_id)
+        _hand_off_imported(plex_scan_items, notification_items, task_id, deferred)
         with _IN_FLIGHT_LOCK:
             _IN_FLIGHT_SCAN_PATHS.discard(_flight_key)
             rerun = _RERUN_SCAN_ARGS.pop(_flight_key, None)
@@ -1307,3 +1330,15 @@ def external_scan_import_existing():
 def external_scan_import_existing_status():
     with _existing_import_lock:
         return jsonify(dict(_existing_import))
+
+
+@debug_bp.route('/api/external_scan/import_existing/stop', methods=['POST'])
+@admin_required
+def external_scan_import_existing_stop():
+    """Stop the running import after the folder in progress."""
+    from utilities.external_mount_scan import request_stop
+    with _existing_import_lock:
+        if not _existing_import['running']:
+            return jsonify({'success': False, 'error': 'No import is running.'}), 409
+    request_stop()
+    return jsonify({'success': True})

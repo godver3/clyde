@@ -247,11 +247,90 @@ class TestImportExisting(ExternalMountScanTestBase):
         summary = self._run_existing()
         self.assertEqual(summary['imported'], ems.MAX_IMPORTS_PER_RUN + 3)
 
+    def test_bulk_import_defers_scans_and_notifications(self):
+        self._mkfolder('Old.Show.S01')
+        self._run_scan()
+        self.import_result = {'items_added_to_db': 1, 'symlinks_created': 1, 'media_files_found': 1}
+        with patch.object(ems, '_finish_bulk_import') as finish:
+            self._run_existing()
+        self.assertIn('deferred', self.import_kwargs[0])
+        finish.assert_called_once()
+
+    def test_timer_scan_does_not_defer(self):
+        self._mkfolder('Old.Show.S01')
+        self._run_scan()
+        self._mkfolder('New.Show.S01')
+        self.import_result = {'items_added_to_db': 1, 'symlinks_created': 1, 'media_files_found': 1}
+        self._run_settled('New.Show.S01')
+        self.assertNotIn('deferred', self.import_kwargs[0])
+
+    def test_stop_ends_the_import_after_the_folder_in_progress(self):
+        for i in range(5):
+            self._mkfolder(f'Old.Movie.{i}.2001')
+        self._run_scan()
+        self.import_result = {'items_added_to_db': 1, 'symlinks_created': 1, 'media_files_found': 1}
+        self.import_hook = lambda path: ems.request_stop() if len(self.import_calls) == 2 else None
+        with patch.object(ems, '_finish_bulk_import'):
+            summary = self._run_existing()
+        self.assertEqual(len(self.import_calls), 2)
+        self.assertTrue(summary['stopped'])
+        # The rest are no longer baseline, so the timer (or the next click) picks them up.
+        state = self._state()
+        self.assertEqual(sum(1 for k, v in state.items() if k != ems.META_KEY and v.get('imported')), 2)
+        self.assertFalse(any(v.get('baseline') for k, v in state.items() if k != ems.META_KEY))
+
+    def test_next_scan_clears_a_stale_stop(self):
+        ems.request_stop()
+        self._mkfolder('Old.Show.S01')
+        self.import_result = {'items_added_to_db': 1, 'symlinks_created': 1, 'media_files_found': 1}
+        with patch.object(ems, '_finish_bulk_import'):
+            summary = self._run_existing()
+        self.assertEqual(summary['imported'], 1)
+
     def test_given_up_folders_stay_given_up(self):
         self._mkfolder('Bad.Folder')
         self._write_state({'Bad.Folder': {'given_up': True, 'attempts': 3, 'first_seen': time.time() - 99999}})
         self._run_existing()
         self.assertEqual(self.import_calls, [])
+
+
+class TestBulkImportSummary(unittest.TestCase):
+    def _summary(self, **kw):
+        base = {'imported': 3, 'failed': 0, 'stopped': False}
+        base.update(kw)
+        return base
+
+    def _finish(self, summary, plex_mode=False, collected=7):
+        sent = []
+        with patch('routes.notifications._send_notifications', side_effect=lambda m, e, notification_category: sent.append((m, notification_category))), \
+             patch('routes.notifications.get_enabled_notifications', return_value={'discord': {}}), \
+             patch('routes.debug_routes.rclone_scan.flush_deferred_imports', return_value={'scans': 2, 'collected': collected}) as flush, \
+             patch('routes.debug_routes.rclone_scan.symlink_scan_floor', return_value=3):
+            ems._finish_bulk_import(summary, {'scans': [], 'notifications': []}, '/sym', plex_mode)
+        return sent, flush
+
+    def setUp(self):
+        import database  # noqa: F401  (app import order)
+        import routes.debug_routes.rclone_scan  # noqa: F401
+        import routes.notifications  # noqa: F401
+
+    def test_one_summary_notification(self):
+        sent, flush = self._finish(self._summary(failed=1))
+        flush.assert_called_once()
+        self.assertEqual(len(sent), 1)
+        self.assertEqual(sent[0][1], 'program_info')
+        self.assertIn('7 item(s) from 3 folder(s)', sent[0][0])
+        self.assertIn('1 failed', sent[0][0])
+
+    def test_nothing_imported_sends_nothing(self):
+        sent, _ = self._finish(self._summary(imported=0))
+        self.assertEqual(sent, [])
+
+    def test_direct_mount_does_not_flush_symlink_scans(self):
+        sent, flush = self._finish(self._summary(stopped=True), plex_mode=True)
+        flush.assert_not_called()
+        self.assertIn('library sync', sent[0][0])
+        self.assertIn('stopped early', sent[0][0])
 
 
 class TestImportingNewFolders(ExternalMountScanTestBase):
