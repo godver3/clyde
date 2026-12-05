@@ -17,7 +17,7 @@
         const d = await api('library');
         if (!d.success) return;
         const s = d.settings;
-        $('ms-path').value = s.library_path; $('ms-quality').value = s.quality; $('ms-source').value = s.source; $('ms-fallback').checked = s.fallback; $('ms-download').checked = s.download;
+        $('ms-path').value = s.library_path; $('ms-quality').value = s.quality; $('ms-source').value = s.source; $('ms-fallback').checked = s.fallback; $('ms-download').checked = s.download; $('ms-knaben').checked = s.knaben;
         $('ms-warn').textContent = d.unavailable; $('ms-warn').hidden = !d.unavailable;
         // Until Plex answers, keep the linked library selected: saving must not unlink it.
         if (s.plex_library) { $('ms-plex').replaceChildren(option('', 'Not linked'), option(s.plex_library, 'Linked library')); $('ms-plex').value = s.plex_library; }
@@ -41,7 +41,7 @@
         const b = e.target.querySelector('button');
         b.disabled = true;
         const r = await api('settings', { library_path: $('ms-path').value, quality: $('ms-quality').value, source: $('ms-source').value,
-            fallback: $('ms-fallback').checked, download: $('ms-download').checked, plex_library: $('ms-plex').value, jellyfin_library: $('ms-jelly').value });
+            fallback: $('ms-fallback').checked, download: $('ms-download').checked, knaben: $('ms-knaben').checked, plex_library: $('ms-plex').value, jellyfin_library: $('ms-jelly').value });
         b.disabled = false;
         if (!r.success) { alert(r.error); return; }
         b.textContent = 'Saved';

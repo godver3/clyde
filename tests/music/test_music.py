@@ -680,7 +680,7 @@ def test_song_length_is_the_middle_one(monkeypatch):
 
 def test_seeders_only_count_for_downloads(monkeypatch):
     rows = [{'Title': 'A - B', 'Size': 1, 'Seeders': n, 'InfoHash': 'h' * 40} for n in (0, None, 5)] + [{'Title': 'no link', 'Seeders': 9}]
-    monkeypatch.setattr(worker, 'get_setting', lambda *a: {'Jackett_1': {'type': 'Jackett', 'enabled': True, 'url': 'http://j', 'api': 'k'}})
+    monkeypatch.setattr(worker, 'get_setting', lambda s, *a: {'Jackett_1': {'type': 'Jackett', 'enabled': True, 'url': 'http://j', 'api': 'k'}} if s == 'Scrapers' else None)
     from routes import api_tracker
     monkeypatch.setattr(api_tracker.api, 'get', lambda *a, **k: SimpleNamespace(json=lambda: {'Results': rows}))
     found = worker.search_torrents('A', 'B')
@@ -705,7 +705,7 @@ def test_a_tracker_without_magnets_is_fetched_only_when_tried(monkeypatch):
         fetched.append(url)
         code, body = answers[url]
         return SimpleNamespace(status_code=code, content=body, headers={})
-    monkeypatch.setattr(worker, 'get_setting', lambda *a: {'Jackett_1': {'type': 'Jackett', 'enabled': True, 'url': 'http://j', 'api': 'k'}})
+    monkeypatch.setattr(worker, 'get_setting', lambda s, *a: {'Jackett_1': {'type': 'Jackett', 'enabled': True, 'url': 'http://j', 'api': 'k'}} if s == 'Scrapers' else None)
     monkeypatch.setattr(worker, '_magnets', {})
     from routes import api_tracker
     monkeypatch.setattr(api_tracker.api, 'get', get)
@@ -1210,3 +1210,23 @@ def test_a_release_the_mount_fails_for_good_is_never_tried_again(db, monkeypatch
     worker._fetch('m1')
     assert opened == ['u'] and store.get('m1')['state'] == store.FAILED
     assert not worker.fetch_from_packs('m1', 'A', 'B') and opened == ['u']  # nor by the song's own search
+
+
+def test_knaben_results_join_the_torrent_search_only_when_switched_on(monkeypatch):
+    sent = []
+    hits = [{'title': 'Stormzy - Heavy Is the Head (2019) Mp3 (320kbps)', 'bytes': 130526740, 'seeders': 10, 'tracker': 'The Pirate Bay',
+             'magnetUrl': None, 'hash': 'ab' * 20, 'link': None},
+            {'title': 'Stormzy - Heavy Is the Head [FLAC]', 'bytes': 4e8, 'seeders': 2, 'tracker': '1337x',
+             'magnetUrl': None, 'hash': None, 'link': 'https://knaben.org/t/1'},
+            {'title': 'nothing to fetch', 'bytes': 1, 'magnetUrl': None, 'hash': None, 'link': None}]
+    fake_api = SimpleNamespace(post=lambda url, **k: sent.append((url, k['json'])) or SimpleNamespace(
+        raise_for_status=lambda: None, json=lambda: {'hits': hits}))
+    monkeypatch.setattr('routes.api_tracker.api', fake_api)
+    on = {'knaben': False}
+    monkeypatch.setattr(worker, 'get_setting', lambda s, k=None, d=None: {} if s == 'Scrapers' else on.get(k, d))
+    assert worker.search_torrents('Stormzy', 'Heavy Is the Head') == [] and not sent
+    on['knaben'] = True
+    out = worker.search_torrents('Stormzy', 'Heavy Is the Head')
+    assert sent[0][0] == worker.KNABEN_URL and sent[0][1]['categories'] == [worker.KNABEN_AUDIO]
+    assert [(r['magnet'], r.get('link'), r['indexer']) for r in out] == [
+        ('magnet:?xt=urn:btih:' + 'ab' * 20, None, 'Knaben (The Pirate Bay)'), ('', 'https://knaben.org/t/1', 'Knaben (1337x)')]
