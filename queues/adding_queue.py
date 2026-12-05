@@ -820,7 +820,12 @@ class AddingQueue:
                         logging.info(f"[AddingQueue] {item_identifier}: {len(_remaining_sr)} NZB result(s) kept, "
                                      f"indexer cooling down — next attempt in {int(_cooldown_wait // 60) + 1} min")
                         continue
-                    if _is_nzb_item:
+                    # An NZB attempt ends the tick (one attempt per item per tick), so the
+                    # results after it were never tried. Retry while any remain, even when
+                    # they are all torrents: blacklisting here dropped a torrent left behind
+                    # the last NZB without trying it (Dar-E-Nijaat S01E17/E19: two copies of
+                    # a not-wanted NZB, then a Comet debrid-account torrent never attempted).
+                    if _is_nzb_item or (_nzb_attempt_made and _remaining_sr):
                         logging.info(f"[AddingQueue] NZB attempt failed for {item_identifier}, {len(_remaining_sr)} result(s) remaining — retrying next tick")
                         # Rotate to end so other items aren't starved by one slow NZB
                         try:
