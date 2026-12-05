@@ -33,6 +33,8 @@ def _connect() -> sqlite3.Connection:
         conn.execute("ALTER TABLE albums ADD COLUMN credit TEXT DEFAULT ''")
     conn.execute('CREATE TABLE IF NOT EXISTS seerr_requests (source TEXT, request_id TEXT, PRIMARY KEY (source, request_id))')
     conn.execute('CREATE TABLE IF NOT EXISTS listings (hash TEXT PRIMARY KEY, paths TEXT)')  # audio files of torrents looked into
+    # Not wanted: releases the mount failed for good (articles gone, encrypted, no audio). Never tried again.
+    conn.execute('CREATE TABLE IF NOT EXISTS dead_releases (key TEXT PRIMARY KEY, name TEXT, why TEXT, at REAL)')
     # Songs the debrid account downloads; started: when the torrent was added (0: waits for a free slot). The import song to
     # mark ready when it is in.
     conn.execute('CREATE TABLE IF NOT EXISTS downloads (mbid TEXT PRIMARY KEY, import_id INTEGER, pos INTEGER, started REAL)')
@@ -118,6 +120,21 @@ def listing(info_hash: str) -> Optional[List[str]]:
 def keep_listing(info_hash: str, paths: List[str]) -> None:
     with closing(_connect()) as c, c:
         c.execute('INSERT OR REPLACE INTO listings VALUES (?, ?)', (info_hash, json.dumps(paths)))
+
+
+def mark_dead(key: str, name: str, why: str) -> None:
+    with closing(_connect()) as conn, conn:
+        conn.execute('INSERT OR REPLACE INTO dead_releases VALUES (?, ?, ?, ?)', (key, name, (why or '')[:500], time.time()))
+
+
+def dead(keys: List[str]) -> set:
+    """The ones of these release keys that are not wanted."""
+    keys = list(dict.fromkeys(keys))
+    if not keys:
+        return set()
+    with closing(_connect()) as conn:
+        return {r[0] for r in conn.execute(
+            f"SELECT key FROM dead_releases WHERE key IN ({','.join('?' * len(keys))})", keys)}
 
 
 def request_seen(source: str, request_id) -> bool:
