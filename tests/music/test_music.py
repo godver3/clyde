@@ -587,6 +587,12 @@ def test_pick_tagged_uses_title_and_length():
     assert pick('Demons - Live London Sessions', 240000) is None and pick('Demons') == 'e.flac' and pick('Demons', 240000) is None
 
 
+def test_pick_tagged_takes_the_flac_when_it_is_also_an_mp3():
+    p = [{'file': 'a.flac', 'title': 'Cradles', 'ms': 210000}, {'file': 'a.mp3', 'title': 'Cradles', 'ms': 210000}]
+    for ms in (0, 210500):
+        assert match.pick_tagged(p, [{'title': 'Cradles', 'ms': ms}]) == {'Cradles': 'a.flac'}
+
+
 def test_pick_tagged_forgives_spelling_only_with_the_right_length():
     p = [{'file': 'a', 'title': 'Ooh Aah', 'ms': 252000}, {'file': 'b', 'title': 'Runnin', 'ms': 240000}]
     assert match.pick_tagged(p, [{'title': 'Ooh Ahh (My Life Be Like) [feat. Tobymac]', 'ms': 251000}]) != {}

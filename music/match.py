@@ -259,7 +259,7 @@ def pick_tagged(probed: List[dict], songs: List[dict]) -> dict:
         if len(hits) > 1:
             best = _best_format([p['file'] for p in hits], list(range(len(hits))))
             hits = sorted((hits[i] for i in best), key=off)
-            if not ms or off(hits[0]) == off(hits[1]):
+            if len(hits) > 1 and (not ms or off(hits[0]) == off(hits[1])):  # one FLAC among MP3s is the pick
                 hits = hits[:1] if len({p['ms'] // 2000 for p in hits}) == 1 else []
         if not hits and ms:  # an obfuscated, untagged file: only its length can say, and only when one file has it
             near = [p for p in probed if not p['title'] and p['ms'] and obfuscated(p['file']) and off(p) <= 2000]
