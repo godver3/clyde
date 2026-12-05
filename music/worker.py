@@ -34,6 +34,7 @@ def settings() -> dict:
             'source': get_setting(SECTION, 'source', 'usenet') or 'usenet',
             'fallback': bool(get_setting(SECTION, 'fallback', True)),  # other qualities when there is none of the wanted one
             'download': bool(get_setting(SECTION, 'download', False)),  # songs no one has cached: the debrid account downloads them
+            'knaben': bool(get_setting(SECTION, 'knaben', False)),  # Knaben's search of public trackers, next to Jackett/Prowlarr
             'plex_library': str(get_setting(SECTION, 'plex_library', '') or ''),
             'jellyfin_library': str(get_setting(SECTION, 'jellyfin_library', '') or '')}
 
@@ -240,6 +241,38 @@ def search_torrents(artist: str, album: str) -> List[dict]:
                                 'magnet': magnet, 'indexer': name, 'seeders': int(seeders or 0), **({'link': link} if link else {})})
         except Exception as exc:
             logger.warning('%s: search failed (%s)', name, type(exc).__name__)
+    if get_setting(SECTION, 'knaben', False):
+        out += search_knaben(q)
+    return out
+
+
+KNABEN_URL = 'https://api.knaben.org/v1'
+KNABEN_AUDIO = 1000000  # Audio, with MP3 (1001000) and Lossless (1002000) under it
+
+
+def search_knaben(q: str) -> List[dict]:
+    """Knaben (knaben.org): one search of many public trackers (The Pirate Bay, 1337x, Nyaa...), no account needed."""
+    from routes.api_tracker import api
+    try:
+        resp = api.post(KNABEN_URL, timeout=30, json={
+            'search_type': '100%', 'search_field': 'title', 'query': q, 'categories': [KNABEN_AUDIO],
+            'order_by': 'seeders', 'order_direction': 'desc', 'size': 100, 'hide_unsafe': True, 'hide_xxx': True})
+        resp.raise_for_status()
+        hits = resp.json().get('hits') or []
+    except Exception as exc:
+        logger.warning('Knaben: search failed (%s)', type(exc).__name__)
+        return []
+    out = []
+    for h in hits:
+        magnet = h.get('magnetUrl') or ''
+        if not magnet.startswith('magnet:'):
+            magnet = f"magnet:?xt=urn:btih:{h['hash']}" if h.get('hash') else ''
+        link = '' if magnet or not (h.get('link') or '').startswith('http') else h['link']
+        magnet = magnet or _magnets.get(link, ('',))[0]
+        if magnet or link:
+            out.append({'name': html.unescape(h.get('title') or '').replace('\xa0', ' ').strip(), 'bytes': int(h.get('bytes') or 0),
+                        'magnet': magnet, 'indexer': f"Knaben ({h.get('tracker') or '?'})", 'seeders': int(h.get('seeders') or 0),
+                        **({'link': link} if link else {})})
     return out
 
 

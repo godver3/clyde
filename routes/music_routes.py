@@ -355,6 +355,7 @@ def save_settings():
     set_setting(worker.SECTION, 'plex_library', library)
     set_setting(worker.SECTION, 'fallback', bool(data.get('fallback', True)))
     set_setting(worker.SECTION, 'download', bool(data.get('download', False)))
+    set_setting(worker.SECTION, 'knaben', bool(data.get('knaben', False)))
     set_setting(worker.SECTION, 'source', data['source'])
     set_setting(worker.SECTION, 'library_path', path)
     set_setting(worker.SECTION, 'quality', data['quality'])
