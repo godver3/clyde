@@ -461,7 +461,6 @@ def test_counts_and_scan_snapshot_leave_other_apps_out(db, monkeypatch):
     monkeypatch.setattr(repair_engine, '_client', lambda: Client())
     monkeypatch.setattr(debrid_repair_engine, '_client', lambda: Client())
     monkeypatch.setattr(debrid_repair_engine, '_backend_enabled', lambda: True)
-    monkeypatch.setattr(debrid_repair_engine, '_mount_entry_names', lambda c: set())
     assert repair_engine.get_health_summary() == {'healthy': 1}
     assert debrid_repair_engine.get_health_summary() == {'broken': 1}
     assert [e['entry_name'] for e in debrid_repair_engine.fetch_broken_items()] == ['Ours.T']

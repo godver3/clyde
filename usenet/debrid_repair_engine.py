@@ -89,9 +89,15 @@ def _strip_media_ext(name: str) -> str:
     return name
 
 
-def _mount_entry_names(client) -> set:
-    """Names of torrent entries that exist in the mount (browse API)."""
-    return {e.get('name', '') for e in client.iter_mount_torrents() if e.get('name')}
+def _ghost_names(client, entries) -> set:
+    """Entry names of the missing-link entries whose folder isn't on the mount."""
+    names = {(e.get('entry_name') or '').strip() for e in entries
+             if e.get('failure_reason') == 'missing_provider_link'}
+    names.discard('')
+    if not names:
+        return set()
+    gone = client.missing_mount_torrents({_strip_media_ext(n) for n in names})
+    return {n for n in names if _strip_media_ext(n) in gone}
 
 
 # ---------------------------------------------------------------------------
@@ -116,21 +122,14 @@ def fetch_broken_items() -> list:
             and (e.get('protocol') or '').lower() == 'torrent'
         ])
 
-        # Tag ghosts via browse API — only entries that exist in the mount appear there.
-        # Only missing-link entries can be ghosts, and browsing the mount is slow.
-        mount_names = set()
-        if any(e.get('failure_reason') == 'missing_provider_link' for e in broken_torrent):
-            try:
-                mount_names = _mount_entry_names(client)
-            except Exception:
-                mount_names = set()
-
+        # Tag ghosts: missing-link entries whose folder is gone from the mount.
+        try:
+            ghosts = _ghost_names(client, broken_torrent)
+        except Exception as e:
+            logger.debug(f'[DebridRepair] ghost check failed: {e}')
+            ghosts = set()
         for e in broken_torrent:
-            if e.get('failure_reason') == 'missing_provider_link':
-                folder = _strip_media_ext((e.get('entry_name') or '').strip())
-                e['is_ghost'] = folder not in mount_names
-            else:
-                e['is_ghost'] = False
+            e['is_ghost'] = (e.get('entry_name') or '').strip() in ghosts
 
         logger.info(f'[DebridRepair] fetch_broken_items: {len(broken_torrent)} broken torrent entries')
         return broken_torrent
@@ -139,15 +138,16 @@ def fetch_broken_items() -> list:
         return []
 
 
-def get_health_summary() -> dict:
-    """Health-state counts for Clyde's torrent entries (unchecked ones as unknown)."""
+def get_health_summary():
+    """Health-state counts for Clyde's torrent entries (unchecked ones as unknown);
+    None when the mount didn't answer."""
     try:
         if not _backend_enabled():
             return {}
         from usenet.repair_engine import health_listing
         entries = health_listing(_client())
         if entries is None:
-            return {}
+            return None
         counts: dict = {}
         # Clyde's torrents only: other apps' on the same account aren't counted.
         for e in only_clydes(entries):
@@ -158,7 +158,7 @@ def get_health_summary() -> dict:
         return counts
     except Exception as e:
         logger.debug(f'[DebridRepair] get_health_summary error: {e}')
-        return {}
+        return None
 
 # ---------------------------------------------------------------------------
 # DB lookup — same strategies as usenet repair_engine lines 291-380
@@ -345,9 +345,7 @@ def delete_ghost_health_records() -> dict:
     """Delete cli_mount health records for ghost entries.
 
     A ghost is a broken (missing_provider_link) torrent entry whose folder does NOT
-    exist in the cli_mount mount. Detection uses the browse API — it only returns
-    entries that actually exist in the mount, so any broken entry whose name is absent
-    from browse results is a ghost.
+    exist in the mount (see _ghost_names).
 
     Returns dict: {deleted, skipped, errors}
     """
@@ -357,7 +355,7 @@ def delete_ghost_health_records() -> dict:
 
     # Fetch all broken missing_provider_link torrent entries from health API
     try:
-        all_entries = client.list_repair_health(timeout=60)
+        all_entries = client.list_repair_health(timeout=60, status='broken')
         if all_entries is None:
             logger.warning('[DebridRepair] ghost cleanup: health API call failed')
             return {'deleted': 0, 'skipped': 0, 'errors': 0}
@@ -375,14 +373,10 @@ def delete_ghost_health_records() -> dict:
     if not broken:
         return {'deleted': 0, 'skipped': 0, 'errors': 0}
 
-    # Build set of names that exist in the mount via the browse API.
-    # The browse API only returns entries whose folder exists in the mount,
-    # so any broken entry absent from this set is a ghost.
     try:
-        mount_names = _mount_entry_names(client)
-        logger.debug(f'[DebridRepair] ghost cleanup: {len(mount_names)} entries in mount')
+        ghosts = _ghost_names(client, broken)
     except Exception as e:
-        logger.warning(f'[DebridRepair] ghost cleanup: failed to fetch browse list: {e}')
+        logger.warning(f'[DebridRepair] ghost cleanup: failed to check the mount: {e}')
         return {'deleted': 0, 'skipped': 0, 'errors': 0}
 
     deleted = skipped = errors = 0
@@ -390,7 +384,7 @@ def delete_ghost_health_records() -> dict:
         name = (entry.get('entry_name') or '').strip()
         if not name:
             continue
-        if _strip_media_ext(name) in mount_names:
+        if name not in ghosts:
             logger.debug(f'[DebridRepair] ghost cleanup: in mount, skipping {name!r}')
             skipped += 1
             continue

@@ -617,7 +617,12 @@ class BuiltinClient(UnsupportedFeaturesMixin):
         return next((j for j in self._debrid_jobs() if (j.get('hash') or '').lower() == h or j.get('id') == info_hash),
                     None)
 
-    def iter_mount_torrents(self, page_size: int = 500, timeout: int = 30):
+    def missing_mount_torrents(self, names) -> set:
+        present = {e['name'] for e in self.iter_mount_torrents()}
+        # No jobs at all = the engine didn't answer: nothing counts as missing.
+        return {n for n in names if n and n not in present} if present else set()
+
+    def iter_mount_torrents(self, page_size: int = 100, timeout: int = 30):
         for j in self._debrid_jobs():
             if _folder(j):
                 yield {'name': _folder(j), 'hash': self._hash(j), 'is_dir': True}
