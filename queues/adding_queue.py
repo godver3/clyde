@@ -832,10 +832,15 @@ class AddingQueue:
                     if _is_nzb_item and _cooldown_wait is not None and cooldown_parked_too_long(item_id):
                         _hours = MAX_COOLDOWN_PARK_SECONDS // 3600
                         logging.warning(f"[AddingQueue] {item_identifier}: its only usable NZBs come from indexers that "
-                                        f"have refused downloads for {_hours} h; moving to Sleeping to rescrape later "
-                                        f"(not blacklisting: a refusing indexer says nothing about the release)")
+                                        f"have refused downloads for {_hours} h; giving up on them for now "
+                                        f"(Sleeping, or back to the collected file for an upgrade; never blacklisted)")
                         unpark_item(item_id)
-                        with state_change_reason(f"only NZBs from indexers refusing downloads for {_hours} h"):
+                        _why = f"only NZBs from indexers refusing downloads for {_hours} h"
+                        if item.get('upgrading') or item.get('upgrading_from') is not None:
+                            # An upgrade must go back to its collected file, never to Sleeping.
+                            self._handle_failed_item(item, _why, queue_manager, is_nzb=_failure_is_nzb)
+                            continue
+                        with state_change_reason(_why):
                             queue_manager.move_to_sleeping(item, "Adding")
                         continue
                     if _is_nzb_item and _cooldown_wait is not None:

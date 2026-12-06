@@ -637,6 +637,17 @@ class TestHybridModeWithCooledNzb(unittest.TestCase):
         self.assertNotIn(46, self.aq._cooldown_since)
         self.assertFalse(self.aq.item_parked_for_cooldown(46))
 
+    def test_parked_upgrade_is_restored_not_slept(self):
+        item, effect = self._only_cooled(48)
+        item['upgrading'] = True
+        item['upgrading_from'] = 'Old.Release.1080p'
+        self.aq._cooldown_since[48] = 1000.0
+        later = 1000.0 + self.aq.MAX_COOLDOWN_PARK_SECONDS + 1
+        with mock.patch.object(self.aq.time, 'monotonic', return_value=later):
+            q, qm = self._run_with_qm(item, effect)
+        qm.move_to_sleeping.assert_not_called()
+        q._handle_failed_item.assert_called_once()
+
     def test_real_attempt_resets_the_parked_run(self):
         self.aq._cooldown_since[47] = 1000.0
         item = {'id': 47, 'title': 'Show', 'type': 'movie', 'state': 'Adding',
