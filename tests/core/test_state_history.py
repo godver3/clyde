@@ -134,3 +134,4 @@ def test_database_page_item_history_endpoint(tmp_path, monkeypatch):
     assert [(h['old_state'], h['new_state']) for h in body['history']] == [('Wanted', 'Scraping'), (None, 'Wanted')]
     assert body['kept_since']
     assert empty.get_json()['history'] == []
+    assert body['grabs'] == [] and empty.get_json()['grabs'] == []

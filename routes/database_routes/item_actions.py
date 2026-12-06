@@ -199,11 +199,17 @@ def _find_rescrape_candidates(ms_item_id, item_type, season_number=None, episode
 @database_bp.route('/item_history/<int:item_id>', methods=['GET'])
 @non_requester_required
 def item_history(item_id):
-    """The item's state changes, newest first (database/state_history.py)."""
+    """The item's state changes and grabs (with why each release won), newest first."""
     from database.state_history import item_history as _item_history, history_started_at
+    from database.scraper_grabs import get_item_grabs
     try:
+        try:
+            grabs = get_item_grabs(item_id)
+        except Exception as e:
+            logging.warning(f"Reading grabs of item {item_id} failed: {e}")
+            grabs = []
         return jsonify({'success': True, 'item_id': item_id, 'history': _item_history(item_id),
-                        'kept_since': history_started_at()})
+                        'kept_since': history_started_at(), 'grabs': grabs})
     except Exception as e:
         logging.error(f"Reading state history of item {item_id} failed: {e}", exc_info=True)
         return jsonify({'success': False, 'error': 'Could not read the item history'}), 500

@@ -1488,6 +1488,8 @@ class ScrapingQueue:
                             return True
 
                         logging.info(f"Moving {item_identifier} to Adding queue with {len(filtered_results)} results")
+                        from database.scraper_grabs import note_scrape
+                        note_scrape(item_to_process.get('id'), filtered_results, filtered_out_results)
                         try:
                             queue_manager.move_to_adding(item_to_process, "Scraping", best_result['title'], filtered_results)
                             self.reset_not_wanted_check(item_to_process['id'])
