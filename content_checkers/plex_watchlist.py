@@ -198,6 +198,31 @@ def get_show_status(imdb_id: str) -> str:
     status = str(stored_status or '').strip().lower()
     return 'ended' if status in _ENDED_SHOW_STATUSES else status
 
+def _uncollected_aired_episodes(imdb_id: str):
+    """Aired regular-season episodes (battery) minus the ones with a collected row here.
+
+    None when the battery has no episode list for the show. Counts, not pairs: a show kept
+    in another episode order numbers its rows differently, and erring toward "not complete"
+    only keeps the show on the watchlist.
+    """
+    aired = DirectAPI.get_aired_episode_count(imdb_id)
+    if aired is None:
+        return None
+    from database.core import get_db_connection
+    conn = get_db_connection()
+    try:
+        row = conn.execute(
+            "SELECT COUNT(*) FROM (SELECT DISTINCT season_number, episode_number FROM media_items "
+            "WHERE imdb_id = ? AND type = 'episode' AND season_number > 0 "
+            "AND state IN ('Collected', 'Upgrading'))", (imdb_id,)).fetchone()
+        collected = int(row[0]) if row else 0
+    except Exception as e:
+        logging.warning(f"Could not count collected episodes for {imdb_id}: {e}")
+        return None
+    finally:
+        conn.close()
+    return max(0, aired - collected)
+
 def should_remove_from_watchlist(imdb_id: str, media_type: str, item_state: str = None,
                                  keep_series: bool = False) -> Tuple[bool, str]:
     """Shared rule for taking a collected title off a Plex watchlist.
@@ -206,7 +231,8 @@ def should_remove_from_watchlist(imdb_id: str, media_type: str, item_state: str 
     they cannot disagree. Returns (remove, reason).
     - Movies: only when every wanted version is collected ('Collected'), not 'Partial'.
     - Shows: never with keep_series; otherwise only once the show has ended, so an ongoing
-      show stays on the watchlist and keeps feeding new episodes.
+      show stays on the watchlist and keeps feeding new episodes, and every aired episode
+      has a collected copy, so missing or failed episodes keep being wanted.
     """
     if item_state is None:
         item_state = get_media_item_presence_overall(imdb_id=imdb_id)
@@ -218,6 +244,14 @@ def should_remove_from_watchlist(imdb_id: str, media_type: str, item_state: str 
         status = get_show_status(imdb_id)
         if status != 'ended':
             return False, f"show not ended (status: {status or 'unknown'})"
+        # Ended is not enough: one collected episode used to take the whole show off the
+        # watchlist, and episodes that were never added (or failed) were then never wanted
+        # again. Remove only when every aired episode has a collected copy.
+        missing = _uncollected_aired_episodes(imdb_id)
+        if missing is None:
+            return False, 'ended, but its aired episode list is unknown'
+        if missing:
+            return False, f'ended, but {missing} aired episode(s) not collected yet'
         return True, 'collected and ended'
     if item_state != 'Collected':
         return False, f'not fully collected ({item_state})'

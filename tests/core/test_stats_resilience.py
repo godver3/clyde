@@ -210,7 +210,9 @@ class TestBrokenSplit(unittest.TestCase):
                     raise exc
                 return entries if status_code == 200 else None
         status_code = status
-        with mock.patch('usenet.get_usenet_client', return_value=_Client()):
+        # No repair engines here: the raw split is what's under test.
+        with mock.patch('routes.debrid_manager.repair.health_counts', return_value=({}, [])), \
+                mock.patch('usenet.get_usenet_client', return_value=_Client()):
             return st._fetch_climount_broken_split(total)
 
     def test_splits_by_protocol(self):
@@ -223,6 +225,31 @@ class TestBrokenSplit(unittest.TestCase):
     def test_failure_falls_back_to_unlabelled_total(self):
         self.assertEqual(self._split(7, status=404), (7, None))
         self.assertEqual(self._split(7, exc=ConnectionError()), (7, None))
+
+
+class TestBrokenMatchesRepairManager(unittest.TestCase):
+    """Home's Broken pill counts the way Repair Manager does."""
+
+    def _split(self, health, raw_entries=()):
+        class _Client:
+            def list_repair_health(self, timeout=60, status=''):
+                return list(raw_entries)
+        with mock.patch('routes.debrid_manager.repair.health_counts', return_value=(health, [])), \
+                mock.patch('usenet.get_usenet_client', return_value=_Client()):
+            return st._fetch_climount_broken_split(12)
+
+    def test_uses_repair_manager_counts(self):
+        # Raw: 2 NZB + 10 debrid; Repair Manager hides junk/dead pack extras.
+        raw = [{'protocol': 'nzb'}] * 2 + [{'protocol': 'torrent'}] * 10
+        self.assertEqual(self._split({'usenet': {'broken': 2}, 'debrid': {'broken': 4}}, raw), (2, 4))
+
+    def test_usenet_only(self):
+        self.assertEqual(self._split({'usenet': {'broken': 3}}), (3, None))
+
+    def test_falls_back_to_raw_split_without_counts(self):
+        raw = [{'protocol': 'nzb'}] * 2 + [{'protocol': 'torrent'}] * 10
+        self.assertEqual(self._split({}, raw), (2, 10))
+        self.assertEqual(self._split({'usenet': {}, 'debrid': {'broken': 1}}, raw), (2, 10))
 
 
 if __name__ == '__main__':
