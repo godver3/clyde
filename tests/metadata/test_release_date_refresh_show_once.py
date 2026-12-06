@@ -89,6 +89,20 @@ class RefreshReadsShowOnceTests(unittest.TestCase):
         self.assertEqual(self.writes[100][0], 'Unknown')
         self.assertEqual(self.writes[100][2], '21:00')
 
+    def test_dateless_episode_stays_unreleased(self):
+        # It used to be set to Wanted, and the Wanted queue moved it straight back:
+        # every dateless episode bounced Unreleased -> Wanted -> Unreleased per refresh.
+        self.items = [_episode(100, 'tt2', 3, 1)]
+        md.refresh_release_dates()
+        self.assertEqual(self.writes[100][:2], ('Unknown', 'Unreleased'))
+
+    def test_dateless_early_release_or_magnet_assign_goes_to_wanted(self):
+        self.items = [dict(_episode(100, 'tt2', 3, 1), early_release=True),
+                      dict(_episode(101, 'tt2', 3, 1), content_source='Magnet_Assigner')]
+        md.refresh_release_dates()
+        self.assertEqual(self.writes[100][1], 'Wanted')
+        self.assertEqual(self.writes[101][1], 'Wanted')
+
     def test_db_writes_come_from_one_thread(self):
         # Concurrent writers made SQLite report 'database is locked' on every startup.
         md.refresh_release_dates()

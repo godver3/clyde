@@ -1775,8 +1775,17 @@ def refresh_release_dates(force_bypass_cache: bool = False):
 
                 new_state = item_dict['state']
                 if new_release_date == "Unknown" or new_release_date is None:
-                    new_state = "Wanted"
-                    logging.info("Release date is Unknown, setting state to Wanted")
+                    # Same rule as the Wanted queue (and _movie_refresh_state): with no
+                    # date only an early release or a manual magnet assign is scraped.
+                    # Setting the rest to Wanted bounced every dateless episode
+                    # Unreleased -> Wanted -> Unreleased on each refresh.
+                    if item_dict.get('early_release', False) or item_dict.get('content_source') == 'Magnet_Assigner':
+                        new_state = "Wanted"
+                        logging.info("Release date is Unknown, but the episode is an early release or "
+                                     "magnet-assigned: setting state to Wanted")
+                    else:
+                        new_state = "Unreleased"
+                        logging.info("Release date is Unknown, setting state to Unreleased")
                 else:
                     try:
                         release_date_dt = datetime.strptime(new_release_date, "%Y-%m-%d").date()
