@@ -10,11 +10,15 @@ switch it to another order (database/show_overrides.py, episode_order):
 seasons_in_show_order() is applied wherever cli_battery stores a show's
 seasons, so every refresh keeps the chosen order.
 """
+import json
+import os
+import sqlite3
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timezone
-from typing import Optional
+from datetime import datetime, timedelta, timezone
+from typing import Optional, Tuple
+from urllib.parse import quote
 
 from .logger_config import logger
 
@@ -41,8 +45,16 @@ def show_episode_order(imdb_id: Optional[str]) -> Optional[str]:
 def fetch_seasons_for_order(imdb_id: str, order: Optional[str]) -> Optional[dict]:
     """Seasons/episodes (specials included) in the given order; None if unavailable.
 
-    The default order is whatever the active metadata client returns.
+    The default order is whatever the active metadata client returns. A
+    successful fetch is also stored (save_ordering) for seasons_for_order().
     """
+    seasons = _fetch_seasons_for_order(imdb_id, order)
+    if seasons:
+        save_ordering(imdb_id, order, seasons)
+    return seasons
+
+
+def _fetch_seasons_for_order(imdb_id: str, order: Optional[str]) -> Optional[dict]:
     from . import tvdb_client, trakt_client
     if is_default_order(order):
         client = tvdb_client if tvdb_client.is_available() else trakt_client
@@ -58,6 +70,142 @@ def fetch_seasons_for_order(imdb_id: str, order: Optional[str]) -> Optional[dict
         from .tmdb_episode_groups import get_seasons_for_episode_group
         return get_seasons_for_episode_group(value)
     logger.warning(f"Unknown episode order {order!r} for {imdb_id}")
+    return None
+
+
+# ─── Stored orders ───────────────────────────────────────────────────────────
+#
+# Every order fetched is kept in cli_battery's episode_orderings table, one row
+# per episode with its IDs, so it survives restarts and orders can be joined by
+# episode. Raw sqlite3 on purpose: fetches run inside battery's thread-scoped
+# SQLAlchemy session, and a nested managed_session() would close it.
+
+STORED_ORDER_MAX_AGE = timedelta(hours=1)   # as fresh as the in-memory caches before it
+_WRITE_TIMEOUT = 5
+
+
+def ordering_key(order: Optional[str]) -> str:
+    """The stored name of an order. The default order depends on the client
+    that fetched it, so it's stored per client."""
+    if is_default_order(order):
+        from . import tvdb_client
+        return 'tvdb:default' if tvdb_client.is_available() else 'trakt:default'
+    return order
+
+
+def _battery_db_path() -> str:
+    return os.path.join(os.environ.get('USER_DB_CONTENT', '/user/db_content'), 'cli_battery.db')
+
+
+def _utcnow() -> datetime:
+    return datetime.now(timezone.utc).replace(tzinfo=None)
+
+
+def _id_text(value) -> Optional[str]:
+    return str(value) if value not in (None, '') else None
+
+
+def save_ordering(imdb_id: str, order: Optional[str], seasons: dict) -> bool:
+    """Replace the stored episodes of one order of a show; False if not stored."""
+    if not imdb_id or not isinstance(seasons, dict):
+        return False
+    key = ordering_key(order)
+    now = _utcnow().isoformat(sep=' ')
+    rows = []
+    for s_num, s_data in seasons.items():
+        try:
+            s_num = int(s_num)
+        except (TypeError, ValueError):
+            continue
+        if not isinstance(s_data, dict):
+            continue
+        for e_num, ep in (s_data.get('episodes') or {}).items():
+            try:
+                e_num = int(e_num)
+            except (TypeError, ValueError):
+                continue
+            if not isinstance(ep, dict):
+                continue
+            rows.append((imdb_id, key, s_num, e_num, _id_text(ep.get('tvdb_id')), _id_text(ep.get('tmdb_id')),
+                         json.dumps(ep, default=str), now))
+    if not rows:
+        return False
+    path = _battery_db_path()
+    if not os.path.exists(path):
+        return False
+    try:
+        conn = sqlite3.connect(path, timeout=_WRITE_TIMEOUT)
+    except sqlite3.Error as e:
+        logger.debug(f"Could not open battery database to store order {key} for {imdb_id}: {e}")
+        return False
+    try:
+        with conn:
+            conn.execute('DELETE FROM episode_orderings WHERE imdb_id = ? AND ordering = ?', (imdb_id, key))
+            conn.executemany(
+                'INSERT INTO episode_orderings (imdb_id, ordering, season_number, episode_number, '
+                'tvdb_id, tmdb_id, data, fetched_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)', rows)
+        return True
+    except sqlite3.Error as e:
+        # Busy or not migrated yet: the order is simply fetched again next time
+        logger.debug(f"Could not store order {key} for {imdb_id}: {e}")
+        return False
+    finally:
+        conn.close()
+
+
+def stored_ordering(imdb_id: str, order: Optional[str]) -> Optional[Tuple[dict, datetime]]:
+    """(seasons, fetched at UTC) of the stored order, shaped as a fetch returns
+    it; None if not stored. Only reads the database."""
+    path = _battery_db_path()
+    if not imdb_id or not os.path.exists(path):
+        return None
+    key = ordering_key(order)
+    try:
+        conn = sqlite3.connect(f'file:{quote(path)}?mode=ro', uri=True, timeout=10)
+    except sqlite3.Error:
+        return None
+    try:
+        rows = conn.execute(
+            'SELECT season_number, episode_number, data, fetched_at FROM episode_orderings '
+            'WHERE imdb_id = ? AND ordering = ? ORDER BY season_number, episode_number', (imdb_id, key)).fetchall()
+    except sqlite3.Error as e:
+        logger.debug(f"Could not read stored order {key} for {imdb_id}: {e}")
+        return None
+    finally:
+        conn.close()
+    if not rows:
+        return None
+    seasons: dict = {}
+    for s_num, e_num, data, _ in rows:
+        try:
+            ep = json.loads(data)
+        except (TypeError, ValueError):
+            continue
+        seasons.setdefault(s_num, {'episodes': {}})['episodes'][e_num] = ep
+    for season in seasons.values():
+        season['episode_count'] = len(season['episodes'])
+    fetched_at = min(datetime.fromisoformat(str(r[3])) for r in rows)
+    return seasons, fetched_at
+
+
+def seasons_for_order(imdb_id: str, order: Optional[str],
+                      max_age: timedelta = STORED_ORDER_MAX_AGE) -> Optional[dict]:
+    """An order's seasons: the stored copy if younger than max_age, else a
+    fresh fetch, else the stored copy whatever its age (TVDB or TMDB down)."""
+    stored = stored_ordering(imdb_id, order)
+    if stored and _utcnow() - stored[1] < max_age:
+        return stored[0]
+    try:
+        seasons = fetch_seasons_for_order(imdb_id, order)
+    except Exception as e:
+        logger.warning(f"Fetching episode order {order} for {imdb_id} failed: {e}")
+        seasons = None
+    if seasons:
+        return seasons
+    if stored:
+        logger.info(f"Episode order {order} for {imdb_id} could not be fetched; "
+                    f"using the copy stored {stored[1]:%Y-%m-%d %H:%M} UTC")
+        return stored[0]
     return None
 
 
@@ -130,7 +278,7 @@ def _aired_episode_count(imdb_id: str, order: str) -> Optional[int]:
         return hit[1]
     today = datetime.now(timezone.utc).date().isoformat()
     try:
-        seasons = fetch_seasons_for_order(imdb_id, order)
+        seasons = seasons_for_order(imdb_id, order)
     except Exception as e:
         logger.warning(f"Could not count episodes of order {order} for {imdb_id}: {e}")
         return None
