@@ -390,19 +390,25 @@ def _write_toggles_file(overrides: Dict[str, bool]):
     os.replace(tmp, path)
 
 
-# Tasks merged into one: the new task is on unless every old one was switched off.
+# Tasks merged into one: new name -> (the old task whose saved on/off it keeps,
+# old tasks whose saved value is dropped). "Repair broken files" took over the
+# 6-hourly debrid repair; the old usenet scan was a 30-day full scan, and usenet
+# files the mount reports broken are sent back by "Watch usenet downloads"
+# anyway. So someone who switched debrid repairs off (a debrid account shared
+# with other apps) keeps them off, whatever the old usenet scan was set to.
 RENAMED_TASKS = {
-    'task_repair_broken_files': ('task_repair_broken_nzbs', 'task_repair_broken_debrids'),
+    'task_repair_broken_files': ('task_repair_broken_debrids', ('task_repair_broken_nzbs',)),
 }
 
 
 def carry_renamed(toggles: Dict[str, bool]) -> Dict[str, bool]:
-    """Move saved on/off values of merged tasks to the new name (in place). A
-    missing old value counts as on, the default."""
-    for new, olds in RENAMED_TASKS.items():
-        found = [bool(toggles.pop(old)) for old in olds if old in toggles]
-        if found and new not in toggles:
-            toggles[new] = any(found) or len(found) < len(olds)
+    """Move saved on/off values of merged tasks to the new name (in place)."""
+    for new, (carried, dropped) in RENAMED_TASKS.items():
+        for old in dropped:
+            toggles.pop(old, None)
+        if carried in toggles:
+            value = bool(toggles.pop(carried))
+            toggles.setdefault(new, value)
     return toggles
 
 

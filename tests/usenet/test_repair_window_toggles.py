@@ -66,6 +66,8 @@ def test_user_who_switched_the_scan_off_keeps_it_off(db):
     ({NZB: False, DEBRID: False}, False),
     ({NZB: False}, True),  # the debrid task was still on (its default)
     ({DEBRID: True, NZB: False}, True),
+    ({DEBRID: False}, False),  # debrid repairs switched off (shared account) stay off
+    ({DEBRID: False, NZB: True}, False),
 ])
 def test_old_task_switches_carry_over_to_the_merged_task(db, old, merged):
     task_registry._write_toggles_file(dict(old))
