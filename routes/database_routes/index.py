@@ -370,6 +370,13 @@ def index():
                     if column == 'state' and value == 'ghostlisted':
                         filter_where_clauses.append('ghostlisted = TRUE')
                         clause_added_in_this_iteration = True
+                    # Rows the metadata source has since renumbered (database/episode_identity.py)
+                    elif column == 'state' and value == 'renumbered':
+                        from database.episode_identity import renumbered_rows
+                        renumbered_ids = [r['id'] for r in renumbered_rows()] or [-1]
+                        filter_where_clauses.append(f"id IN ({','.join('?' * len(renumbered_ids))})")
+                        filter_params.extend(renumbered_ids)
+                        clause_added_in_this_iteration = True
                     # Special handling for all_blacklisted state filter
                     elif column == 'state' and value == 'all_blacklisted':
                         # One subquery in the page query (a NOT EXISTS over the item's other

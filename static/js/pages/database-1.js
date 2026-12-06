@@ -159,6 +159,7 @@ const DB_STATE_LABELS = {
     'Final_Check': 'Final Scrape',
     'ghostlisted': 'Ghostlisted',
     'all_blacklisted': 'All Versions Blacklisted',
+    'renumbered': 'Renumbered',
 };
 
 // One cell's text, escaped. Titles and file names come from indexers.
@@ -413,6 +414,8 @@ document.addEventListener('DOMContentLoaded', function() {
                         displayVal = 'Ghostlisted';
                     } else if (column === 'state' && val === 'all_blacklisted') {
                         displayVal = 'All Versions Blacklisted';
+                    } else if (column === 'state' && val === 'renumbered') {
+                        displayVal = 'Renumbered';
                     }
                     const option = document.createElement('option');
                     option.value = val;

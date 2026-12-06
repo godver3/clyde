@@ -390,7 +390,7 @@
                 </tr>
             </thead>
             {#- Whitespace-trimmed: indentation here used to be most of each row's bytes. -#}
-            {%- set state_labels = {'Final_Check': 'Final Scrape', 'ghostlisted': 'Ghostlisted', 'all_blacklisted': 'All Versions Blacklisted'} -%}
+            {%- set state_labels = {'Final_Check': 'Final Scrape', 'ghostlisted': 'Ghostlisted', 'all_blacklisted': 'All Versions Blacklisted', 'renumbered': 'Renumbered'} -%}
             {%- set state_cls = {'Collected': 'db-pill-collected', 'Wanted': 'db-pill-wanted', 'Scraping': 'db-pill-scraping', 'Upgrading': 'db-pill-upgrading', 'Blacklisted': 'db-pill-blacklisted', 'Checking': 'db-pill-checking', 'Sleeping': 'db-pill-sleeping', 'Unreleased': 'db-pill-unreleased'} -%}
             {%- set row_offset = ((current_page | default(1)) - 1) * (per_page | default(250)) -%}
             <tbody>

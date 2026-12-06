@@ -913,8 +913,9 @@ def verify_database():
 
     # Stable episode IDs for rows that have none yet (database/episode_identity.py)
     try:
-        from .episode_identity import fill_missing_episode_ids
+        from .episode_identity import fill_missing_episode_ids, log_renumbered
         fill_missing_episode_ids()
+        log_renumbered()
     except Exception as e:
         logging.error(f"Error filling episode IDs: {e}")
 

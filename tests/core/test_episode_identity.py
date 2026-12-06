@@ -24,7 +24,7 @@ def dbs(tmp_path, monkeypatch):
     battery.close()
 
     conn = sqlite3.connect(tmp_path / 'media_items.db')
-    conn.execute('''CREATE TABLE media_items (id INTEGER PRIMARY KEY, imdb_id TEXT, type TEXT,
+    conn.execute('''CREATE TABLE media_items (id INTEGER PRIMARY KEY, imdb_id TEXT, title TEXT, state TEXT, type TEXT,
                     season_number INTEGER, episode_number INTEGER, version TEXT)''')
     ensure_episode_identity_columns(conn)
     yield conn
@@ -101,3 +101,46 @@ def test_battery_without_tables_is_a_no_op(tmp_path, monkeypatch):
     ensure_episode_identity_columns(conn)
     assert fill_missing_episode_ids(conn=conn) == 0
     assert [row[1] for row in conn.execute('PRAGMA database_list')] == ['main']
+
+
+def _renumber_in_battery(tmp_path, episode_id, season_id, number):
+    with sqlite3.connect(tmp_path / 'cli_battery.db') as battery:
+        battery.execute('UPDATE episodes SET season_id = ?, episode_number = ? WHERE id = ?',
+                        (season_id, number, episode_id))
+
+
+def test_renumbered_rows_only_after_the_metadata_moves_an_episode(dbs, tmp_path):
+    from database.episode_identity import renumbered_rows
+    dbs.executemany("INSERT INTO media_items (id, imdb_id, type, season_number, episode_number, version) "
+                    "VALUES (?, 'tt1', 'episode', ?, ?, ?)", [(1, 1, 1, '1080p'), (2, 1, 1, '4k'), (3, 1, 2, '1080p')])
+    fill_missing_episode_ids(conn=dbs)
+    assert renumbered_rows(conn=dbs) == []
+
+    # TVDB moves "v102" from S01E02 to S02E05
+    _renumber_in_battery(tmp_path, 101, 11, 5)
+    rows = renumbered_rows(conn=dbs)
+    assert [(r['id'], r['season'], r['episode'], r['now_season'], r['now_episode'], r['matched_by'])
+            for r in rows] == [(3, 1, 2, 2, 5, 'tvdb')]
+    assert renumbered_rows('tt2', conn=dbs) == []
+    assert [r['id'] for r in renumbered_rows('tt1', conn=dbs)] == [3]
+    # Reported only: the row keeps its numbers and its ID
+    assert dbs.execute('SELECT season_number, episode_number, episode_tvdb_id FROM media_items WHERE id = 3'
+                       ).fetchone() == (1, 2, 'v102')
+
+
+def test_renumbered_by_tmdb_id_when_the_row_has_no_tvdb_id(dbs, tmp_path):
+    from database.episode_identity import renumbered_rows
+    dbs.execute("INSERT INTO media_items (id, imdb_id, type, season_number, episode_number, episode_tmdb_id) "
+                "VALUES (1, 'tt1', 'episode', 1, 1, 'm101')")
+    _renumber_in_battery(tmp_path, 100, 11, 7)
+    assert [(r['id'], r['now_season'], r['now_episode'], r['matched_by'])
+            for r in renumbered_rows(conn=dbs)] == [(1, 2, 7, 'tmdb')]
+
+
+def test_an_id_on_two_positions_says_nothing(dbs, tmp_path):
+    from database.episode_identity import renumbered_rows
+    dbs.execute("INSERT INTO media_items (id, imdb_id, type, season_number, episode_number, episode_tvdb_id) "
+                "VALUES (1, 'tt1', 'episode', 1, 1, 'v101')")
+    with sqlite3.connect(tmp_path / 'cli_battery.db') as battery:
+        battery.execute("UPDATE episodes SET tvdb_id = 'v101' WHERE id = 102")
+    assert renumbered_rows(conn=dbs) == []
