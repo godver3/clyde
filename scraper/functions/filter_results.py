@@ -270,6 +270,29 @@ def _episode_words_after_title(parsed_title, target_titles, episode_title):
     return ''
 
 
+def _titled_special_words(parsed_title, target_titles, episode_title):
+    """The special's title after the full show title, for a release that names a
+    special by title alone: 'Sherlock.The.Abominable.Bride.2016.1080p' is S00E09.
+    Stricter than _episode_words_after_title: the added words must be the whole
+    episode title ('Sherlock Uncovered' isn't 'Sherlock Uncovered: The Return'),
+    and a one-word title is too common to say which special it is.
+    Returns the added words, or '' when the release doesn't qualify."""
+    parsed = [w for w in re.split(r'[^a-z0-9]+', parsed_title or '') if w]
+    ep_words = [w for w in re.split(r'[^a-z0-9]+', normalize_title(episode_title or '').lower()) if w]
+    if len(ep_words) < 2:
+        return ''
+    for target in target_titles:
+        tw = [w for w in re.split(r'[^a-z0-9]+', target or '') if w]
+        if not tw or len(parsed) <= len(tw) or parsed[:len(tw)] != tw:
+            continue
+        extra = parsed[len(tw):]
+        # The episode title may repeat the show's name ('Sherlock Uncovered')
+        wanted = ep_words[len(tw):] if ep_words[:len(tw)] == tw else ep_words
+        if wanted and fuzz.token_sort_ratio(' '.join(extra), ' '.join(wanted)) >= 90:
+            return ' '.join(extra)
+    return ''
+
+
 _SUB_SERIES_GENERIC_WORDS = {'series', 'saga', 'arc', 'part', 'season', 'chapter', 'cour', 'volume', 'vol'}
 
 
@@ -505,7 +528,7 @@ def filter_results(
     
     # --- Cache for API fallback results within this filter_results call ---
     _fetched_detailed_seasons_data_cache = None
-    _episode_title_cache = {'loaded': False, 'title': ''}  # the searched episode's title, fetched on first need
+    _episode_title_cache = {'loaded': False, 'title': '', 'aired_year': None}  # the searched episode's title and air year, fetched on first need
     season_title_words = None  # Computed once from the metadata already loaded for the show.
     _absolute_season_counts = None  # full season counts, loaded on the first absolute-numbered batch
     _order_map = False  # aired numbering -> the show's episode order; loaded on the first season pack
@@ -1194,6 +1217,8 @@ def filter_results(
                             eps = ((seasons_data or {}).get(season) or (seasons_data or {}).get(str(season)) or {}).get('episodes') or {}
                             ep = eps.get(episode) or eps.get(str(episode)) or {}
                             _episode_title_cache['title'] = ep.get('title') or ''
+                            aired = str(ep.get('first_aired') or '')[:4]
+                            _episode_title_cache['aired_year'] = int(aired) if aired.isdigit() else None
                     except Exception as ep_err:
                         logging.debug(f"Episode title lookup failed for {imdb_id} S{season}E{episode}: {ep_err}")
                 label_targets = [normalized_query_title]
@@ -1207,6 +1232,34 @@ def filter_results(
                     logging.info(f"Title match: '{original_title}' is '{normalized_query_title}' with the episode label "
                                  f"'{label}' before S{season:02d}E{episode:02d} (similarity was {best_sim:.2f})")
                     best_sim = result_similarity_threshold
+
+            if (best_sim < result_similarity_threshold and is_episode and season == 0 and episode is not None
+                    and normalized_parsed_title and not parsed_info.get('seasons') and not parsed_info.get('episodes')):
+                # A special named by its title alone: 'Sherlock.The.Abominable.Bride.2016'
+                if _episode_title_cache['loaded'] is False:
+                    _episode_title_cache['loaded'] = True
+                    try:
+                        if direct_api is not None and imdb_id:
+                            seasons_data, _ = direct_api.get_show_seasons(imdb_id=imdb_id)
+                            eps = ((seasons_data or {}).get(season) or (seasons_data or {}).get(str(season)) or {}).get('episodes') or {}
+                            ep = eps.get(episode) or eps.get(str(episode)) or {}
+                            _episode_title_cache['title'] = ep.get('title') or ''
+                            aired = str(ep.get('first_aired') or '')[:4]
+                            _episode_title_cache['aired_year'] = int(aired) if aired.isdigit() else None
+                    except Exception as ep_err:
+                        logging.debug(f"Episode title lookup failed for {imdb_id} S{season}E{episode}: {ep_err}")
+                special_words = _titled_special_words(
+                    normalized_parsed_title, [normalized_query_title, *normalized_aliases], _episode_title_cache['title'])
+                aired_year = _episode_title_cache['aired_year']
+                release_years = parsed_info.get('year')
+                release_years = release_years if isinstance(release_years, list) else ([release_years] if release_years else [])
+                year_ok = not release_years or aired_year is None or any(
+                    str(y).isdigit() and abs(int(y) - aired_year) <= 1 for y in release_years)
+                if special_words and year_ok:
+                    logging.info(f"Title match: '{original_title}' names special S00E{episode:02d} "
+                                 f"'{_episode_title_cache['title']}' by its title (similarity was {best_sim:.2f})")
+                    best_sim = result_similarity_threshold
+                    result['titled_special'] = True
 
             if best_sim < result_similarity_threshold:
                 # Log the failure reason including all comparison scores
@@ -2085,6 +2138,9 @@ def filter_results(
                             episode_match = True
                             logging.info(f"Episode matched via original episode number {original_episode} found in title for '{original_title}'")
                     # --- End original episode fallback ---
+
+                    if not episode_match and result.get('titled_special'):
+                        episode_match = True   # named by the special's title, matched above
 
                     if not episode_match and (result.get('pack_for_single_episode') or (
                             torrent_pack_for_episode and is_potential_single_season_pack)):
