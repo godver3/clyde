@@ -631,11 +631,33 @@ def stop_check_pass() -> bool:
     stop.set()
     return True
 
+_listing_cache = {}
+_listing_lock = _threading.Lock()
+LISTING_CACHE_SECONDS = 20
+
+
+def health_listing(client):
+    """Every health entry on a mount (status='all'), shared for up to 20 s by the
+    usenet and debrid counts: on a 11k-job mount one listing takes ~2 s. The rolling
+    scan and repairs read their own fresh lists."""
+    key = (type(client).__name__, getattr(client, 'base_url', None))
+    now = time.monotonic()
+    with _listing_lock:
+        hit = _listing_cache.get(key)
+        if hit and now - hit[0] < LISTING_CACHE_SECONDS:
+            return hit[1]
+    entries = client.list_repair_health(timeout=60, status='all')
+    if entries is not None:
+        with _listing_lock:
+            _listing_cache[key] = (time.monotonic(), entries)
+    return entries
+
+
 def get_health_summary() -> dict:
     """Health-state counts for Clyde's usenet entries (unchecked ones as unknown).
     Other apps' NZBs on the same mount aren't counted."""
     try:
-        entries = _client().list_repair_health(timeout=60, status='all')
+        entries = health_listing(_client())
         if entries is None:
             return {}
         counts: dict = {}

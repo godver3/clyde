@@ -104,7 +104,8 @@ def fetch_broken_items() -> list:
         if not _backend_enabled():
             return []
         client = _client()
-        entries = client.list_repair_health(timeout=60)
+        # Broken records only: listing every job takes seconds on a large mount.
+        entries = client.list_repair_health(timeout=60, status='broken')
         if entries is None:
             return []
         # Other apps' torrents on the same debrid account are never Clyde's to repair.
@@ -114,11 +115,14 @@ def fetch_broken_items() -> list:
             and (e.get('protocol') or '').lower() == 'torrent'
         ])
 
-        # Tag ghosts via browse API — only entries that exist in the mount appear there
-        try:
-            mount_names = _mount_entry_names(client)
-        except Exception:
-            mount_names = set()
+        # Tag ghosts via browse API — only entries that exist in the mount appear there.
+        # Only missing-link entries can be ghosts, and browsing the mount is slow.
+        mount_names = set()
+        if any(e.get('failure_reason') == 'missing_provider_link' for e in broken_torrent):
+            try:
+                mount_names = _mount_entry_names(client)
+            except Exception:
+                mount_names = set()
 
         for e in broken_torrent:
             if e.get('failure_reason') == 'missing_provider_link':
@@ -139,7 +143,8 @@ def get_health_summary() -> dict:
     try:
         if not _backend_enabled():
             return {}
-        entries = _client().list_repair_health(timeout=60, status='all')
+        from usenet.repair_engine import health_listing
+        entries = health_listing(_client())
         if entries is None:
             return {}
         counts: dict = {}
