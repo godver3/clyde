@@ -98,13 +98,21 @@ async function repairsViewBroken(forceOpen) {
             tbody.innerHTML = '<tr><td colspan="5" style="text-align:center;color:#666;padding:20px 12px">Nothing is broken</td></tr>';
             return;
         }
+        const unused = _rpBrokenItems.filter(i => !i.in_library && !i.is_ghost).length;
+        const delAll = document.getElementById('rp-delete-unused-btn');
+        if (delAll) {
+            delAll.style.display = unused ? '' : 'none';
+            document.getElementById('rp-unused-count').textContent = unused ? `(${unused})` : '';
+        }
         tbody.innerHTML = _rpBrokenItems.map((i, idx) => {
             const bg = idx % 2 === 0 ? 'transparent' : 'rgba(128,128,128,0.04)';
             const files = Array.isArray(i.broken_files) ? i.broken_files : [];
             const tip = _esc(files.map(f => (f && f.file_name ? f.file_name : '?') + (f && f.reason ? ' — ' + f.reason : '')).join('\n'));
             const count = i.broken_count || files.length || '?';
             let action;
-            if (i.is_ghost) {
+            if (!i.in_library && !i.is_ghost) {
+                action = `<button onclick="repairsDeleteUnused(${idx}, this)" class="un-btn un-btn-sm" style="color:#ef4444" title="No library item uses this: delete it from the mount${i.protocol === 'debrid' ? ' and your debrid account' : ''}"><i class="fa-solid fa-trash"></i> Delete</button>`;
+            } else if (i.is_ghost) {
                 action = `<button onclick="repairsDeleteGhostSingle(${_jsArg(i.entry_name)}, this)" class="un-btn un-btn-sm" style="color:#f59e0b;border-color:#f59e0b" title="Not on the mount any more: remove its health record"><i class="fa-solid fa-ghost"></i> Delete</button>`;
             } else if (i.readd) {
                 action = `<button onclick="repairsFix(${idx}, this, true)" class="un-btn un-btn-sm" title="The debrid link is missing: add the same torrent again">Re-add</button>`
@@ -115,7 +123,9 @@ async function repairsViewBroken(forceOpen) {
             return `<tr style="border-bottom:1px solid var(--border-color,#2a2a2a);background:${bg};${i.is_ghost ? 'opacity:0.5' : ''}">
                 <td style="padding:8px 12px">${_rpTag(i.protocol)}</td>
                 <td style="padding:8px 12px;font-weight:500;word-break:break-word">${_esc(i.entry_name || '—')}</td>
-                <td style="padding:8px 12px;font-size:12px;color:#aaa">${_esc((i.reason || '—').replace(/_/g, ' '))}</td>
+                <td style="padding:8px 12px;font-size:12px;color:#aaa">${i.in_library || i.is_ghost
+                    ? _esc((i.reason || '—').replace(/_/g, ' '))
+                    : `<span style="color:#ffaa44;cursor:help" title="${_esc('Mount says: ' + (i.reason || 'broken').replace(/_/g, ' '))}">Not in library</span>`}</td>
                 <td style="padding:8px 12px;color:#ff4444;font-weight:600;text-align:right;white-space:nowrap" title="${tip}">${_esc(String(count))}</td>
                 <td style="padding:8px 12px;text-align:center;white-space:nowrap">${action}</td>
             </tr>`;
@@ -171,6 +181,27 @@ async function repairsFix(idx, btn, readd) {
         btn.disabled = false;
         alert('Repair failed: ' + e.message);
     }
+}
+
+// ── broken releases no library item uses ──
+async function repairsDeleteUnused(idx, btn) {
+    const one = idx === null ? null : _rpBrokenItems[idx];
+    const what = one ? `"${one.entry_name}"` : 'every broken release that no library item uses';
+    if (!confirm(`Delete ${what}?\n\nIt is removed from the mount${(!one || one.protocol === 'debrid') ? ' and your debrid account' : ''}. ` +
+                 'Clyde checks again first and keeps anything a library item still uses.')) return;
+    btn.disabled = true;
+    try {
+        const body = one ? {protocol: one.protocol, entry_name: one.entry_name, info_hash: one.info_hash} : {all: true};
+        const d = await (await fetch('/debrid_manager/api/repairs/delete_unused', {
+            method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body),
+        })).json();
+        _rpStatus((d.message || d.error || 'Done') + (d.kept && d.kept.length ? ' — kept: ' + d.kept.join('; ') : ''));
+        repairsViewBroken(true);
+        _rpLoadSummary().catch(() => {});
+        repairsLoadActivity();
+    } catch (e) {
+        alert('Delete failed: ' + e.message);
+    } finally { btn.disabled = false; }
 }
 
 // ── repair now ──

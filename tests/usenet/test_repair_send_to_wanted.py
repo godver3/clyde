@@ -479,3 +479,66 @@ def test_active_files_replace_sends_only_the_playing_episode(db, monkeypatch):
     r = client.post('/debrid_manager/api/active_files/delete', json={'entry_name': 'Breaking.Bad.S05.1080p'})
     assert r.status_code == 409
     assert [db.row(i)['state'] for i in (e14, e16)] == ['Collected', 'Collected']
+
+
+def test_repair_manager_broken_list_and_delete_all_not_in_library(db, monkeypatch):
+    """A dead extra file in a pack whose episodes play is hidden; a broken file an
+    episode plays is shown and never deletable; only leftovers nothing uses are
+    deleted by "Delete all not in library"."""
+    import routes.models as models
+    from flask import Flask
+    from routes.debrid_manager_routes import debrid_manager_bp
+    from routes.debrid_manager import repair as rp
+    from usenet import debrid_repair_engine as eng
+    from database.core import get_db_connection
+    monkeypatch.setattr(models, 'is_user_system_enabled', lambda: False)
+    pack_hash = '6643f623b8ef54d91bcc9a64a4c930cb9f46ab73'
+    pack = dict(TORRENT_ROW, debrid_folder_name='The.Office.S04.1080p')
+    db.add(**dict(pack, episode_number=1, filled_by_file='S04E01.mkv'))
+    db.add(**dict(pack, episode_number=2, filled_by_file='S04E02.mkv'))
+    conn = get_db_connection()
+    conn.execute("INSERT INTO torrent_additions (torrent_hash, trigger_source, rationale, item_data) "
+                 "VALUES (?, 'queue_add', 'r', '{}')", (OTHER_HASH,))  # a Clyde leftover
+    conn.commit()
+    conn.close()
+
+    def broken(name, h, file_name):
+        return {'entry_name': name, 'info_hash': h, 'protocol': 'torrent', 'status': 'broken',
+                'failure_reason': 'hoster_unavailable',
+                'broken_files': [{'file_name': file_name, 'info_hash': h, 'reason': 'hoster_unavailable'}]}
+    listing = [
+        broken('The.Office.S04.1080p', pack_hash, 'S04E09.Extras.mkv'),   # nobody plays it; pack works
+        broken('The.Office.S04.1080p', pack_hash, 'S04E02.mkv'),          # an episode plays it
+        broken('Ted.Lasso.S01.1080p', OTHER_HASH, 'Ted.Lasso.S01E04.mkv'),  # leftover
+    ]
+    deleted = []
+
+    class Engine:
+        @staticmethod
+        def fetch_broken_items():
+            return [dict(e) for e in listing]
+
+        @staticmethod
+        def get_health_summary():
+            return {'healthy': 10, 'broken': 2}
+    monkeypatch.setattr(rp, '_engines', lambda: [('debrid', Engine)])
+    monkeypatch.setattr(eng, '_delete_from_climount', lambda h, name='': deleted.append(h) or True)
+    app = Flask(__name__)
+    app.register_blueprint(debrid_manager_bp, url_prefix='/debrid_manager')
+    client = app.test_client()
+
+    items = client.get('/debrid_manager/api/repairs/broken').get_json()['items']
+    assert [(i['entry_name'], i['file_name'] or i['broken_files'][0]['file_name'], i['in_library']) for i in items] == [
+        ('The.Office.S04.1080p', 'S04E02.mkv', True),
+        ('Ted.Lasso.S01.1080p', 'Ted.Lasso.S01E04.mkv', False),
+    ]
+    # Same rule in the counts: the pack with the dead extra file isn't counted twice as broken.
+    assert client.get('/debrid_manager/api/repairs/summary').get_json()['health']['debrid'] == {'healthy': 10, 'broken': 2}
+
+    # A pack with working episodes is never deleted, even when asked for directly.
+    r = client.post('/debrid_manager/api/repairs/delete_unused',
+                    json={'protocol': 'debrid', 'entry_name': 'The.Office.S04.1080p', 'info_hash': pack_hash})
+    assert r.get_json()['deleted'] == 0 and deleted == []
+
+    r = client.post('/debrid_manager/api/repairs/delete_unused', json={'all': True}).get_json()
+    assert r['deleted'] == 1 and deleted == [OTHER_HASH]

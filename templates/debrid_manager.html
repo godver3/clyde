@@ -771,8 +771,11 @@
             </div>
 
             <div id="rp-broken-list" style="display:none;margin-bottom:20px">
-                <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:12px">
+                <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:12px;gap:10px;flex-wrap:wrap">
                     <div class="un-title">Currently Broken</div>
+                    <button id="rp-delete-unused-btn" onclick="repairsDeleteUnused(null, this)" class="un-btn un-btn-sm" style="display:none;margin-left:auto" title="Delete every broken release here that no library item uses, from the mount and your debrid account">
+                        <i class="fa-solid fa-trash" style="color:#ef4444"></i> Delete all not in library <span id="rp-unused-count"></span>
+                    </button>
                     <button onclick="document.getElementById('rp-broken-list').style.display='none'" style="background:none;border:none;color:var(--text-secondary,#888);cursor:pointer;font-size:20px;line-height:1" aria-label="Close">&times;</button>
                 </div>
                 <table style="width:100%;border-collapse:collapse;font-size:13px">

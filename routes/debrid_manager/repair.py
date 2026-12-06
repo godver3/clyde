@@ -39,6 +39,53 @@ def _engines():
     return found
 
 
+def _in_library(protocol, info_hash, entry_name):
+    """Whether any library item plays this release or waits on it. Fails closed:
+    an unknown answer counts as in the library, so nothing is offered for deletion."""
+    from utilities.repair import rows_waiting_on
+    try:
+        if protocol == 'usenet':
+            from usenet.repair_engine import _count_live_items_for_hash
+            live = _count_live_items_for_hash(info_hash) if info_hash else -1
+            return live != 0 or bool(rows_waiting_on(info_hash))
+        from usenet.debrid_repair_engine import _torrent_sibling_count
+        return _torrent_sibling_count(info_hash, entry_name, set()) > 0
+    except Exception:
+        return True
+
+
+def _only_unused_files(protocol, entry):
+    """True when every broken file of the entry is one no library item plays, while
+    the release itself is still used (a dead extra file in a pack whose episodes
+    play fine). Those aren't shown as broken; the repair clears them on the mount."""
+    try:
+        files = entry.get('broken_files') if isinstance(entry.get('broken_files'), list) else []
+        info_hash = (entry.get('info_hash') or entry.get('hash')
+                     or (files[0].get('info_hash') if files else '') or '')
+        if not info_hash:
+            return False
+        if protocol == 'usenet':
+            from usenet.repair_engine import _resolve_broken_file
+            pinned = _resolve_broken_file(entry, info_hash)
+            return bool(pinned) and pinned[0] == 'unused'
+        from database.core import get_db_connection
+        from usenet.debrid_repair_engine import split_unused_broken_files
+        conn = get_db_connection()
+        try:
+            unused, rest = split_unused_broken_files(conn, info_hash, files)
+        finally:
+            conn.close()
+        return bool(unused) and not rest
+    except Exception:
+        return False
+
+
+def _visible_broken(protocol, engine):
+    """The broken entries Repair Manager shows: Clyde's, minus dead extra files in
+    packs whose episodes play fine."""
+    return [e for e in engine.fetch_broken_items() if not _only_unused_files(protocol, e)]
+
+
 def _broken_row(protocol, entry):
     broken_files = entry.get('broken_files')
     files = broken_files if isinstance(broken_files, list) else []
@@ -46,7 +93,7 @@ def _broken_row(protocol, entry):
                  or (files[0].get('info_hash') if files else '') or '')
     reason = (entry.get('failure_reason') or entry.get('reason')
               or (files[0].get('reason') or files[0].get('failure_reason') if files else '') or '')
-    return {
+    row = {
         'protocol': protocol,
         'entry_name': entry.get('entry_name') or entry.get('name') or entry.get('title') or '',
         'info_hash': info_hash,
@@ -58,6 +105,8 @@ def _broken_row(protocol, entry):
         'is_ghost': entry.get('is_ghost') is True,
         'readd': protocol == 'debrid' and reason in ('missing_provider_link', 'hoster_unavailable'),
     }
+    row['in_library'] = _in_library(protocol, info_hash, row['entry_name'])
+    return row
 
 
 @debrid_manager_bp.route('/api/repairs/summary')
@@ -68,7 +117,19 @@ def repairs_summary():
         health = {}
         for protocol, engine in _engines():
             try:
-                health[protocol] = engine.get_health_summary() or {}
+                counts = dict(engine.get_health_summary() or {})
+                if counts.get('broken'):
+                    # Entries whose only broken files are dead extras in a pack that
+                    # plays fine count as healthy, as on the broken list.
+                    entries = {}
+                    for e in engine.fetch_broken_items():
+                        name = e.get('entry_name') or e.get('name') or ''
+                        entries.setdefault(name, []).append(_only_unused_files(protocol, e))
+                    hidden = sum(1 for flags in entries.values() if flags and all(flags))
+                    hidden = min(hidden, counts['broken'])
+                    counts['broken'] -= hidden
+                    counts['healthy'] = counts.get('healthy', 0) + hidden
+                health[protocol] = counts
             except Exception as e:
                 logging.debug(f'[Repairs] {protocol} health summary failed: {e}')
                 health[protocol] = {}
@@ -85,7 +146,7 @@ def repairs_broken():
         items = []
         for protocol, engine in _engines():
             try:
-                items += [_broken_row(protocol, e) for e in engine.fetch_broken_items()]
+                items += [_broken_row(protocol, e) for e in _visible_broken(protocol, engine)]
             except Exception as e:
                 logging.warning(f'[Repairs] {protocol} broken list failed: {e}')
         return jsonify(success=True, items=items, count=len(items))
@@ -124,6 +185,63 @@ def repairs_fix():
         return jsonify(success=True, result=result)
     except Exception as e:
         logging.error(f'[Repairs] fix error: {e}', exc_info=True)
+        return jsonify(success=False, error=str(e))
+
+
+def _delete_unused(protocol, entry_name, info_hash):
+    """Remove one broken release no library item plays from the mount (and, for
+    debrid, the account). Re-checked here, never trusted from the page."""
+    from utilities.repair import added_by_clyde
+    from database.nzb_repair_activity import log_repair_activity
+    if not info_hash or not added_by_clyde(info_hash, protocol):
+        return False, 'not one of Clyde\'s releases'
+    if _in_library(protocol, info_hash, entry_name):
+        return False, 'a library item still uses it'
+    if protocol == 'usenet':
+        from usenet.repair_engine import _delete_from_provider
+        ok = _delete_from_provider(info_hash, entry_name)
+    else:
+        from usenet.debrid_repair_engine import _delete_torrent_if_unshared
+        ok = _delete_torrent_if_unshared(info_hash, entry_name, set())
+    if ok:
+        log_repair_activity(broken_nzb_id=info_hash if protocol == 'usenet' else f'debrid:{info_hash}',
+                            broken_nzb_title=entry_name, outcome='orphan_removed', triggered_by='manual')
+        logging.info(f'[Repairs] Deleted {protocol} release {entry_name!r}: no library item used it')
+        return True, ''
+    return False, 'the mount did not delete it'
+
+
+@debrid_manager_bp.route('/api/repairs/delete_unused', methods=['POST'])
+@admin_or_admin_token_required
+def repairs_delete_unused():
+    """Delete broken releases no library item plays: one (protocol, entry_name,
+    info_hash) or, with all=true, every one on the broken list."""
+    try:
+        body = request.get_json(silent=True) or {}
+        if body.get('all'):
+            targets = []
+            for protocol, engine in _engines():
+                for e in _visible_broken(protocol, engine):
+                    row = _broken_row(protocol, e)
+                    if not row['in_library'] and not row['is_ghost']:
+                        targets.append((protocol, row['entry_name'], row['info_hash']))
+            targets = list(dict.fromkeys(targets))
+        else:
+            protocol = body.get('protocol')
+            if protocol not in ('usenet', 'debrid'):
+                return jsonify(success=False, error='protocol must be usenet or debrid'), 400
+            targets = [(protocol, (body.get('entry_name') or '').strip(), (body.get('info_hash') or '').strip())]
+        deleted, kept = 0, []
+        for protocol, name, info_hash in targets:
+            ok, why = _delete_unused(protocol, name, info_hash)
+            if ok:
+                deleted += 1
+            else:
+                kept.append(f'{name}: {why}')
+        return jsonify(success=deleted > 0 or not targets, deleted=deleted, kept=kept,
+                       message=f'Deleted {deleted} release(s)' + (f'; kept {len(kept)}' if kept else ''))
+    except Exception as e:
+        logging.error(f'[Repairs] delete unused error: {e}', exc_info=True)
         return jsonify(success=False, error=str(e))
 
 
