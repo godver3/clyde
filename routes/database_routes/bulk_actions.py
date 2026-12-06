@@ -10,7 +10,7 @@ import os
 from datetime import datetime
 from time import sleep
 from utilities.local_library_scan import convert_item_to_symlink
-from database.database_writing import update_media_item, RESET_COLLECTION_STATE_SQL
+from database.database_writing import update_media_item, CLEAR_RELEASE_SQL
 from database.symlink_verification import add_symlinked_file_for_verification
 from ._common import BATCH_SIZE, database_bp, queue_plex_removal_for_item, sync_queues_after_rescrape
 from utilities.paths import safe_realpath
@@ -584,18 +584,7 @@ def bulk_queue_action():
                                    ghostlisted = 0,
                                    sleep_cycles = 0,
                                    wake_count = 0,
-                                   location_on_disk = NULL, 
-                                   original_path_for_symlink = NULL, 
-                                   filled_by_file = NULL,
-                                   filled_by_title = NULL,
-                                   filled_by_magnet = NULL,
-                                   filled_by_torrent_id = NULL,
-                                   debrid_folder_name = NULL,
-                                   scrape_results = NULL,
-                                   nzb_segment_id = NULL,
-                                   real_debrid_original_title = NULL,
-                                   location_basename = NULL,
-                                   {RESET_COLLECTION_STATE_SQL},
+                                   {CLEAR_RELEASE_SQL},
                                    rescrape_original_torrent_title = {rescrape_title_case_final_sql},
                                    original_scraped_torrent_title = NULL,
                                    upgrading_from = NULL,
@@ -611,6 +600,8 @@ def bulk_queue_action():
                         rows_affected_by_update = cursor_rescape_batch.rowcount
 
                         if rows_affected_by_update == len(item_ids_for_update_clause):
+                            from database.state_history import set_reasons
+                            set_reasons(conn_rescape_batch, item_ids_for_update_clause, 'Wanted', 'Database page: rescrape')
                             conn_rescape_batch.commit()
                             total_processed += rows_affected_by_update
                             logging.info(f"Rescrape: Successfully committed DB update for {rows_affected_by_update} items for batch {i//batch_size + 1}.")

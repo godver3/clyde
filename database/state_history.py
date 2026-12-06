@@ -144,6 +144,12 @@ def set_reason(conn, item_id, new_state, reason: Optional[str]) -> None:
         logging.debug(f"Could not record the reason for item {item_id} -> {new_state}: {e}")
 
 
+def set_reasons(conn, item_ids, new_state, reason: Optional[str]) -> None:
+    """set_reason() for each of `item_ids`: for SQL that changes many rows' state."""
+    for item_id in item_ids or ():
+        set_reason(conn, item_id, new_state, reason)
+
+
 def item_history(item_id, limit: int = 200) -> List[Dict[str, Any]]:
     """The item's state changes, newest first."""
     conn = get_db_connection()

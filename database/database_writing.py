@@ -19,7 +19,7 @@ import sqlite3
 # notification (see queue_manager.move_to_collected and local_library_scan.py,
 # which both key off original_collected_at being unset). Interpolate this
 # into each reset UPDATE's SET clause instead of hand-typing the two columns.
-RESET_COLLECTION_STATE_SQL = "collected_at = NULL, original_collected_at = NULL"
+from utilities.release_fields import RESET_COLLECTION_STATE_SQL, RELEASE_FIELDS, CLEAR_RELEASE_SQL  # noqa: F401
 
 # Columns saved for a row's old files when they're about to be replaced; once the
 # replacement is Collected, post_processing.cleanup_files_replaced_by_move_to_wanted

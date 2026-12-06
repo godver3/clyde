@@ -12,7 +12,7 @@ from database.database_reading import get_media_item_by_id
 import os
 from datetime import datetime
 from time import sleep
-from database.database_writing import RESET_COLLECTION_STATE_SQL
+from database.database_writing import CLEAR_RELEASE_SQL
 from ._common import database_bp, queue_plex_removal_for_item, sync_queues_after_rescrape, translate_plex_path_to_local
 
 def rescrape_single_item(item_id):
@@ -99,18 +99,7 @@ def rescrape_single_item(item_id):
         cursor.execute(
             f"""UPDATE media_items
                SET state = 'Wanted',
-                   location_on_disk = NULL,
-                   original_path_for_symlink = NULL,
-                   filled_by_file = NULL,
-                   filled_by_title = NULL,
-                   filled_by_magnet = NULL,
-                   filled_by_torrent_id = NULL,
-                   debrid_folder_name = NULL,
-                   scrape_results = NULL,
-                   nzb_segment_id = NULL,
-                   real_debrid_original_title = NULL,
-                   location_basename = NULL,
-                   {RESET_COLLECTION_STATE_SQL},
+                   {CLEAR_RELEASE_SQL},
                    rescrape_original_torrent_title = ?,
                    original_scraped_torrent_title = NULL,
                    upgrading_from = NULL,
@@ -126,6 +115,8 @@ def rescrape_single_item(item_id):
             conn.rollback()
             return {'success': False, 'error': f'Expected to update 1 row for item {item_id}, DB reported {cursor.rowcount}'}
 
+        from database.state_history import set_reason
+        set_reason(conn, item_id, 'Wanted', 'rescrape requested')
         conn.commit()
         logging.info(f"Rescrape: Successfully reset item {item_id} to Wanted.")
         sync_queues_after_rescrape([item_id])

@@ -1,0 +1,75 @@
+"""Rows sent back to Wanted for a fresh scrape clear every release field
+(utilities/release_fields.py), and each reset is legal SQL on the real schema."""
+import ast
+import re
+import sqlite3
+from pathlib import Path
+
+import database  # noqa: F401  (app import order)
+from utilities.release_fields import CLEAR_RELEASE_SQL, RELEASE_FIELDS
+
+ROOT = Path(__file__).resolve().parent.parent.parent
+RESET_SITES = [
+    'routes/database_routes/bulk_actions.py', 'routes/database_routes/item_actions.py',
+    'utilities/junk_symlink_audit.py', 'routes/debug_routes/duplicates.py',
+    'routes/debug_routes/symlink_convert.py', 'routes/debug_routes/item_actions.py',
+    'routes/debrid_manager/reconcile.py',
+]
+
+
+def _real_schema(tmp_path, monkeypatch):
+    monkeypatch.setenv('USER_DB_CONTENT', str(tmp_path))
+    from database.schema_management import create_tables, migrate_schema
+    create_tables()
+    migrate_schema()
+    conn = sqlite3.connect(tmp_path / 'media_items.db')
+    conn.row_factory = sqlite3.Row
+    return conn
+
+
+def test_release_fields_exist_in_media_items(tmp_path, monkeypatch):
+    conn = _real_schema(tmp_path, monkeypatch)
+    columns = {row[1] for row in conn.execute('PRAGMA table_info(media_items)')}
+    assert set(RELEASE_FIELDS) <= columns
+    conn.execute(f"UPDATE media_items SET state = 'Wanted', {CLEAR_RELEASE_SQL} WHERE id = 1")
+
+
+def test_junk_audit_reset_clears_the_release_and_says_why(tmp_path, monkeypatch):
+    conn = _real_schema(tmp_path, monkeypatch)
+    values = {f: 'old' for f in RELEASE_FIELDS}
+    conn.execute(
+        f"INSERT INTO media_items (id, imdb_id, title, type, state, version, collected_at, {', '.join(values)}) "
+        f"VALUES (1, 'tt1', 'Movie', 'movie', 'Collected', '1080p', '2026-01-01', {', '.join('?' * len(values))})",
+        list(values.values()))
+    from utilities.junk_symlink_audit import reset_item_to_wanted
+    reset_item_to_wanted(conn, 1, 'Old.Release', '1080p')
+    row = conn.execute('SELECT * FROM media_items WHERE id = 1').fetchone()
+    assert row['state'] == 'Wanted'
+    assert all(row[f] is None for f in RELEASE_FIELDS), {f: row[f] for f in RELEASE_FIELDS if row[f] is not None}
+    assert row['collected_at'] is None
+    reason = conn.execute("SELECT reason FROM item_state_history WHERE item_id = 1 AND new_state = 'Wanted'").fetchone()
+    assert reason[0] == 'junk symlink audit: rescrape'
+
+
+def _sql_strings(path):
+    tree = ast.parse((ROOT / path).read_text(encoding='utf-8'))
+    # The pieces of an f-string are Constant nodes too: only whole strings count
+    pieces = {id(v) for node in ast.walk(tree) if isinstance(node, ast.JoinedStr) for v in node.values}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in pieces:
+            yield node.value
+        elif isinstance(node, ast.JoinedStr):
+            yield ''.join(v.value if isinstance(v, ast.Constant) else '{CLEAR_RELEASE_SQL}'
+                          if 'CLEAR_RELEASE_SQL' in ast.unparse(v) else '{x}' for v in node.values)
+
+
+def test_every_fresh_scrape_reset_clears_the_release_once():
+    for path in RESET_SITES:
+        resets = [s for s in _sql_strings(path) if re.search(r"state\s*=\s*'Wanted'", s) and 'UPDATE media_items' in s]
+        assert resets, path
+        for sql in resets:
+            assert '{CLEAR_RELEASE_SQL}' in sql, f"{path}: a Wanted reset without CLEAR_RELEASE_SQL"
+            set_clause = re.split(r'\bWHERE\b', sql.split('SET', 1)[1])[0]
+            columns = [c.split('=')[0].strip() for c in set_clause.split(',') if '=' in c]
+            assert not set(columns) & set(RELEASE_FIELDS), f"{path}: sets a release field CLEAR_RELEASE_SQL clears"
+            assert len(columns) == len(set(columns)), f"{path}: a column set twice"
