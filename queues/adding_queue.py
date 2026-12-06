@@ -21,6 +21,7 @@ from .torrent_processor import (
     NZB_ATTEMPT_MADE_KEY,
 )
 from .media_matcher import MediaMatcher
+from database.state_history import state_change_reason
 from database.torrent_tracking import update_adding_error
 from database.scraper_grabs import record_grab, mark_current_grab, queue_grab_trigger
 from debrid.common import resolve_torrent_title
@@ -1405,7 +1406,8 @@ class AddingQueue:
                     release_date = datetime.strptime(release_date_str, '%Y-%m-%d')
                     if release_date < datetime.now() - timedelta(days=get_setting('Queue', 'adding_failure_blacklist_days', 30)):
                         logging.warning(f"Blacklisting old item {item_identifier} due to adding failure: {error}")
-                        queue_manager.move_to_blacklisted(item, "Adding")
+                        with state_change_reason(f"adding failed on an old item: {error}"):
+                            queue_manager.move_to_blacklisted(item, "Adding")
 
 
                         # Blacklist siblings that actually depended on the same dead
@@ -1430,7 +1432,8 @@ class AddingQueue:
 
                                     related_item_state = candidate.get('state', 'Unknown')
                                     logging.info(f"Blacklisting related episode ID: {candidate.get('id')} ({candidate.get('title')}) from state {related_item_state} — shared dead torrent/job {failed_torrent_id} with primary item failure.")
-                                    queue_manager.move_to_blacklisted(candidate, related_item_state)
+                                    with state_change_reason(f"shares dead torrent/job {failed_torrent_id} with item {item_id}"):
+                                        queue_manager.move_to_blacklisted(candidate, related_item_state)
                                 except Exception as iter_err:
                                     logging.error(f"Error while blacklisting related items for torrent {failed_torrent_id}: {iter_err}")
 
@@ -1449,7 +1452,8 @@ class AddingQueue:
             # --- Default: Move to Sleeping ---
             logging.warning(f"Moving item to Sleeping state due to adding failure: {item_identifier} - {error}")
             self._remove_failed_item_torrent(self._added_torrent_id(item), item_id, is_nzb=is_nzb)
-            queue_manager.move_to_sleeping(item, "Adding")
+            with state_change_reason(f"adding failed: {error}"):
+                queue_manager.move_to_sleeping(item, "Adding")
             # move_to_sleeping handles removal from self.items
 
         except Exception as e:

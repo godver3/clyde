@@ -1,0 +1,108 @@
+"""Every state change is kept in item_state_history (database/state_history.py)."""
+import sqlite3
+
+import pytest
+
+from database.state_history import (caller_reason, ensure_state_history, prune_state_history, set_reason,
+                                    state_change_reason, current_reason)
+
+
+@pytest.fixture
+def conn():
+    conn = sqlite3.connect(':memory:')
+    conn.execute('CREATE TABLE media_items (id INTEGER PRIMARY KEY, state TEXT, version TEXT, title TEXT)')
+    ensure_state_history(conn)
+    ensure_state_history(conn)  # idempotent
+    yield conn
+    conn.close()
+
+
+def _history(conn, item_id=1):
+    return conn.execute('SELECT old_state, new_state, version, reason FROM item_state_history '
+                        'WHERE item_id = ? ORDER BY id', (item_id,)).fetchall()
+
+
+def test_triggers_record_insert_change_and_delete(conn):
+    conn.execute("INSERT INTO media_items (id, state, version) VALUES (1, 'Wanted', '1080p')")
+    conn.execute("UPDATE media_items SET state = 'Scraping' WHERE id = 1")
+    conn.execute("UPDATE media_items SET title = 'x' WHERE id = 1")          # not a state change
+    conn.execute("UPDATE media_items SET state = 'Scraping' WHERE id = 1")   # same state
+    conn.execute("UPDATE media_items SET state = 'Sleeping', version = '4k' WHERE id = 1")
+    conn.execute("DELETE FROM media_items WHERE id = 1")
+    assert _history(conn) == [
+        (None, 'Wanted', '1080p', None),
+        ('Wanted', 'Scraping', '1080p', None),
+        ('Scraping', 'Sleeping', '4k', None),
+        ('Sleeping', 'Deleted', '4k', None),
+    ]
+
+
+def test_bulk_sql_updates_are_recorded_per_row(conn):
+    conn.executemany("INSERT INTO media_items (id, state) VALUES (?, 'Blacklisted')", [(1,), (2,), (3,)])
+    conn.execute("UPDATE media_items SET state = 'Wanted' WHERE state = 'Blacklisted'")
+    assert conn.execute("SELECT COUNT(*) FROM item_state_history WHERE new_state = 'Wanted'").fetchone()[0] == 3
+
+
+def test_reason_goes_on_the_newest_row_once(conn):
+    conn.execute("INSERT INTO media_items (id, state) VALUES (1, 'Scraping')")
+    conn.execute("UPDATE media_items SET state = 'Sleeping' WHERE id = 1")
+    set_reason(conn, 1, 'Sleeping', 'no results; wake 1/3')
+    set_reason(conn, 1, 'Sleeping', 'second reason is ignored')
+    set_reason(conn, 1, 'Wanted', 'wrong state is ignored')
+    assert _history(conn)[-1] == ('Scraping', 'Sleeping', None, 'no results; wake 1/3')
+
+
+def test_set_reason_without_history_table_never_raises():
+    conn = sqlite3.connect(':memory:')
+    set_reason(conn, 1, 'Wanted', 'anything')
+
+
+def test_prune_keeps_recent_rows(conn):
+    conn.execute("INSERT INTO media_items (id, state) VALUES (1, 'Wanted')")
+    conn.execute("INSERT INTO item_state_history (item_id, new_state, changed_at) "
+                 "VALUES (1, 'Old', '2020-01-01T00:00:00.000Z')")
+    assert prune_state_history(90, conn=conn) == 1
+    assert [r[1] for r in _history(conn)] == ['Wanted']
+
+
+def test_state_change_reason_nests_and_resets():
+    assert current_reason() is None
+    with state_change_reason('outer'):
+        with state_change_reason('inner'):
+            assert current_reason() == 'inner'
+        assert current_reason() == 'outer'
+    assert current_reason() is None
+
+
+def test_caller_reason_names_the_calling_function():
+    def some_queue_step():
+        return caller_reason()
+    assert some_queue_step() == 'test_state_history.some_queue_step'
+
+
+def test_update_media_item_state_records_caller_and_reason(tmp_path, monkeypatch):
+    """Against the real schema: the central writer's row carries who and why."""
+    monkeypatch.setenv('USER_DB_CONTENT', str(tmp_path))
+    from database.schema_management import create_tables, migrate_schema
+    from database.database_writing import update_media_item_state
+    from database.state_history import item_history
+    create_tables()
+    migrate_schema()
+    db = sqlite3.connect(tmp_path / 'media_items.db')
+    db.execute("INSERT INTO media_items (id, imdb_id, title, type, state, version) "
+               "VALUES (1, 'tt1', 'Movie', 'movie', 'Scraping', '1080p')")
+    db.commit()
+    db.close()
+
+    def scraping_step():
+        with state_change_reason('no results; wake 1/3'):
+            update_media_item_state(1, 'Sleeping')
+    scraping_step()
+    update_media_item_state(1, 'Wanted', reason='woken')
+
+    history = item_history(1)
+    assert [(h['old_state'], h['new_state']) for h in history] == [
+        ('Sleeping', 'Wanted'), ('Scraping', 'Sleeping'), (None, 'Scraping')]
+    assert history[1]['reason'] == 'test_state_history.scraping_step: no results; wake 1/3'
+    assert history[0]['reason'] == 'test_state_history.test_update_media_item_state_records_caller_and_reason: woken'
+    assert history[2]['reason'] is None

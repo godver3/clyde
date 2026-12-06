@@ -341,7 +341,7 @@ def update_release_date_and_state(
         if conn:
             conn.close()
     
-def update_media_item_state(item_id, state, skip_state_change_hook=False, **kwargs):
+def update_media_item_state(item_id, state, skip_state_change_hook=False, reason=None, **kwargs):
     # The DB write is retried on lock errors; the post-processing hooks
     # (scripts, subtitles, CineSync) are not. They used to run inside the retried
     # function, so a lock error raised from a hook re-ran the write and the hooks.
@@ -358,6 +358,11 @@ def update_media_item_state(item_id, state, skip_state_change_hook=False, **kwar
         'original_filename',
         'debrid_provider',
     ]
+    # Who asked, and why when the caller says: kept with the state change (database/state_history.py)
+    from .state_history import caller_reason, current_reason
+    caller = caller_reason()
+    reason = reason or current_reason()
+    kwargs['_history_reason'] = f"{caller}: {reason}" if caller and reason else (reason or caller)
     written = _write_media_item_state(item_id, state, optional_fields, kwargs)
     if written is None:
         return None
@@ -424,6 +429,9 @@ def _write_media_item_state(item_id, state, optional_fields, kwargs):
 
         # Execute the query
         conn.execute(query, params)
+        if old_state_row and old_state_row['state'] != state:
+            from .state_history import set_reason
+            set_reason(conn, item_id, state, kwargs.get('_history_reason'))
 
         # Get updated item for post-processing (while still in transaction)
         updated_item_row = conn.execute('SELECT * FROM media_items WHERE id = ?', (item_id,)).fetchone()

@@ -286,6 +286,8 @@ def migrate_schema():
             logging.info("Successfully added debrid_folder_name column to media_items table.")
         from .episode_identity import ensure_episode_identity_columns
         ensure_episode_identity_columns(conn)
+        from .state_history import ensure_state_history
+        ensure_state_history(conn)
 
         # ============================================
         # Overlay System Tables
@@ -918,6 +920,11 @@ def verify_database():
         log_renumbered()
     except Exception as e:
         logging.error(f"Error filling episode IDs: {e}")
+    try:
+        from .state_history import prune_state_history
+        prune_state_history()
+    except Exception as e:
+        logging.error(f"Error pruning item state history: {e}")
 
     # Initialize overlay system tables
     try:
