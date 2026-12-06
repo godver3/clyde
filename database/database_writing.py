@@ -28,6 +28,9 @@ REPLACED_FILE_FIELDS = (
     'id', 'imdb_id', 'tmdb_id', 'type', 'title', 'episode_title', 'season_number',
     'episode_number', 'version', 'state', 'location_on_disk', 'original_path_for_symlink',
     'filled_by_torrent_id', 'filled_by_file', 'filled_by_title', 'location_basename',
+    # Torrent rows keep the debrid's own id in filled_by_torrent_id; the hash a mount
+    # reports a broken torrent by is in the magnet (utilities.repair.rows_waiting_on).
+    'filled_by_magnet',
 )
 
 

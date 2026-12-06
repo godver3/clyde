@@ -256,7 +256,7 @@ function _ptUpdateCounts() {
     if (debridSubtabBadge) debridSubtabBadge.textContent = debridTotal || '';
     // Total tab badge = all items across both sub-tabs
     const usenetTotal = _ptInUsenet.length + _ptNotUsenet.length;
-    const grand = DM_MODE === 'climount' ? usenetTotal : debridTotal;
+    const grand = usenetTotal + debridTotal;
     if (tabCount) tabCount.textContent = grand ? grand : '';
     const info = document.getElementById('pt-info-text');
     if (info) info.textContent = grand ? `${grand} item${grand !== 1 ? 's' : ''} in Plex Trash` : '';
@@ -290,7 +290,6 @@ async function loadPlexTrash(force) {
         loading.style.display = 'none';
         content.style.display = '';
         _ptLoaded = true;
-        // Each page shows only its own panel: debrid trash here, usenet trash on cli_mount.
         _ptSwitchSubtab(_ptActiveSubtab);
         // If RD library was not ready, show a notice and auto-refresh in 15s
         const rdBanner = document.getElementById('pt-rd-loading-banner');
@@ -644,13 +643,17 @@ function _ptRenderUsenetGroup(tbodyId, items) {
                     }),
                 });
                 const data = await r.json();
-                if (data.success) {
-                    const methodLabel = data.method === 'rescrape' ? 'Re-scraped & submitted' : 'Re-submitted';
-                    // Update item's nzb_title with new release so Scan All uses the right path
+                if (data.success && data.method === 'wanted') {
+                    // The NZB is gone: the item went back to Wanted and keeps its file until replaced.
+                    btn.textContent = 'Sent to Wanted';
+                    btn.classList.add('dm-pt-action-ok');
+                    showPopup({ type: 'success', title: 'Re-NZB', message: data.message, autoClose: 6000 });
+                    setTimeout(() => { btn.innerHTML = origHtml; btn.classList.remove('dm-pt-action-ok'); btn.disabled = false; }, 4000);
+                } else if (data.success) {
                     if (data.new_release_title) item.nzb_title = data.new_release_title;
                     btn.textContent = 'Done';
                     btn.classList.add('dm-pt-action-ok');
-                    showPopup({ type: 'success', title: 'Re-NZB', message: `${methodLabel} — job ID: ${data.job_id}`, autoClose: 5000 });
+                    showPopup({ type: 'success', title: 'Re-NZB', message: `Re-submitted — job ID: ${data.job_id}`, autoClose: 5000 });
                     // Auto-scan the new path
                     const parentDir = item.file_dir ? item.file_dir.substring(0, item.file_dir.lastIndexOf('/')) : '';
                     const newPath = (parentDir && item.nzb_title) ? `${parentDir}/${item.nzb_title}` : '';

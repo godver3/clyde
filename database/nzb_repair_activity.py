@@ -6,12 +6,6 @@ logger = logging.getLogger(__name__)
 
 _PRUNE_DAYS = 90
 
-# Max repair attempts before giving up (requires manual intervention)
-MAX_REPAIR_ATTEMPTS = 3
-
-# Backoff formula: BASE_BACKOFF_HOURS * 2^(attempts-1), capped at MAX_BACKOFF_HOURS
-BASE_BACKOFF_HOURS = 1
-MAX_BACKOFF_HOURS = 24
 
 
 def create_nzb_repair_activity_table() -> None:
@@ -86,9 +80,11 @@ def log_repair_activity(
     repair_attempts: int = 0,
     next_repair_at=None,
 ) -> None:
-    """outcome: 'replaced' | 'not_found' | 'no_replacement' | 'submission_failed' |
-                'plex_deleted' | 'error' | 'skipped_backoff' | 'skipped_max_attempts' |
-                'skipped_junk_source' | 'cancelled' | 'manual_retry'"""
+    """outcome: 'sent_to_wanted' | 'reinserted' | 'waiting' | 'not_found' | 'orphan_removed' |
+                'ambiguous' | 'unused_file' | 'skipped_junk_source' | 'kept_shared' | 'error'.
+    Rows written before repairs went through Wanted can also hold 'replaced',
+    'no_replacement', 'submission_failed', 'plex_deleted', 'skipped_max_attempts',
+    'manual_retry' or 'cancelled'."""
     try:
         from datetime import datetime as _dt
         now = _dt.utcnow().strftime('%Y-%m-%d %H:%M:%S')
@@ -111,56 +107,6 @@ def log_repair_activity(
         conn.close()
     except Exception as e:
         logger.debug(f"[NZBRepair] log_repair_activity error: {e}")
-
-
-def get_repair_state(broken_nzb_id: str) -> dict:
-    """Return repair state for a broken NZB ID: attempts count, last attempt time, next allowed time."""
-    if not broken_nzb_id:
-        return {'attempts': 0, 'last_repair_at': None, 'next_repair_at': None, 'give_up': False}
-    try:
-        conn = get_db_connection()
-        row = conn.execute(
-            """SELECT repair_attempts, last_repair_at, next_repair_at
-               FROM nzb_repair_activity
-               WHERE broken_nzb_id = ?
-               ORDER BY created_at DESC LIMIT 1""",
-            (broken_nzb_id,),
-        ).fetchone()
-        conn.close()
-        if not row:
-            return {'attempts': 0, 'last_repair_at': None, 'next_repair_at': None, 'give_up': False}
-        attempts = row[0] or 0
-        return {
-            'attempts': attempts,
-            'last_repair_at': row[1],
-            'next_repair_at': row[2],
-            'give_up': attempts >= MAX_REPAIR_ATTEMPTS,
-        }
-    except Exception as e:
-        logger.debug(f"[NZBRepair] get_repair_state error: {e}")
-        return {'attempts': 0, 'last_repair_at': None, 'next_repair_at': None, 'give_up': False}
-
-
-def calculate_next_repair_at(attempts: int) -> str:
-    """Calculate next_repair_at timestamp using exponential backoff."""
-    from datetime import datetime as _dt, timedelta as _td
-    backoff_hours = min(BASE_BACKOFF_HOURS * (2 ** max(0, attempts - 1)), MAX_BACKOFF_HOURS)
-    next_at = _dt.utcnow() + _td(hours=backoff_hours)
-    return next_at.strftime('%Y-%m-%d %H:%M:%S')
-
-
-def is_in_backoff(broken_nzb_id: str) -> bool:
-    """Return True if this broken NZB is still in backoff period (too soon to retry)."""
-    state = get_repair_state(broken_nzb_id)
-    if not state['next_repair_at']:
-        return False
-    try:
-        from datetime import datetime as _dt
-        next_at = _dt.strptime(state['next_repair_at'], '%Y-%m-%d %H:%M:%S')
-        return _dt.utcnow() < next_at
-    except Exception:
-        return False
-
 
 def clear_repair_activity(source: str = None) -> int:
     """
@@ -218,42 +164,21 @@ def get_repair_activity(limit: int = 100, offset: int = 0, outcome: str = None, 
         ).fetchall()
         result = [dict(r) for r in rows]
 
-        # manual_retry hands the item back to the normal scrape pipeline
-        # instead of the repair engine, so there's no follow-up activity row
-        # when it resolves. Enrich with the item's *current* state (computed
-        # live, not stored) so the UI can show whether the retry actually
-        # landed instead of leaving an ambiguous "Retried" forever. Also
-        # applies to skipped_max_attempts rows: the Retry button on an old
-        # row shouldn't stick around once a *later* retry already resolved
-        # the same item — the activity log is append-only, so an old row has
-        # no way to know a subsequent event fixed it.
-        retryable_outcomes = ('manual_retry', 'skipped_max_attempts')
-        retry_item_ids = [r['item_id'] for r in result if r.get('outcome') in retryable_outcomes and r.get('item_id')]
-        if retry_item_ids:
-            placeholders = ','.join('?' * len(retry_item_ids))
-            state_rows = conn.execute(
-                f"SELECT id, state, filled_by_title FROM media_items WHERE id IN ({placeholders})", retry_item_ids
-            ).fetchall()
-            states = {sr[0]: (sr[1], sr[2]) for sr in state_rows}
+        # A sent_to_wanted row is settled by the normal pipeline, not by repair:
+        # read the item's current state so the log can say whether it is still
+        # waiting or which release replaced the broken one.
+        item_ids = [r['item_id'] for r in result if r.get('outcome') == 'sent_to_wanted' and r.get('item_id')]
+        if item_ids:
+            placeholders = ','.join('?' * len(item_ids))
+            states = {sr[0]: (sr[1], sr[2]) for sr in conn.execute(
+                f"SELECT id, state, filled_by_title FROM media_items WHERE id IN ({placeholders})", item_ids
+            ).fetchall()}
             for r in result:
-                if r.get('outcome') in retryable_outcomes and r.get('item_id') in states:
+                if r.get('outcome') == 'sent_to_wanted' and r.get('item_id') in states:
                     state, filled_by_title = states[r['item_id']]
                     r['current_item_state'] = state
-                    # state='Collected' alone doesn't mean this row got fixed —
-                    # the give_up gate never touches DB state, so a
-                    # skipped_max_attempts item can sit at 'Collected' forever
-                    # while still pointing at the exact same dead file. Only
-                    # count it as resolved if the current title actually
-                    # differs from the one that was broken in this row.
-                    broken_title = r.get('broken_nzb_title') or r.get('broken_nzb_id') or ''
                     if state == 'Collected' and filled_by_title:
-                        if filled_by_title != broken_title:
-                            r['current_replacement_title'] = filled_by_title
-                        elif r.get('outcome') == 'manual_retry':
-                            # Send to Wanted finished — even a same-title
-                            # re-collect means the retry landed.
-                            r['current_replacement_title'] = filled_by_title
-                            r['manual_retry_resolved'] = True
+                        r['current_replacement_title'] = filled_by_title
 
         return result, total
     except Exception as e:
@@ -277,22 +202,17 @@ def get_repair_stats(days: int = 30, source: str = None) -> dict:
             f"WHERE created_at >= {since}{source_filter} GROUP BY outcome"
         ).fetchall()
         stats = {r[0]: r[1] for r in rows}
+        # 'replaced' and 'plex_deleted' are older rows that meant the same thing.
         return {
-            'replaced': stats.get('replaced', 0),
-            'not_found': stats.get('not_found', 0),
-            'no_replacement': stats.get('no_replacement', 0),
-            'submission_failed': stats.get('submission_failed', 0),
-            'plex_deleted': stats.get('plex_deleted', 0),
-            'skipped_backoff': stats.get('skipped_backoff', 0),
-            'skipped_max_attempts': stats.get('skipped_max_attempts', 0),
-            'skipped_junk_source': stats.get('skipped_junk_source', 0),
+            'sent_to_wanted': stats.get('sent_to_wanted', 0) + stats.get('replaced', 0) + stats.get('plex_deleted', 0),
+            'reinserted': stats.get('reinserted', 0),
+            'not_found': stats.get('not_found', 0) + stats.get('orphan_removed', 0),
+            'skipped': stats.get('ambiguous', 0) + stats.get('skipped_junk_source', 0),
             'error': stats.get('error', 0),
             'total': sum(stats.values()),
         }
     except Exception as e:
         logger.debug(f"[NZBRepair] get_repair_stats error: {e}")
-        return {k: 0 for k in ('replaced', 'not_found', 'no_replacement', 'submission_failed',
-                                'plex_deleted', 'skipped_backoff', 'skipped_max_attempts',
-                                'skipped_junk_source', 'error', 'total')}
+        return {k: 0 for k in ('sent_to_wanted', 'reinserted', 'not_found', 'skipped', 'error', 'total')}
     finally:
         conn.close()

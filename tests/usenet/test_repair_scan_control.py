@@ -261,8 +261,10 @@ def test_settings_history_excludes_future_skipped_rows(scan):
     assert scan.history('?limit=1&started_only=1')['runs'][0]['status'] == 'skipped'
 
 
-@pytest.mark.parametrize('cli_mount,builtin', [(False, True), (True, False), (False, False)])
-def test_debrid_manager_shows_scan_for_builtin_mount(monkeypatch, cli_mount, builtin):
+@pytest.mark.parametrize('cli_mount,builtin,debrid', [
+    (False, True, True), (True, False, True), (False, False, True), (True, False, False),
+])
+def test_repair_manager_shows_repairs_for_any_mount(monkeypatch, cli_mount, builtin, debrid):
     from routes import debrid_manager_routes as routes
 
     monkeypatch.setattr('usenet.climount_client.get_climount_client',
@@ -273,7 +275,8 @@ def test_debrid_manager_shows_scan_for_builtin_mount(monkeypatch, cli_mount, bui
     monkeypatch.setattr('utilities.direct_mount.is_direct_mount_jellyfin', lambda: False)
     monkeypatch.setattr('routes.debrid_manager.torrent_audits._get_bad_folder_path', lambda: None)
     monkeypatch.setattr(routes, 'get_provider_display_name', lambda: 'Real-Debrid')
-    monkeypatch.setattr(routes, 'get_debrid_providers', lambda: [])
+    monkeypatch.setattr(routes, 'get_debrid_providers',
+                        lambda: [SimpleNamespace(PROVIDER_NAME='Real-Debrid')] if debrid else [])
 
     app = Flask(__name__)
     app.jinja_loader = ChoiceLoader([
@@ -282,14 +285,19 @@ def test_debrid_manager_shows_scan_for_builtin_mount(monkeypatch, cli_mount, bui
     ])
     app.add_url_rule('/automation', 'program_operation.automation', lambda: '')
     with app.test_request_context():
-        html = routes.render_debrid_manager('debrid')
+        html = routes.render_debrid_manager()
 
-    assert ('data-tab="debrid-repair"' in html) == (cli_mount or builtin)
-    assert ('data-rs-root="torrent"' in html) == (cli_mount or builtin)
-    assert ('id="dr-scan-btn"' in html) == cli_mount
-    assert ('id="dr-activity-container"' in html) == cli_mount
-    assert ('id="dr-content" style="display:none"' in html) == cli_mount
-    assert ('id="usenet-tab"' in html) == cli_mount
+    repairs = cli_mount or builtin
+    # One Repairs tab for usenet and debrid, with one nightly-scan section.
+    assert ('data-tab="repairs"' in html) == repairs
+    assert html.count('data-rs-root="all"') == (1 if repairs else 0)
+    assert ('id="rp-activity-container"' in html) == repairs
+    assert ('id="af-widget"' in html) == cli_mount  # cli_mount's active streams
+    assert ('id="rp-delete-ghosts-btn"' in html) == (repairs and debrid)
+    # The debrid account tabs need a debrid provider.
+    assert ('data-tab="active"' in html) == debrid
+    for old in ('data-tab="usenet"', 'data-tab="debrid-repair"', 'id="dr-content"', 'id="usenet-content"'):
+        assert old not in html
 
 
 def test_damaged_control_file_is_ignored(tmp_path, monkeypatch):

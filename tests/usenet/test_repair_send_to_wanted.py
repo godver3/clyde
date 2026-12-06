@@ -1,0 +1,174 @@
+"""The one repair action (utilities/repair.py) against the real schema.
+
+A broken file sends its item back to Wanted through the same reset Replace
+uses: the old file is kept in replaced_files (so it stays in the library and
+the media server until a replacement is collected), the NZB is blocked, the
+activity is logged, and the release counts as "waiting" so the mount's next
+report of it changes nothing.
+"""
+import json
+import shutil
+import sys
+import types
+
+import pytest
+
+NZB_ROW = dict(
+    imdb_id='tt0903747', title='Breaking Bad', type='episode', season_number=5, episode_number=14,
+    state='Collected', version='1080p', filled_by_torrent_id='nzb:job-1',
+    filled_by_magnet='https://indexer.example/getnzb/abc123.nzb', nzb_segment_id='seg-1@news',
+    filled_by_file='Breaking.Bad.S05E14.1080p.mkv', filled_by_title='Breaking.Bad.S05.1080p',
+    location_on_disk='/sym/Breaking Bad/Season 05/Breaking Bad - S05E14 - Ozymandias.mkv',
+)
+TORRENT_ROW = dict(
+    imdb_id='tt0386676', title='The Office (US)', type='episode', season_number=4, episode_number=1,
+    state='Collected', version='1080p', filled_by_torrent_id='RDID123',
+    filled_by_magnet='magnet:?xt=urn:btih:6643f623b8ef54d91bcc9a64a4c930cb9f46ab73&dn=The.Office',
+    filled_by_file='S04E01 Fun Run.mkv', location_on_disk='/sym/The Office/S04E01.mkv',
+)
+
+
+@pytest.fixture
+def db(_schema_template, tmp_path, monkeypatch):
+    shutil.copy(_schema_template, tmp_path / 'media_items.db')
+    monkeypatch.setenv('USER_DB_CONTENT', str(tmp_path))
+    synced = []
+    monkeypatch.setitem(sys.modules, 'routes.database_routes._common', types.SimpleNamespace(
+        sync_queues_after_rescrape=lambda ids: synced.append(list(ids))))
+    blocked = []
+    import database.not_wanted_magnets as nwm
+    monkeypatch.setattr(nwm, 'add_to_not_wanted_nzb_guid', lambda v: blocked.append(('guid', v)))
+    monkeypatch.setattr(nwm, 'add_to_not_wanted_urls', lambda v: blocked.append(('url', v)))
+    monkeypatch.setattr(nwm, 'add_to_not_wanted_nzb_segment', lambda v: blocked.append(('segment', v)))
+    from database.core import get_db_connection
+
+    class DB:
+        def add(self, **row):
+            conn = get_db_connection()
+            try:
+                cur = conn.execute(f"INSERT INTO media_items ({', '.join(row)}) VALUES ({', '.join('?' * len(row))})",
+                                   list(row.values()))
+                conn.commit()
+                return cur.lastrowid
+            finally:
+                conn.close()
+
+        def row(self, item_id):
+            conn = get_db_connection()
+            try:
+                return dict(conn.execute('SELECT * FROM media_items WHERE id = ?', (item_id,)).fetchone())
+            finally:
+                conn.close()
+
+        def activity(self):
+            conn = get_db_connection()
+            try:
+                return [dict(r) for r in conn.execute('SELECT * FROM nzb_repair_activity ORDER BY id')]
+            finally:
+                conn.close()
+
+    out = DB()
+    out.synced, out.blocked = synced, blocked
+    return out
+
+
+def test_broken_nzb_goes_back_to_wanted_and_keeps_its_file(db):
+    from utilities import repair
+    item_id = db.add(**NZB_ROW)
+    moved = repair.send_broken_to_wanted([db.row(item_id)], broken_id='job-1', broken_title='Breaking.Bad.S05.1080p',
+                                         reason='missing usenet articles', triggered_by='auto_detected')
+    assert moved == [item_id]
+    row = db.row(item_id)
+    assert row['state'] == 'Wanted'
+    assert row['filled_by_torrent_id'] is None and row['location_on_disk'] is None
+    assert row['excluded_release_id'] == NZB_ROW['filled_by_magnet']
+    saved = json.loads(row['replaced_files'])
+    assert [s['location_on_disk'] for s in saved] == [NZB_ROW['location_on_disk']]
+    assert saved[0]['filled_by_torrent_id'] == 'nzb:job-1'
+    assert ('guid', NZB_ROW['filled_by_magnet']) in db.blocked
+    assert ('segment', 'seg-1@news') in db.blocked
+    assert db.synced == [[item_id]]
+    [log] = db.activity()
+    assert (log['outcome'], log['item_id'], log['broken_nzb_id']) == ('sent_to_wanted', item_id, 'job-1')
+    assert log['replacement_title'] == 'missing usenet articles'
+
+
+def test_torrent_is_not_blocked_for_good(db):
+    from utilities import repair
+    item_id = db.add(**TORRENT_ROW)
+    repair.send_broken_to_wanted([db.row(item_id)], broken_id='debrid:6643f623', broken_title='The.Office',
+                                 reason='file unreadable', triggered_by='debrid_repair')
+    assert db.blocked == []  # only skipped on the next scrape (excluded_release_id)
+    assert db.row(item_id)['excluded_release_id'] == TORRENT_ROW['filled_by_magnet']
+
+
+def test_rows_not_in_the_library_are_left_alone(db):
+    from utilities import repair
+    item_id = db.add(**dict(NZB_ROW, state='Scraping'))
+    assert repair.send_broken_to_wanted([db.row(item_id)], broken_id='job-1', broken_title='x',
+                                        reason='r', triggered_by='t') == []
+    assert db.row(item_id)['state'] == 'Scraping'
+    assert db.activity() == []
+
+
+def test_sent_back_release_is_waiting_for_that_file_only(db):
+    from utilities import repair
+    item_id = db.add(**NZB_ROW)
+    repair.send_broken_to_wanted([db.row(item_id)], broken_id='job-1', broken_title='x',
+                                 reason='r', triggered_by='t')
+    assert repair.rows_waiting_on('job-1') == [item_id]
+    assert repair.rows_waiting_on('nzb:job-1', 'Breaking.Bad.S05E14.1080p.mkv') == [item_id]
+    # Another broken file of the same pack is still repaired.
+    assert repair.rows_waiting_on('job-1', 'Breaking.Bad.S05E15.1080p.mkv') == []
+    assert repair.rows_waiting_on('job-2') == []
+
+
+def test_debrid_release_is_found_by_its_hash(db):
+    from utilities import repair
+    item_id = db.add(**TORRENT_ROW)
+    repair.send_broken_to_wanted([db.row(item_id)], broken_id='debrid:x', broken_title='x',
+                                 reason='r', triggered_by='t')
+    assert repair.rows_waiting_on('debrid:6643F623B8EF54D91BCC9A64A4C930CB9F46AB73', 'S04E01 Fun Run.mkv') == [item_id]
+
+
+def test_collected_replacement_ends_the_wait(db):
+    from utilities import repair
+    from database.core import get_db_connection
+    item_id = db.add(**NZB_ROW)
+    repair.send_broken_to_wanted([db.row(item_id)], broken_id='job-1', broken_title='x',
+                                 reason='r', triggered_by='t')
+    # cleanup_files_replaced_by_move_to_wanted claims the list when the replacement is collected.
+    conn = get_db_connection()
+    conn.execute("UPDATE media_items SET replaced_files = NULL WHERE id = ?", (item_id,))
+    conn.commit()
+    conn.close()
+    assert repair.rows_waiting_on('job-1') == []
+
+
+def test_skips_are_logged_once_a_day(db):
+    from utilities import repair
+    assert repair.log_once(broken_id='job-9', outcome='ambiguous', broken_nzb_title='Pack', triggered_by='t')
+    assert not repair.log_once(broken_id='job-9', outcome='ambiguous', broken_nzb_title='Pack', triggered_by='t')
+    assert repair.log_once(broken_id='job-9', outcome='not_found', broken_nzb_title='Pack', triggered_by='t')
+    assert [a['outcome'] for a in db.activity()] == ['ambiguous', 'not_found']
+
+
+def test_log_shows_what_replaced_a_sent_back_item(db):
+    from utilities import repair
+    from database.core import get_db_connection
+    from database.nzb_repair_activity import get_repair_activity, get_repair_stats
+    item_id = db.add(**NZB_ROW)
+    repair.send_broken_to_wanted([db.row(item_id)], broken_id='job-1', broken_title='x',
+                                 reason='r', triggered_by='t')
+    [row], total = get_repair_activity()
+    assert (total, row['current_item_state']) == (1, 'Wanted')
+    assert 'current_replacement_title' not in row
+    conn = get_db_connection()
+    conn.execute("UPDATE media_items SET state='Collected', filled_by_title='Breaking.Bad.S05.REPACK' WHERE id=?",
+                 (item_id,))
+    conn.commit()
+    conn.close()
+    [row], _ = get_repair_activity(source='usenet')
+    assert row['current_replacement_title'] == 'Breaking.Bad.S05.REPACK'
+    assert get_repair_activity(source='debrid') == ([], 0)
+    assert get_repair_stats()['sent_to_wanted'] == 1

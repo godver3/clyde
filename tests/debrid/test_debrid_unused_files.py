@@ -145,8 +145,9 @@ class TestReplaceEntryClearsUnused(unittest.TestCase):
     def setUp(self):
         self.acks, self.activity, self.selected = [], [], []
         self._saved = []
-        self._patch_mod('database.nzb_playback_repair', 'acknowledge_stale_target',
+        self._patch_mod('usenet.repair_engine', 'acknowledge_stale_target',
                         lambda t: self.acks.append(t) or True)
+        self._patch_eng('rows_waiting_on', lambda *a, **k: [])
         self._patch_mod('database.nzb_repair_activity', 'log_repair_activity',
                         lambda **k: self.activity.append(k))
         self._patch_eng('select_broken_db_items',

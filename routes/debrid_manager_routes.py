@@ -275,27 +275,19 @@ def _invalidate_library_cache():
 @debrid_manager_bp.route('/')
 @admin_required
 def index():
-    # Usenet-only setups have no debrid tabs to show: send them to the cli_mount page.
-    from debrid import get_debrid_providers
-    try:
-        has_debrid = bool(get_debrid_providers())
-    except Exception:
-        has_debrid = True
-    if not has_debrid:
-        return redirect(url_for('debrid_manager.climount_page'))
-    return render_debrid_manager('debrid')
+    """Repair Manager: usenet and debrid repairs on one page, plus the debrid
+    account tabs when a debrid provider is set up."""
+    return render_debrid_manager()
 
 
 @debrid_manager_bp.route('/climount')
 @admin_required
 def climount_page():
-    """cli_mount page: usenet repair and files, the usenet half of Plex Trash, and the
-    library audits that aren't about the debrid account. Same template as Debrid
-    Manager, showing only these tabs."""
-    return render_debrid_manager('climount')
+    """The old Usenet Manager page, now part of Repair Manager."""
+    return redirect(url_for('debrid_manager.index', tab='repairs'))
 
 
-def render_debrid_manager(dm_mode):
+def render_debrid_manager():
     from routes.debrid_manager.torrent_audits import _get_bad_folder_path  # imported when called
     from utilities.mount_debrid import engine_holds_debrid
     from utilities.settings import get_setting
@@ -335,22 +327,23 @@ def render_debrid_manager(dm_mode):
     except Exception:
         show_climount_tab = False
     builtin_mount_holds_debrid = engine_holds_debrid(get_setting)
-    # Build provider list for reinsert target selector
     try:
-        all_providers = [{'index': i, 'name': p.PROVIDER_NAME} for i, p in enumerate(get_debrid_providers())]
+        debrid_providers = get_debrid_providers()
     except Exception:
-        all_providers = [{'index': 0, 'name': provider_name}]
-    # Tab shown on a fresh visit: Health & Repair when the mount serves the
-    # debrid torrents, else Active. The cli_mount page opens on its first tab.
-    if dm_mode == 'climount':
-        default_tab = ''
-    else:
-        # The scan-only Health & Repair tab (built-in mount holding debrid, no usenet) is
-        # available but doesn't replace Active as the landing tab.
-        default_tab = 'debrid-repair' if show_climount_tab else 'active'
+        debrid_providers = []
+    has_debrid = bool(debrid_providers)
+    # Build provider list for reinsert target selector
+    all_providers = ([{'index': i, 'name': p.PROVIDER_NAME} for i, p in enumerate(debrid_providers)]
+                     or [{'index': 0, 'name': provider_name}])
+    show_repairs = show_climount_tab or builtin_mount_holds_debrid
+    # Debrid torrents reach the repair engine through cli_mount or the built-in mount.
+    has_debrid_mount = has_debrid and show_repairs
+    default_tab = 'repairs' if show_repairs else ('active' if has_debrid else '')
     return render_template(
         'debrid_manager.html',
-        dm_mode=dm_mode,
+        has_debrid=has_debrid,
+        show_repairs=show_repairs,
+        has_debrid_mount=has_debrid_mount,
         dm_default_tab=default_tab,
         show_plex_trash=show_plex_trash,
         symlink_mode=symlink_mode,
@@ -365,9 +358,6 @@ def render_debrid_manager(dm_mode):
 
 
 _plex_trash_items_cache = {'items': None, 'ts': 0}
-
-# ReNZB re-scrape fallback: most candidates submitted before giving up
-_RENZB_MAX_RESCRAPE_SUBMITS = 3
 
 
 def _dm_provider():
@@ -496,19 +486,12 @@ def api_active_files():
 @admin_required
 def api_active_files_delete():
     """
-    Delete an active file from cli_mount — handles season packs by resetting ALL siblings.
+    Send an active file's items back to Wanted — a season pack sends every sibling.
     Body (DFS):    { cli_debrid_ids: {filename: id, ...}, entry_name: str }
     Body (rclone): { entry_name: str }
-    Steps:
-      1. Collect all item IDs — from cli_debrid_ids map (DFS) or DB lookup by entry_name (rclone)
-      2. Move every item to Wanted + delete each from Plex
-      3. Remove the entry from cli_mount (always — all siblings are being reset)
+    The items keep their file until a replacement is collected, like any repair.
     """
     try:
-        from database.database_writing import update_media_item_state
-        from database.database_reading import get_media_item_by_id
-        from usenet.repair_engine import _delete_from_plex
-        import re as _re
 
         data = request.get_json(silent=True) or {}
         entry_name = data.get('entry_name', '')
@@ -549,46 +532,26 @@ def api_active_files_delete():
         if not item_ids:
             return jsonify({'success': False, 'error': 'No items found to delete'}), 404
 
-        results = {'wanted': 0, 'plex': 0, 'cli_mount': False}
+        # Same as a repair: the items go back to Wanted and keep their current file
+        # (and media-server entry) until a replacement is collected.
+        from database.core import get_db_connection as _gdb_rows
+        from utilities.repair import activity_id, protocol_of, send_broken_to_wanted
+        _conn_rows = _gdb_rows()
+        try:
+            placeholders = ','.join('?' * len(item_ids))
+            rows = [dict(r) for r in _conn_rows.execute(
+                f"SELECT * FROM media_items WHERE id IN ({placeholders})", item_ids).fetchall()]
+        finally:
+            _conn_rows.close()
+        broken_id = ''
+        if rows:
+            tid = str(rows[0].get('filled_by_torrent_id') or '')
+            broken_id = activity_id(protocol_of(rows[0]), tid[4:] if tid.startswith('nzb:') else tid)
+        moved = send_broken_to_wanted(rows, broken_id=broken_id, broken_title=entry_name,
+                                      reason='sent back from Active Files', triggered_by='manual')
+        results = {'wanted': len(moved)}
 
-        # Get infohash from the first item (all siblings share the same entry)
-        first_item = dict(get_media_item_by_id(item_ids[0]) or {})
-        info_hash = ''
-        torrent_id = first_item.get('filled_by_torrent_id', '')
-        if torrent_id.startswith('nzb:'):
-            info_hash = torrent_id[4:]
-        else:
-            m = _re.search(r'urn:btih:([0-9a-fA-F]{40})', first_item.get('filled_by_magnet', ''), _re.IGNORECASE)
-            info_hash = m.group(1).lower() if m else ''
-
-        # 1+2. Reset all items to Wanted and delete from Plex
-        for item_id in item_ids:
-            item = get_media_item_by_id(item_id)
-            if not item:
-                continue
-            item = dict(item)
-            try:
-                update_media_item_state(item_id, 'Wanted')
-                results['wanted'] += 1
-            except Exception as e:
-                logging.warning(f'[ActiveFiles] DB reset failed for {item_id}: {e}')
-            try:
-                # For episodes, skip ms_item_id (show-level key — deletes entire show)
-                # and use location_on_disk path instead to target only this episode.
-                _item_for_plex = dict(item)
-                if _item_for_plex.get('type') == 'episode':
-                    _item_for_plex['ms_item_id'] = None
-                if _delete_from_plex(_item_for_plex):
-                    results['plex'] += 1
-            except Exception as e:
-                logging.warning(f'[ActiveFiles] Plex delete failed for {item_id}: {e}')
-
-        # 3. cli_mount removal intentionally skipped — the entry_name from an active
-        # stream maps to one cli_mount entry which may contain multiple seasons or
-        # episodes that share it. Removing the entry would delete files for all of
-        # them. Items reset to Wanted will re-scrape and re-add naturally.
-
-        logging.info(f'[ActiveFiles] Deleted entry {entry_name!r}: wanted={results["wanted"]}, plex={results["plex"]}, cli_mount={results["cli_mount"]}')
+        logging.info(f'[ActiveFiles] Sent {entry_name!r} back to Wanted: {results["wanted"]} item(s)')
         return jsonify({'success': True, 'results': results})
     except Exception as e:
         logging.error(f'[ActiveFiles] Delete error: {e}', exc_info=True)
@@ -808,7 +771,7 @@ def api_nzb_reinsert():
     Re-submit a Plex-trashed NZB item to cli_mount.
 
     Step 1 — try the stored NZB URL from scrape_results.
-    Step 2 — if that fails, run a targeted re-scrape and submit the best result.
+    Step 2 — if that fails, send the item back to Wanted for a different release.
 
     Body: { item_id: int, nzb_url: str, nzb_title: str, rating_key: str }
     """
@@ -866,47 +829,29 @@ def api_nzb_reinsert():
             except Exception as _e1:
                 logging.warning(f"[ReNZB] item={item_id} Step 1 failed: {_e1}")
 
-        # ── Step 2: fallback — re-scrape and submit best result ─────────────
+        # ── Step 2: fallback — send it back to Wanted for a different release ─
         if not new_job_id:
-            logging.info(f"[ReNZB] item={item_id} falling back to re-scrape")
+            logging.info(f"[ReNZB] item={item_id} stored NZB unavailable — sending back to Wanted")
+            from database.core import get_db_connection as _gdb_full
+            _conn_full = _gdb_full()
             try:
-                from usenet.repair_engine import (
-                    _scrape_for_replacement, _submit_and_confirm_replacement,
-                    _update_db_for_repair, _is_junk_replacement_result,
-                    _prefetch_candidate_nzb,
-                )
-                results = _scrape_for_replacement(item, broken_nzb_title=nzb_title)
-                # Each submit can wait ~30s for the provider, and this runs inside the request
-                attempts_left = _RENZB_MAX_RESCRAPE_SUBMITS
-                for candidate in results or []:
-                    if _is_junk_replacement_result(candidate):
-                        continue
-                    if attempts_left <= 0:
-                        logging.warning(f"[ReNZB] item={item_id} gave up after {_RENZB_MAX_RESCRAPE_SUBMITS} rejected candidates")
-                        break
-                    if not _prefetch_candidate_nzb(candidate):
-                        continue
-                    attempts_left -= 1
-                    job_id, submitted_title, disposition = _submit_and_confirm_replacement(
-                        candidate, item['title'], item=item)
-                    if disposition in ('failed', 'rejected') or not job_id:
-                        logging.warning(f"[ReNZB] item={item_id} candidate {disposition}: {candidate.get('title')!r}")
-                        continue
-                    new_job_id = job_id
-                    best = dict(candidate)
-                    # Keep the indexer's title as the exclusion key, as the repair engine does,
-                    # so a later repair can't resubmit this NZB under its pre-submission name.
-                    best.setdefault('original_title', best.get('title', ''))
-                    if submitted_title:
-                        best['title'] = submitted_title
-                    method = 'rescrape'
-                    new_release_title = best.get('title') or nzb_title
-                    logging.info(f"[ReNZB] item={item_id} re-scraped and submitted, job={new_job_id}")
-                    _update_db_for_repair(item, new_job_id, best, results)
-                    _plex_trash_items_cache['items'] = None
-                    return jsonify({'success': True, 'job_id': new_job_id, 'method': method, 'new_release_title': new_release_title})
-            except Exception as _e2:
-                logging.error(f"[ReNZB] item={item_id} Step 2 failed: {_e2}", exc_info=True)
+                full_row = _conn_full.execute("SELECT * FROM media_items WHERE id = ?", (item_id,)).fetchone()
+            finally:
+                _conn_full.close()
+            from utilities.repair import send_broken_to_wanted
+            tid = str(item.get('filled_by_torrent_id') or '')
+            moved = send_broken_to_wanted(
+                [dict(full_row)] if full_row else [],
+                broken_id=tid[4:] if tid.startswith('nzb:') else tid,
+                broken_title=nzb_title,
+                reason='NZB could not be re-added',
+                triggered_by='manual',
+            )
+            if moved:
+                _plex_trash_items_cache['items'] = None
+                return jsonify({'success': True, 'method': 'wanted',
+                                'message': 'The NZB is no longer available; sent back to Wanted for a different release'})
+            return jsonify({'success': False, 'error': 'The NZB is no longer available and the item is not in the library'}), 502
 
         if not new_job_id:
             return jsonify({'success': False, 'error': 'Failed to re-submit NZB — URL expired and re-scrape found no results'}), 502

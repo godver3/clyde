@@ -53,7 +53,7 @@ class TaskSpec:
     controlled_by: str = ''           # settings location shown on the Automation page
     setting: Optional[Tuple[str, str]] = None  # on/off is this setting alone (toggle writes it)
     destructive: bool = False
-    executor: str = 'default'         # APScheduler pool: 'queue', 'repair' or 'default'
+    executor: str = 'default'         # APScheduler pool: 'queue' or 'default'
 
     def default_enabled(self, get_setting) -> bool:
         if self.kind == MANUAL:
@@ -222,13 +222,10 @@ _SPECS = [
 
     # Usenet & mount
     TaskSpec('task_nzb_health_check', 'Watch usenet downloads', 'usenet', 10, executor='queue'),
-    TaskSpec('task_nzb_playback_repair_completion', 'Finish playback repairs', 'usenet', 15, executor='repair'),
-    TaskSpec('task_nzb_playback_cleanup_retry', 'Retry old-file cleanup after repairs', 'usenet', 20 * 60, executor='repair'),
-    # The broken-list watcher handles day-to-day NZB repairs. These scans retain
-    # their legacy cadence when no repair window is configured. The windowed
-    # scanner checks both protocols on one worker.
-    TaskSpec('task_repair_broken_nzbs', 'Scheduled repair scan', 'usenet', 30 * DAY),
-    TaskSpec('task_repair_broken_debrids', 'Repair broken debrid files', 'usenet', 6 * HOUR),
+    # "Watch usenet downloads" sends usenet files the mount reports broken back to
+    # Wanted within 5 minutes. This task checks both protocols when no repair
+    # window is set; with a window, the rolling scan below does the checking.
+    TaskSpec('task_repair_broken_files', 'Repair broken files', 'usenet', 6 * HOUR),
     TaskSpec('task_rolling_repair_scan', 'Rolling repair scan', 'usenet', 30, INTERNAL),
     TaskSpec('task_sync_cli_mount_changes', 'Sync changes from cli_mount', 'usenet', 300),
     TaskSpec('task_push_pending_climount_tags', 'Push tags to cli_mount', 'usenet', 300),
@@ -393,12 +390,28 @@ def _write_toggles_file(overrides: Dict[str, bool]):
     os.replace(tmp, path)
 
 
+# Tasks merged into one: the new task is on unless every old one was switched off.
+RENAMED_TASKS = {
+    'task_repair_broken_files': ('task_repair_broken_nzbs', 'task_repair_broken_debrids'),
+}
+
+
+def carry_renamed(toggles: Dict[str, bool]) -> Dict[str, bool]:
+    """Move saved on/off values of merged tasks to the new name (in place). A
+    missing old value counts as on, the default."""
+    for new, olds in RENAMED_TASKS.items():
+        found = [bool(toggles.pop(old)) for old in olds if old in toggles]
+        if found and new not in toggles:
+            toggles[new] = any(found) or len(found) < len(olds)
+    return toggles
+
+
 def load_overrides() -> Dict[str, bool]:
     data = _read_toggles_file()
     if data.get(TOGGLES_VERSION_KEY) != TOGGLES_VERSION:
         # Not converted yet (old full-state file): nothing in it is a trusted override.
         return {}
-    return {k: bool(v) for k, v in data.items() if not k.startswith('_')}
+    return carry_renamed({k: bool(v) for k, v in data.items() if not k.startswith('_')})
 
 
 def save_overrides(enabled: Set[str], defaults: Set[str], known: Iterable[str]):

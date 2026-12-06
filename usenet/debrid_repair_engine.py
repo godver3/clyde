@@ -5,14 +5,14 @@ Handles health monitoring and repair of broken RealDebrid torrent entries
 tracked via cli_mount's /api/repair/health endpoint (protocol=torrent).
 
 Repair workflow:
-  1. Fetch broken torrent entries from cli_mount /api/repair/health
+  1. Fetch broken torrent entries from the mount's /api/repair/health
      (protocol=torrent, status=broken)
-  2. If failure_reason == 'missing_provider_link': re-insert via
-     /api/repair/health/{name}/check (re-triggers cli_mount's link resolver)
-  3. Otherwise: reset only the flagged file's DB item to Wanted. A season pack
-     is one torrent shared by many episodes — the torrent is deleted only when
-     no other live item still references it.
-  4. Log all outcomes to nzb_repair_activity with broken_nzb_id='debrid:{hash}'
+  2. failure_reason == 'missing_provider_link': re-add the same torrent to the
+     debrid once (REINSERT_ONCE_DAYS). If it breaks again, step 3.
+  3. Otherwise send only the flagged file's item back to Wanted
+     (utilities.repair.send_broken_to_wanted). The torrent, symlink and
+     media-server entry stay until a replacement is collected.
+  4. Log outcomes to nzb_repair_activity with broken_nzb_id='debrid:{hash}'
 """
 
 import logging
@@ -20,6 +20,13 @@ import os
 import re
 import threading as _threading
 import time
+
+from utilities.repair import log_once, logged_recently, rows_waiting_on, send_broken_to_wanted
+
+# A torrent is re-added to the debrid once; if it breaks again within this many
+# days, its items go back to Wanted instead (one torrent was re-added 1,157
+# times in two months before this limit).
+REINSERT_ONCE_DAYS = 7
 
 logger = logging.getLogger(__name__)
 
@@ -410,83 +417,15 @@ def delete_ghost_health_records() -> dict:
 
 
 # ---------------------------------------------------------------------------
-# Plex delete
+# Entry names
 # ---------------------------------------------------------------------------
 
-def _delete_from_plex(item: dict) -> bool:
-    """Delete a media item from Plex. Reuses the usenet repair_engine's implementation."""
-    try:
-        from usenet.repair_engine import _delete_from_plex as _nzb_delete_from_plex
-        return _nzb_delete_from_plex(item)
-    except Exception as e:
-        logger.warning(f'[DebridRepair] _delete_from_plex error for {item.get("title")!r}: {e}')
-        return False
-
-
-# Same pattern as debrid/common/utils.py _SEASON_PACK_EPISODE_RE (kept local: a cold
-# `import debrid` hits a circular import). Accepts separated forms too ("Lost S01 EP01",
-# "Show.S01.E01"): the old S01E01-only pattern sent those entries' Plex cleanup and
-# scans to the movies folder and movie section.
 _EPISODE_MARKER_RE = re.compile(r"[Ss]\d{1,2}[\s._-]*[Ee](?:[Pp]\s*)?\d{1,3}")
 
 
 def _entry_is_episode(entry_name: str) -> bool:
     """True if a cli_mount entry name carries an episode marker."""
     return bool(entry_name and _EPISODE_MARKER_RE.search(entry_name))
-
-
-def _delete_from_plex_by_entry_name(entry_name: str) -> bool:
-    """
-    Delete an orphan cli_mount entry from Plex by scanning its specific folder path
-    and emptying trash for that section.
-
-    Runs in a background thread with a 15s delay after the scan to give Plex
-    enough time to detect the missing file before emptying trash.
-    """
-    if not entry_name:
-        return False
-    try:
-        import threading as _threading
-        from utilities.settings import get_setting
-
-        is_episode = _entry_is_episode(entry_name)
-        subfolder = 'shows' if is_episode else 'movies'
-        mount = get_setting('Usenet Provider', 'mount_path', '/debrid').rstrip('/')
-        folder_path = f'{mount}/{subfolder}/{entry_name}'
-        section_type = 'show' if is_episode else 'movie'
-
-        def _do_plex_cleanup():
-            import time
-            try:
-                from utilities.plex_functions import scan_and_empty_plex_trash
-                # Step 1: trigger scan
-                result = scan_and_empty_plex_trash(
-                    paths=[folder_path],
-                    section_type=section_type,
-                    empty_trash=False,  # scan only first
-                )
-                if not result.get('paths_scanned'):
-                    logger.warning(f'[DebridRepair] Plex scan found no matching section for {folder_path!r}')
-                    return
-                # Step 2: wait for Plex to detect missing file
-                time.sleep(6)
-                # Step 3: empty trash
-                result2 = scan_and_empty_plex_trash(
-                    paths=[folder_path],
-                    section_type=section_type,
-                    empty_trash=True,
-                )
-                logger.info(f'[DebridRepair] Plex cleanup complete for {entry_name!r}: {result2}')
-            except Exception as e:
-                logger.warning(f'[DebridRepair] Plex cleanup thread error for {entry_name!r}: {e}')
-
-        logger.info(f'[DebridRepair] Starting Plex cleanup thread for: {folder_path}')
-        _threading.Thread(target=_do_plex_cleanup, daemon=True,
-                         name=f'plex-cleanup-{entry_name[:30]}').start()
-        return True
-    except Exception as e:
-        logger.warning(f'[DebridRepair] _delete_from_plex_by_entry_name error for {entry_name!r}: {e}')
-        return False
 
 
 # ---------------------------------------------------------------------------
@@ -517,8 +456,11 @@ def _is_orphan_entry(db_item: dict, info_hash: str) -> bool:
     return False
 
 
-def reinsert_entry(entry_name: str, info_hash: str) -> dict:
+def reinsert_entry(entry_name: str, info_hash: str, force: bool = False, broken_files=None) -> dict:
     """
+    Only once per REINSERT_ONCE_DAYS unless force (a manual click): a torrent
+    re-added already goes to replace_entry instead.
+
     Re-insert a broken torrent directly to the enabled debrid provider.
     After re-insertion triggers immediate cli_mount sync via the new /sync endpoint.
 
@@ -526,17 +468,23 @@ def reinsert_entry(entry_name: str, info_hash: str) -> dict:
     (e.g. NZB replaced this RD torrent), just delete the orphan from cli_mount
     and do NOT touch the DB item or reset to Wanted.
     """
+    if not force and info_hash and logged_recently(f'debrid:{info_hash}', 'reinserted',
+                                                   hours=REINSERT_ONCE_DAYS * 24):
+        if logged_recently(f'debrid:{info_hash}', 'reinserted', hours=1):
+            # The mount rechecks a re-added torrent within minutes; until then its
+            # old broken record is still listed.
+            return {'outcome': 'waiting', 'message': 'Re-added within the hour; waiting for the mount to recheck it'}
+        logger.info(f'[DebridRepair] {entry_name!r} was re-added already and broke again — sending it back to Wanted')
+        return replace_entry(entry_name, info_hash, broken_files=broken_files)
     try:
         from database.nzb_repair_activity import log_repair_activity
 
         db_items = _find_db_items_by_entry_name(entry_name, info_hash)
         if db_items is AMBIGUOUS:
             logger.warning(f'[DebridRepair] reinsert_entry {entry_name!r}: ambiguous multi-version match, skipping without deleting')
-            log_repair_activity(
-                broken_nzb_id=f'debrid:{info_hash}',
-                broken_nzb_title=entry_name,
-                outcome='ambiguous',
-                triggered_by='debrid_repair',
+            log_once(
+                broken_id=f'debrid:{info_hash}', outcome='ambiguous',
+                broken_nzb_title=entry_name, triggered_by='debrid_repair',
             )
             return {'outcome': 'ambiguous', 'message': 'Multiple versions ambiguously match — refusing to guess which to repair'}
         # One replaced episode must not decide the fate of the rest of a pack.
@@ -546,11 +494,10 @@ def reinsert_entry(entry_name: str, info_hash: str) -> dict:
                 info_hash, entry_name, {i.get('id') for i in db_items},
             )
             if deleted:
-                _delete_from_plex_by_entry_name(entry_name)
                 db_item = db_items[0]
                 logger.info(f'[DebridRepair] reinsert_entry {entry_name!r}: orphan detected '
                             f'(DB item already collected via {db_item.get("filled_by_torrent_id")!r}), '
-                            f'deleted from cli_mount and Plex')
+                            f'deleted from cli_mount')
                 log_repair_activity(
                     item_id=db_item.get('id'),
                     title=db_item.get('title'),
@@ -559,10 +506,10 @@ def reinsert_entry(entry_name: str, info_hash: str) -> dict:
                     episode_number=db_item.get('episode_number'),
                     broken_nzb_id=f'debrid:{info_hash}',
                     broken_nzb_title=entry_name,
-                    outcome='plex_deleted',
+                    outcome='orphan_removed',
                     triggered_by='debrid_repair',
                 )
-                return {'outcome': 'plex_deleted', 'message': 'Orphan entry removed from cli_mount'}
+                return {'outcome': 'orphan_removed', 'message': 'Orphan entry removed from cli_mount'}
             logger.info(
                 f'[DebridRepair] reinsert_entry {entry_name!r}: matched rows already moved on, '
                 f'but other items still use this torrent — reinserting by hash'
@@ -587,18 +534,17 @@ def reinsert_entry(entry_name: str, info_hash: str) -> dict:
             # Delete from cli_mount only when nothing else still references it.
             deleted = _delete_torrent_if_unshared(info_hash, entry_name, set())
             if deleted:
-                _delete_from_plex_by_entry_name(entry_name)
-                logger.info(f'[DebridRepair] reinsert_entry {entry_name!r}: no magnet/DB entry, deleted orphan from cli_mount and Plex')
+                logger.info(f'[DebridRepair] reinsert_entry {entry_name!r}: no magnet/DB entry, deleted orphan from cli_mount')
             else:
                 logger.info(f'[DebridRepair] reinsert_entry {entry_name!r}: no magnet, torrent kept for siblings')
             log_repair_activity(
                 broken_nzb_id=f'debrid:{info_hash}',
                 broken_nzb_title=entry_name,
-                outcome='plex_deleted' if deleted else 'kept_shared',
+                outcome='orphan_removed' if deleted else 'kept_shared',
                 triggered_by='debrid_repair',
             )
             if deleted:
-                return {'outcome': 'plex_deleted', 'message': 'No magnet available — orphan deleted from cli_mount'}
+                return {'outcome': 'orphan_removed', 'message': 'No magnet available — orphan deleted from cli_mount'}
             return {'outcome': 'kept_shared', 'message': 'No magnet available — torrent kept because other items still use it'}
 
         try:
@@ -917,21 +863,6 @@ def _fetch_media_item(item_id):
         logger.debug(f'[DebridRepair] media item lookup failed for {item_id}: {e}')
         return None
 
-
-def _unlink_item_symlink(item: dict) -> None:
-    """Remove only this item's symlink. Leave the shared torrent folder alone."""
-    path = item.get('location_on_disk') or ''
-    if not path:
-        return
-    try:
-        import os
-        if os.path.islink(path):
-            os.unlink(path)
-            logger.info(f'[DebridRepair] Removed symlink {path}')
-    except Exception as e:
-        logger.warning(f'[DebridRepair] Failed to remove symlink {path}: {e}')
-
-
 def _delete_torrent_if_unshared(info_hash: str, entry_name: str, exclude_ids, force_keep: bool = False) -> bool:
     """Delete the cli_mount torrent only when no other live item still uses it."""
     if force_keep:
@@ -948,28 +879,6 @@ def _delete_torrent_if_unshared(info_hash: str, entry_name: str, exclude_ids, fo
         )
         return False
     return _delete_from_climount(info_hash, entry_name)
-
-
-def _reset_item_to_wanted(item_id) -> bool:
-    try:
-        from database.scraper_grabs import mark_current_grab
-        mark_current_grab(item_id, 'repaired', 'debrid repair: re-scrape')
-    except Exception:
-        pass  # scraper stats are best-effort
-    try:
-        from routes.debug_routes import move_item_to_wanted
-        move_item_to_wanted(item_id, None)
-        return True
-    except Exception as reset_err:
-        logger.warning(f'[DebridRepair] move_item_to_wanted failed for {item_id}: {reset_err}')
-        try:
-            from database.database_writing import update_media_item_state
-            update_media_item_state(item_id, 'Wanted')
-            return True
-        except Exception as db_err:
-            logger.warning(f'[DebridRepair] DB reset failed for item {item_id}: {db_err}')
-            return False
-
 
 # ---------------------------------------------------------------------------
 # Broken files no live item plays (e.g. a debrid takedown inside a big pack)
@@ -1051,7 +960,7 @@ def _clear_unused_files(entry_name: str, info_hash: str, job_id: str, unused, li
     stay). The built-in engine keys jobs by job id, not torrent hash: an
     unknown id answers 'already_removed' without doing anything, so the job
     id must be sent when there is one. Returns how many were cleared."""
-    from database.nzb_playback_repair import acknowledge_stale_target
+    from usenet.repair_engine import acknowledge_stale_target
     cleared = 0
     for b in unused:
         target = {
@@ -1119,17 +1028,27 @@ def _handle_unused_files(entry_name: str, info_hash: str, job_id: str, broken_fi
 # Replace entry (reset the broken file only; keep a shared torrent)
 # ---------------------------------------------------------------------------
 
-def replace_entry(entry_name: str, info_hash: str, version_override: str = None, broken_files=None,
-                  job_id: str = '') -> dict:
+def replace_entry(entry_name: str, info_hash: str, broken_files=None, job_id: str = '') -> dict:
     """
-    Replace the broken file(s) inside a torrent.
+    Send the item(s) that play the broken file(s) of a torrent back to Wanted.
 
-    Delete that item from Plex, unlink its symlink, and reset it to Wanted so
-    it is scraped again. Delete the cli_mount torrent only when no sibling
-    episode still depends on it.
+    Only the flagged files' items move; a pack's other episodes keep playing.
+    The torrent, symlink and media-server entry stay until a replacement is
+    collected. A torrent no live item plays is removed when nothing else uses it.
     """
     try:
         from database.nzb_repair_activity import log_repair_activity
+
+        # Files whose items were already sent back wait for their replacement; its
+        # cleanup removes them. Touching the torrent now would delete what still
+        # plays until then.
+        if broken_files:
+            broken_files = [b for b in broken_files
+                            if not rows_waiting_on(info_hash, b.get('file_name') or b.get('name') or '')]
+            if not broken_files:
+                return {'outcome': 'waiting', 'message': 'Already sent back to Wanted; waiting for a replacement'}
+        elif rows_waiting_on(info_hash):
+            return {'outcome': 'waiting', 'message': 'Already sent back to Wanted; waiting for a replacement'}
 
         if broken_files:
             # Files no live item plays can't be repaired onto anyone: hide them
@@ -1141,11 +1060,9 @@ def replace_entry(entry_name: str, info_hash: str, version_override: str = None,
         db_items = _find_db_items_by_entry_name(entry_name, info_hash)
         if db_items is AMBIGUOUS:
             logger.warning(f'[DebridRepair] replace_entry {entry_name!r}: ambiguous multi-version match, skipping without deleting')
-            log_repair_activity(
-                broken_nzb_id=f'debrid:{info_hash}',
-                broken_nzb_title=entry_name,
-                outcome='ambiguous',
-                triggered_by='debrid_repair',
+            log_once(
+                broken_id=f'debrid:{info_hash}', outcome='ambiguous',
+                broken_nzb_title=entry_name, triggered_by='debrid_repair',
             )
             return {'outcome': 'ambiguous', 'message': 'Multiple versions ambiguously match — refusing to guess which to repair'}
         if not isinstance(db_items, list):
@@ -1159,11 +1076,9 @@ def replace_entry(entry_name: str, info_hash: str, version_override: str = None,
                 f'[DebridRepair] replace_entry {entry_name!r}: {len(db_items)} DB row(s) share this torrent '
                 f'and the broken file was not identified — refusing to guess or delete the torrent'
             )
-            log_repair_activity(
-                broken_nzb_id=f'debrid:{info_hash}',
-                broken_nzb_title=entry_name,
-                outcome='ambiguous',
-                triggered_by='debrid_repair',
+            log_once(
+                broken_id=f'debrid:{info_hash}', outcome='ambiguous',
+                broken_nzb_title=entry_name, triggered_by='debrid_repair',
             )
             return {
                 'outcome': 'ambiguous',
@@ -1175,14 +1090,8 @@ def replace_entry(entry_name: str, info_hash: str, version_override: str = None,
 
         if not live:
             deleted = _delete_torrent_if_unshared(info_hash, entry_name, set(), force_keep=keep_torrent)
-            if deleted:
-                _delete_from_plex_by_entry_name(entry_name)
-            log_repair_activity(
-                broken_nzb_id=f'debrid:{info_hash}',
-                broken_nzb_title=entry_name,
-                outcome='not_found',
-                triggered_by='debrid_repair',
-            )
+            log_once(broken_id=f'debrid:{info_hash}', outcome='not_found',
+                     broken_nzb_title=entry_name, triggered_by='debrid_repair')
             message = f'No DB item found for {entry_name!r}'
             if not deleted:
                 message += ' — torrent kept because other items still use it'
@@ -1229,7 +1138,6 @@ def replace_entry(entry_name: str, info_hash: str, version_override: str = None,
                 )
                 return {'outcome': 'skipped_junk_source', 'message': junk_reason, 'torrent_deleted': False}
             if deleted:
-                _delete_from_plex_by_entry_name(entry_name)
                 sample = live[0]
                 log_repair_activity(
                     item_id=sample.get('id'),
@@ -1239,10 +1147,10 @@ def replace_entry(entry_name: str, info_hash: str, version_override: str = None,
                     episode_number=sample.get('episode_number'),
                     broken_nzb_id=f'debrid:{info_hash}',
                     broken_nzb_title=entry_name,
-                    outcome='plex_deleted',
+                    outcome='orphan_removed',
                     triggered_by='debrid_repair',
                 )
-                return {'outcome': 'plex_deleted', 'message': 'Orphan entry removed from cli_mount', 'torrent_deleted': True}
+                return {'outcome': 'orphan_removed', 'message': 'Orphan entry removed from cli_mount', 'torrent_deleted': True}
             logger.info(
                 f'[DebridRepair] replace_entry {entry_name!r}: broken item already replaced; '
                 f'torrent kept for siblings'
@@ -1253,50 +1161,23 @@ def replace_entry(entry_name: str, info_hash: str, version_override: str = None,
                 'torrent_deleted': False,
             }
 
-        moved = []
-        # Symlinked/Local: the replacement lands as a new file in the same folder, which Plex
-        # attaches to the existing item as a second version. Deleting the Plex item here (by
-        # ratingKey, before the replacement exists) made it come back as a brand-new "recently
-        # added" item. Only the symlink goes now; the dead Plex version is removed once the
-        # replacement is collected (post_processing -> start_dead_plex_version_cleanup).
-        from utilities.settings import get_setting
-        keep_plex_item = get_setting('File Management', 'file_collection_management') == 'Symlinked/Local'
-        for item in repairable:
-            item_id = item.get('id')
-            if not keep_plex_item:
-                _delete_from_plex(item)
-            _unlink_item_symlink(item)
-            if _reset_item_to_wanted(item_id):
-                moved.append(item_id)
-                logger.info(
-                    f'[DebridRepair] replace_entry {entry_name!r}: item {item_id} '
-                    f'(S{item.get("season_number")}E{item.get("episode_number")}) moved to Wanted'
-                )
-            log_repair_activity(
-                item_id=item_id,
-                title=item.get('title'),
-                media_type=item.get('type'),
-                season_number=item.get('season_number'),
-                episode_number=item.get('episode_number'),
-                broken_nzb_id=f'debrid:{info_hash}',
-                broken_nzb_title=entry_name,
-                outcome='replaced' if item_id in moved else 'no_replacement',
-                triggered_by='debrid_repair',
-            )
-
-        deleted = False
-        if moved:
-            # Only the rows that actually left the torrent are excluded. A row
-            # whose reset failed is still Collected and must keep the torrent.
-            deleted = _delete_torrent_if_unshared(
-                info_hash, entry_name, set(moved), force_keep=keep_torrent,
-            )
-        outcome = 'replaced' if moved else 'no_replacement'
+        reason = (broken_files[0].get('reason') or broken_files[0].get('failure_reason')
+                  if broken_files else '') or 'reported broken'
+        # The torrent, symlink and media-server entry stay until a replacement is
+        # collected; its cleanup removes them (and keeps a torrent siblings use).
+        moved = send_broken_to_wanted(
+            repairable,
+            broken_id=f'debrid:{info_hash}',
+            broken_title=entry_name,
+            reason=reason.replace('_', ' '),
+            triggered_by='debrid_repair',
+        )
+        outcome = 'sent_to_wanted' if moved else 'no_replacement'
         return {
             'outcome': outcome,
-            'success': outcome == 'replaced',
+            'success': bool(moved),
             'item_ids': moved,
-            'torrent_deleted': deleted,
+            'torrent_deleted': False,
         }
     except Exception as e:
         logger.error(f'[DebridRepair] replace_entry error for {entry_name!r}: {e}', exc_info=True)
@@ -1307,11 +1188,11 @@ def replace_entry(entry_name: str, info_hash: str, version_override: str = None,
 # Full repair cycle
 # ---------------------------------------------------------------------------
 
-def run_repair(triggered_by: str = 'scheduled', version_override: str = None) -> dict:
+def run_repair(triggered_by: str = 'scheduled') -> dict:
     """
     Full repair cycle for broken torrent entries.
-    - missing_provider_link → reinsert_entry (re-trigger cli_mount link resolver)
-    - Other reasons → replace_entry (delete + reset to Wanted)
+    - missing_provider_link → reinsert_entry (re-add the same torrent, once)
+    - Other reasons → replace_entry (send the broken file's item back to Wanted)
     """
     if not _repair_lock.acquire(blocking=False):
         logger.info('[DebridRepair] Repair already in progress — skipping')
@@ -1321,8 +1202,11 @@ def run_repair(triggered_by: str = 'scheduled', version_override: str = None) ->
         summary = {
             'broken_found': 0,
             'reinserted': 0,
-            'replaced': 0,
+            'sent_to_wanted': 0,
+            'waiting': 0,
+            'unused_files': 0,
             'not_found': 0,
+            'orphan_removed': 0,
             'skipped_junk_source': 0,
             'ambiguous': 0,
             'errors': 0,
@@ -1352,177 +1236,30 @@ def run_repair(triggered_by: str = 'scheduled', version_override: str = None) ->
 
             try:
                 if failure_reason == 'missing_provider_link':
-                    result = reinsert_entry(entry_name, info_hash)
-                    if result.get('outcome') == 'reinserted':
-                        summary['reinserted'] += 1
-                    else:
-                        summary['errors'] += 1
+                    result = reinsert_entry(entry_name, info_hash, broken_files=broken_files)
                 else:
                     result = replace_entry(
                         entry_name, info_hash,
-                        version_override=version_override,
                         broken_files=broken_files,
                         job_id=entry.get('job_id') or '',
                     )
-                    outcome = result.get('outcome', 'error')
-                    if outcome == 'replaced':
-                        summary['replaced'] += 1
-                    elif outcome == 'unused_file':
-                        summary['unused_files'] = summary.get('unused_files', 0) + result.get('unused', 0)
-                    elif outcome == 'skipped_junk_source':
-                        summary['skipped_junk_source'] += 1
-                    elif outcome == 'not_found':
-                        summary['not_found'] += 1
-                    elif outcome in ('ambiguous', 'kept_shared'):
-                        summary['ambiguous'] += 1
-                    else:
-                        summary['errors'] += 1
+                outcome = result.get('outcome', 'error')
+                if outcome == 'unused_file':
+                    summary['unused_files'] += result.get('unused', 0)
+                elif outcome == 'kept_shared':
+                    summary['ambiguous'] += 1
+                elif outcome in summary:
+                    summary[outcome] += len(result.get('item_ids') or []) or 1
+                else:
+                    summary['errors'] += 1
+                if outcome in ('reinserted', 'orphan_removed'):
+                    time.sleep(2)  # these called the debrid; avoid its rate limit
             except Exception as e:
                 logger.error(f'[DebridRepair] Error processing {entry_name!r}: {e}', exc_info=True)
                 summary['errors'] += 1
-            # Small delay between entries to avoid RD 429 rate limiting
-            time.sleep(2)
 
         logger.info(f'[DebridRepair] Repair cycle complete: {summary}')
         return summary
     finally:
         _repair_lock.release()
 
-
-# ---------------------------------------------------------------------------
-# Delete all broken
-# ---------------------------------------------------------------------------
-
-def delete_all_broken() -> dict:
-    """Delete all broken torrent entries from cli_mount and reset CLI items to Wanted."""
-    try:
-        from database.database_writing import update_media_item_state
-        broken = fetch_broken_items()
-        if not broken:
-            return {'deleted_climount': 0, 'deleted_plex': 0, 'reset_db': 0}
-
-        deleted_climount = 0
-        deleted_plex = 0
-        reset_db = 0
-
-        for entry in broken:
-            entry_name = entry.get('entry_name') or entry.get('name') or ''
-            broken_files = entry.get('broken_files') or []
-            info_hash = (entry.get('info_hash') or entry.get('hash') or
-                         (broken_files[0].get('info_hash') if broken_files else '') or '')
-
-            db_items = _find_db_items_by_entry_name(entry_name, info_hash) if entry_name else []
-            if db_items is AMBIGUOUS:
-                logger.warning(f'[DebridRepair] delete_all_broken: ambiguous multi-version match for {entry_name!r} — skipping this entry')
-                continue
-            if not isinstance(db_items, list):
-                db_items = []
-            targets, status = select_broken_db_items(
-                db_items, broken_files, info_hash, fetch_by_id=_fetch_media_item,
-            )
-            if status == 'unresolved':
-                logger.warning(
-                    f'[DebridRepair] delete_all_broken: {entry_name!r} is a shared torrent and the '
-                    f'broken file was not identified — skipping so siblings are not reset'
-                )
-                continue
-            live = [i for i in targets if i.get('state') in _LIVE_STATES and not _is_orphan_entry(i, info_hash)]
-            reset_ids = []
-            for item in live:
-                _unlink_item_symlink(item)
-                if _delete_from_plex(item):
-                    deleted_plex += 1
-                try:
-                    try:
-                        from database.scraper_grabs import mark_current_grab
-                        mark_current_grab(item['id'], 'repaired', 'debrid repair: broken file')
-                    except Exception:
-                        pass  # scraper stats are best-effort
-                    update_media_item_state(item['id'], 'Wanted')
-                    reset_db += 1
-                    reset_ids.append(item['id'])
-                except Exception as dbe:
-                    logger.warning(f'[DebridRepair] DB reset failed for item {item.get("id")}: {dbe}')
-            if _delete_torrent_if_unshared(
-                info_hash, entry_name, set(reset_ids), force_keep=(status == 'partial'),
-            ):
-                deleted_climount += 1
-
-        return {'deleted_climount': deleted_climount, 'deleted_plex': deleted_plex, 'reset_db': reset_db}
-    except Exception as e:
-        logger.error(f'[DebridRepair] delete_all_broken error: {e}', exc_info=True)
-        raise
-
-
-# ---------------------------------------------------------------------------
-# Activity log queries (filtered to debrid entries)
-# ---------------------------------------------------------------------------
-
-def get_repair_activity(limit: int = 25, offset: int = 0, outcome: str = None):
-    """Read repair activity from nzb_repair_activity where broken_nzb_id LIKE 'debrid:%'."""
-    try:
-        from database.core import get_db_connection
-        conn = get_db_connection()
-        try:
-            if outcome:
-                total = conn.execute(
-                    "SELECT COUNT(*) FROM nzb_repair_activity WHERE broken_nzb_id LIKE 'debrid:%' AND outcome = ?",
-                    (outcome,),
-                ).fetchone()[0]
-                rows = conn.execute(
-                    """SELECT * FROM nzb_repair_activity
-                       WHERE broken_nzb_id LIKE 'debrid:%' AND outcome = ?
-                       ORDER BY created_at DESC LIMIT ? OFFSET ?""",
-                    (outcome, limit, offset),
-                ).fetchall()
-            else:
-                total = conn.execute(
-                    "SELECT COUNT(*) FROM nzb_repair_activity WHERE broken_nzb_id LIKE 'debrid:%'",
-                ).fetchone()[0]
-                rows = conn.execute(
-                    """SELECT * FROM nzb_repair_activity
-                       WHERE broken_nzb_id LIKE 'debrid:%'
-                       ORDER BY created_at DESC LIMIT ? OFFSET ?""",
-                    (limit, offset),
-                ).fetchall()
-            return [dict(r) for r in rows], total
-        except Exception as e:
-            logger.debug(f'[DebridRepair] get_repair_activity error: {e}')
-            return [], 0
-        finally:
-            conn.close()
-    except Exception as e:
-        logger.debug(f'[DebridRepair] get_repair_activity DB connection error: {e}')
-        return [], 0
-
-
-def get_repair_stats(days: int = 30) -> dict:
-    """Count outcomes from nzb_repair_activity for debrid entries in the last N days."""
-    try:
-        from database.core import get_db_connection
-        conn = get_db_connection()
-        try:
-            since = f"datetime('now', '-{days} days')"
-            rows = conn.execute(
-                f"""SELECT outcome, COUNT(*) FROM nzb_repair_activity
-                   WHERE broken_nzb_id LIKE 'debrid:%' AND created_at >= {since}
-                   GROUP BY outcome"""
-            ).fetchall()
-            stats = {r[0]: r[1] for r in rows}
-            return {
-                'replaced': stats.get('replaced', 0),
-                'reinserted': stats.get('reinserted', 0),
-                'not_found': stats.get('not_found', 0),
-                'no_replacement': stats.get('no_replacement', 0),
-                'error': stats.get('error', 0),
-                'skipped_junk_source': stats.get('skipped_junk_source', 0),
-                'total': sum(stats.values()),
-            }
-        except Exception as e:
-            logger.debug(f'[DebridRepair] get_repair_stats error: {e}')
-            return {k: 0 for k in ('replaced', 'reinserted', 'not_found', 'no_replacement', 'error', 'skipped_junk_source', 'total')}
-        finally:
-            conn.close()
-    except Exception as e:
-        logger.debug(f'[DebridRepair] get_repair_stats DB connection error: {e}')
-        return {k: 0 for k in ('replaced', 'reinserted', 'not_found', 'no_replacement', 'error', 'skipped_junk_source', 'total')}

@@ -20,7 +20,6 @@ from .default_versions import HARDCODED_DEFAULT_VERSIONS, THREE_D_FILTER
 _SINGLE_VERSION_SETTINGS = (
     ('Reverse Parser', 'default_version', ''),
     ('Plex Movie Box Sets', 'grab_version', 'Default'),
-    ('Usenet Provider', 'repair_version', ''),
 )
 
 

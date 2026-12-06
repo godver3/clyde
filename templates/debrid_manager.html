@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 
 {% set _provider_name = usenet_provider_name|default('cli_mount') %}
-{% block title %}{{ 'Usenet Manager' if dm_mode == 'climount' else 'Debrid Manager' }}{% endblock %}
+{% block title %}Repair Manager{% endblock %}
 
 {% block head %}
 <link rel="stylesheet" href="{{ url_for('static', filename='css/tangerine/tangerine_debrid_manager.css') }}">
@@ -10,8 +10,8 @@
 {% block content %}
 <div class="dm-container">
     <div class="dm-header">
-        <h2>{{ 'Usenet Manager' if dm_mode == 'climount' else 'Debrid Manager' }}</h2>
-        {% if dm_mode != 'climount' and debrid_all_providers|length > 1 %}
+        <h2>Repair Manager</h2>
+        {% if has_debrid and debrid_all_providers|length > 1 %}
         <label class="dm-provider-pick" title="Active, Torrents, Usage and torrent actions use this provider. Audit checks every provider.">
             <select id="dm-provider-select" class="dm-select">
                 {% for p in debrid_all_providers %}<option value="{{ p.name }}">{{ p.name }}</option>{% endfor %}
@@ -41,51 +41,44 @@
         </script>
         {% endif %}
         <div class="dm-tabs">
-            {% if (show_climount_tab or builtin_mount_holds_debrid) and dm_mode != 'climount' %}
-            <button class="dm-tab{% if dm_default_tab == 'debrid-repair' %} active{% endif %}" data-tab="debrid-repair" title="Health checks and repair for mounted debrid torrents">
+            {% if show_repairs %}
+            <button class="dm-tab" data-tab="repairs" title="Health checks and repair for usenet and debrid files on the mount">
                 <svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4.318 6.318a4.5 4.5 0 000 6.364L12 20.364l7.682-7.682a4.5 4.5 0 00-6.364-6.364L12 7.636l-1.318-1.318a4.5 4.5 0 00-6.364 0z"/></svg>
-                Health &amp; Repair
-                <span class="dm-tab-badge" id="debrid-tab-badge" style="display:none"></span>
+                Repairs
+                <span class="dm-tab-badge" id="repairs-tab-badge" style="display:none"></span>
             </button>
             {% endif %}
-            {% if dm_mode != 'climount' %}
+            {% if has_debrid %}
             <button class="dm-tab{% if dm_default_tab == 'active' %} active{% endif %}" data-tab="active">
                 <svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M7 16a4 4 0 01-.88-7.903A5 5 0 1115.9 6L16 6a5 5 0 011 9.9M15 13l-3-3m0 0l-3 3m3-3v12"/></svg>
                 Active
                 <span class="dm-tab-badge" id="active-tab-count"></span>
             </button>
             {% endif %}
-            {% if dm_mode != 'climount' %}
+            {% if has_debrid %}
             <button class="dm-tab" data-tab="library">
                 <svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 7v10c0 2.21 3.582 4 8 4s8-1.79 8-4V7M4 7c0 2.21 3.582 4 8 4s8-1.79 8-4M4 7c0-2.21 3.582-4 8-4s8 1.79 8 4m0 5c0 2.21-3.582 4-8 4s-8-1.79-8-4"/></svg>
                 Torrents
                 <span class="dm-tab-badge" id="library-tab-count"></span>
             </button>
             {% endif %}
-            {% if dm_mode != 'climount' %}
+            {% if has_debrid %}
             <button class="dm-tab" data-tab="history">
                 <svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 20l-5.447-2.724A1 1 0 013 16.382V5.618a1 1 0 011.447-.894L9 7m0 13l6-3m-6 3V7m6 10l4.553 2.276A1 1 0 0021 18.382V7.618a1 1 0 00-.553-.894L15 4m0 13V4m0 0L9 7"/></svg>
                 Tracker
                 <span class="dm-tab-badge" id="history-tab-count"></span>
             </button>
             {% endif %}
-            {% if dm_mode != 'climount' %}
+            {% if has_debrid %}
             <button class="dm-tab" data-tab="maintenance">
                 <svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z"/><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"/></svg>
                 Maintenance
             </button>
             {% endif %}
-            {% if dm_mode != 'climount' %}
+            {% if has_debrid %}
             <button class="dm-tab" data-tab="usage">
                 <svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z"/></svg>
                 Usage
-            </button>
-            {% endif %}
-            {% if show_climount_tab and dm_mode == 'climount' %}
-            <button class="dm-tab" data-tab="usenet">
-                <svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4"/></svg>
-                cli_mount
-                <span class="dm-tab-badge" id="usenet-tab-badge" style="display:none"></span>
             </button>
             {% endif %}
             {% if show_plex_trash %}
@@ -97,7 +90,7 @@
             {% endif %}
             <button class="dm-tab" data-tab="reconcile">
                 <svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2m-6 9l2 2 4-4"/></svg>
-                {{ 'Library audit' if dm_mode == 'climount' else 'Audit' }}
+                Audit
                 <span class="dm-tab-badge" id="reconcile-tab-badge"></span>
             </button>
         </div>
@@ -631,40 +624,24 @@
         <div id="usage-error" class="dm-error" style="display:none"></div>
     </div>
 
-    {% if show_climount_tab or builtin_mount_holds_debrid %}
+    {% if show_repairs %}
         <style>
             /* Exact values from tangerine_overlays.css */
-            #usenet-content { font-family:'Inter',system-ui,sans-serif; font-size:13px; color:#f0f0f0; }
-            #usenet-content .un-header { display:flex; align-items:flex-start; justify-content:space-between; gap:1rem; margin-bottom:1.75rem; flex-wrap:wrap; }
-            #usenet-content .un-title { font-size: 14px; font-weight: 600; color: var(--text); border-left: 3px solid #e8601c; padding-left: 10px; line-height: 1.3;}
-            #usenet-content .un-subtitle { font-size:12px; color:#888; padding-left:13px; }
-            #usenet-content .un-actions { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
-            #usenet-content .un-btn { display:inline-flex; align-items:center; gap:8px; height:36px; padding:0 14px; border-radius:8px; font-size:13px; font-weight:500; font-family:'Inter',system-ui,sans-serif; cursor:pointer; border:1px solid #333; background:#1e1e1e; color:#ccc; transition:background .15s,color .15s; white-space:nowrap; }
-            #usenet-content .un-btn:hover { background:#2a2a2a; color:#fff; }
-            #usenet-content .un-btn i { font-size:13px; }
-            #usenet-content .un-stats { display:grid; grid-template-columns:repeat(auto-fit,minmax(160px,1fr)); gap:10px; margin-bottom:1.25rem; }
-            #usenet-content .un-card { background:#161616; border:1px solid #252525; border-radius:8px; padding:16px 14px 12px; position:relative; overflow:hidden; text-align:left; }
-            #usenet-content .un-card::after { content:''; position:absolute; top:0; left:0; right:0; height:2px; background:#e8601c; opacity:.5; border-radius:8px 8px 0 0; }
-            #usenet-content .un-val { font-size:26px; font-weight:700; color:#e8601c; font-family:'JetBrains Mono','Fira Code',ui-monospace,monospace; line-height:1; margin-bottom:6px; }
-            #usenet-content .un-lbl { font-size:9px; font-weight:700; letter-spacing:.8px; text-transform:uppercase; color:#888; margin-bottom:8px; }
-            /* Debrid sub-tab shares same card/btn styles via dr- prefixed IDs */
-            #dr-content { font-family:'Inter',system-ui,sans-serif; font-size:13px; color:#f0f0f0; }
-            #dr-content .un-header { display:flex; align-items:flex-start; justify-content:space-between; gap:1rem; margin-bottom:1.75rem; flex-wrap:wrap; }
-            #dr-content .un-title { font-size: 14px; font-weight: 600; color: var(--text); border-left: 3px solid #CE93D8; padding-left: 10px; line-height: 1.3;}
-            #dr-content .un-subtitle { font-size:12px; color:#888; padding-left:13px; }
-            #dr-content .un-actions { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
-            #dr-content .un-btn { display:inline-flex; align-items:center; gap:8px; height:36px; padding:0 14px; border-radius:8px; font-size:13px; font-weight:500; font-family:'Inter',system-ui,sans-serif; cursor:pointer; border:1px solid #333; background:#1e1e1e; color:#ccc; transition:background .15s,color .15s; white-space:nowrap; }
-            #dr-content .un-btn:hover { background:#2a2a2a; color:#fff; }
-            #dr-content .un-btn i { font-size:13px; }
-            #dr-content .un-stats { display:grid; grid-template-columns:repeat(auto-fit,minmax(160px,1fr)); gap:10px; margin-bottom:1.25rem; }
-            #dr-content .un-card { background:#161616; border:1px solid #252525; border-radius:8px; padding:16px 14px 12px; position:relative; overflow:hidden; text-align:left; }
-            #dr-content .un-card::after { content:''; position:absolute; top:0; left:0; right:0; height:2px; background:#CE93D8; opacity:.5; border-radius:8px 8px 0 0; }
-            #dr-content .un-val { font-size:26px; font-weight:700; color:#CE93D8; font-family:'JetBrains Mono','Fira Code',ui-monospace,monospace; line-height:1; margin-bottom:6px; }
-            #dr-content .un-lbl { font-size:9px; font-weight:700; letter-spacing:.8px; text-transform:uppercase; color:#888; margin-bottom:8px; }
-            /* cli_mount sub-tab nav */
-            .dcy-subtab-btn { display:inline-flex; align-items:center; gap:6px; padding:8px 16px; border-radius:8px 8px 0 0; border:1px solid transparent; background:none; color:#888; font-size:13px; font-weight:500; cursor:pointer; transition:background .15s,color .15s; border-bottom:none; margin-bottom:-1px; }
-            .dcy-subtab-btn.active { background:#1e1e1e; border-color:#252525; color:#f0f0f0; }
-            .dcy-subtab-btn:not(.active):hover { color:#ccc; }
+            #rp-content { font-family:'Inter',system-ui,sans-serif; font-size:13px; color:#f0f0f0; }
+            #rp-content .un-header { display:flex; align-items:flex-start; justify-content:space-between; gap:1rem; margin-bottom:1.75rem; flex-wrap:wrap; }
+            #rp-content .un-title { font-size: 14px; font-weight: 600; color: var(--text); border-left: 3px solid #e8601c; padding-left: 10px; line-height: 1.3;}
+            #rp-content .un-subtitle { font-size:12px; color:#888; padding-left:13px; max-width:560px; }
+            #rp-content .un-actions { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
+            #rp-content .un-btn { display:inline-flex; align-items:center; gap:8px; height:36px; padding:0 14px; border-radius:8px; font-size:13px; font-weight:500; font-family:'Inter',system-ui,sans-serif; cursor:pointer; border:1px solid #333; background:#1e1e1e; color:#ccc; transition:background .15s,color .15s; white-space:nowrap; }
+            #rp-content .un-btn:hover { background:#2a2a2a; color:#fff; }
+            #rp-content .un-btn i { font-size:13px; }
+            #rp-content .un-btn-sm { height:28px; padding:0 10px; font-size:12px; }
+            #rp-content .un-stats { display:grid; grid-template-columns:repeat(auto-fit,minmax(160px,1fr)); gap:10px; margin-bottom:1.25rem; }
+            #rp-content .un-card { background:#161616; border:1px solid #252525; border-radius:8px; padding:16px 14px 12px; position:relative; overflow:hidden; text-align:left; }
+            #rp-content .un-card::after { content:''; position:absolute; top:0; left:0; right:0; height:2px; background:#e8601c; opacity:.5; border-radius:8px 8px 0 0; }
+            #rp-content .un-val { font-size:26px; font-weight:700; color:#e8601c; font-family:'JetBrains Mono','Fira Code',ui-monospace,monospace; line-height:1; margin-bottom:6px; }
+            #rp-content .un-lbl { font-size:9px; font-weight:700; letter-spacing:.8px; text-transform:uppercase; color:#888; margin-bottom:8px; }
+            #rp-content .un-sub { font-size:11px; color:#777; }
             /* Protocol badges — same colors as upgrade_hub.css */
             .dr-proto-badge { display:inline-block; font-size:0.65rem; font-weight:700; padding:1px 5px; border-radius:3px; margin-left:4px; vertical-align:middle; letter-spacing:0.04em; text-transform:uppercase; }
             .dr-proto-nzb { background:#1a2a3a; color:#80CBC4; border:1px solid #2a5a55; }
@@ -691,9 +668,10 @@
 
     {% endif %}
 
-    {% if show_climount_tab %}
-    <!-- ── USENET TAB (cli_mount) ── -->
-    <div id="usenet-tab" class="dm-panel">
+    {% if show_repairs %}
+    <!-- ── REPAIRS TAB (usenet + debrid) ── -->
+    <div id="repairs-tab" class="dm-panel">
+        {% if show_climount_tab %}
         <!-- ── ACTIVE FILES WIDGET ── -->
         <style>
             #af-widget { margin-bottom:16px; }
@@ -730,75 +708,86 @@
             </div>
             <div id="af-list"><div id="af-empty" style="display:none">No active files</div></div>
         </div>
+        {% endif %}
 
-        <!-- Usenet sub-tab content -->
-        <div id="usenet-subtab-content" style="padding-top:16px">
-        <div id="usenet-loading" style="padding:40px;text-align:center;color:#888">Loading…</div>
-        <div id="usenet-content" style="display:none">
-
+        <div id="rp-loading" style="padding:40px;text-align:center;color:#888">Loading…</div>
+        <div id="rp-content" style="display:none">
             <div class="un-header">
                 <div>
                     <h1 class="un-title">Health &amp; Repair</h1>
-                    <p class="un-subtitle">Usenet NZB health monitoring and automatic repair</p>
+                    <p class="un-subtitle">A broken usenet or debrid file sends its item back to Wanted. The old file stays in the library until a replacement is collected.</p>
                 </div>
-                <div class="un-actions" style="flex-wrap:nowrap">
-                    <div style="position:relative;display:inline-block" id="usenet-scan-btn-wrap">
-                        <button id="usenet-scan-btn" onclick="usenetTriggerScan(false)" class="un-btn" style="padding-right:28px">
+                <div class="un-actions">
+                    <div style="position:relative;display:inline-block">
+                        <button id="rp-scan-btn" onclick="repairsTriggerScan(false)" class="un-btn" style="padding-right:28px">
                             <i class="fa-solid fa-rotate" style="color:#e8601c"></i> Run Health Scan
                         </button>
-                        <select onchange="if(this.value){usenetTriggerScan(this.value==='full');this.value=''}" style="position:absolute;top:0;right:0;height:100%;width:24px;opacity:0;cursor:pointer;border:none;background:none">
+                        <select id="rp-scan-select" onchange="if(this.value){repairsTriggerScan(this.value==='full');this.value=''}" style="position:absolute;top:0;right:0;height:100%;width:24px;opacity:0;cursor:pointer;border:none;background:none" aria-label="Scan type">
                             <option value=""></option>
                             <option value="partial">Partial (unchecked only)</option>
                             <option value="full">Full (all files)</option>
                         </select>
-                        <i class="fa-solid fa-chevron-down" id="usenet-scan-chevron" style="position:absolute;right:8px;top:50%;transform:translateY(-50%);font-size:0.65rem;pointer-events:none;color:#aaa"></i>
+                        <i class="fa-solid fa-chevron-down" id="rp-scan-chevron" style="position:absolute;right:8px;top:50%;transform:translateY(-50%);font-size:0.65rem;pointer-events:none;color:#aaa"></i>
                     </div>
-                    <button id="usenet-view-broken-btn" onclick="usenetViewBroken()" class="un-btn">
-                        <i class="fa-solid fa-eye" style="color:#ef4444"></i> View Broken <span id="usenet-broken-badge" style="display:none;background:#ff4444;color:#fff;border-radius:10px;padding:1px 7px;font-size:0.75rem;margin-left:2px"></span>
+                    <button id="rp-view-broken-btn" onclick="repairsViewBroken()" class="un-btn">
+                        <i class="fa-solid fa-eye" style="color:#ef4444"></i> View Broken <span id="rp-broken-badge" style="display:none;background:#ff4444;color:#fff;border-radius:10px;padding:1px 7px;font-size:0.75rem;margin-left:2px"></span>
                     </button>
-                    <select id="usenet-version-select" onchange="usenetSaveVersion(this.value)" class="un-btn" style="cursor:pointer;min-width:130px">
-                        <option value="">Item's version</option>
-                    </select>
-                    <button id="usenet-fix-btn" onclick="usenetRunRepair()" class="un-btn">
-                        <i class="fa-solid fa-wrench" style="color:#e8601c"></i> Fix Broken
+                    <button id="rp-run-btn" onclick="repairsRun()" class="un-btn" title="Send everything reported broken back to Wanted now">
+                        <i class="fa-solid fa-wrench" style="color:#e8601c"></i> Repair Now
                     </button>
-                    <button id="usenet-delete-broken-btn" onclick="usenetDeleteAllBroken()" class="un-btn">
-                        <i class="fa-solid fa-trash" style="color:#ef4444"></i> Delete All Broken
+                    {% if has_debrid_mount %}
+                    <button id="rp-delete-ghosts-btn" onclick="repairsDeleteGhostEntries()" class="un-btn" title="Remove health records of debrid torrents that are no longer on the mount">
+                        <i class="fa-solid fa-ghost" style="color:#f59e0b"></i> Delete Ghost Entries
                     </button>
+                    {% endif %}
                 </div>
             </div>
 
             <div class="un-stats">
                 <div class="un-card">
-                    <div class="un-val" style="color:#4ade80" id="usenet-stat-healthy">—</div>
+                    <div class="un-val" style="color:#4ade80" id="rp-stat-healthy">—</div>
                     <div class="un-lbl">Healthy</div>
                 </div>
                 <div class="un-card">
-                    <div class="un-val" style="color:#ff6b6b" id="usenet-stat-broken">—</div>
+                    <div class="un-val" style="color:#ff6b6b" id="rp-stat-broken">—</div>
                     <div class="un-lbl">Broken</div>
                 </div>
                 <div class="un-card">
-                    <div class="un-val" style="color:var(--text-secondary,#888)" id="usenet-stat-unknown">—</div>
-                    <div class="un-lbl">Unknown</div>
+                    <div class="un-val" style="color:var(--text-secondary,#888)" id="rp-stat-unknown">—</div>
+                    <div class="un-lbl">Not checked yet</div>
                 </div>
                 <div class="un-card">
-                    <div class="un-val" style="color:#ff6b35" id="usenet-stat-repaired">—</div>
-                    <div class="un-lbl">Repaired (30d)</div>
+                    <div class="un-val" style="color:#ff6b35" id="rp-stat-sent">—</div>
+                    <div class="un-lbl">Sent to Wanted (30d)</div>
                 </div>
                 <div class="un-card">
-                    <div class="un-val" style="color:#fbbf24" id="usenet-stat-notfound">—</div>
-                    <div class="un-lbl">Not Found (30d)</div>
+                    <div class="un-val" style="color:#CE93D8" id="rp-stat-reinserted">—</div>
+                    <div class="un-lbl">Re-added to debrid (30d)</div>
                 </div>
             </div>
 
-            <div id="usenet-repair-running" style="display:none;background:var(--card-background,#1e1e1e);border:1px solid var(--border-color,#333);border-radius:8px;padding:12px 16px;margin-bottom:16px">
-                <div style="font-size:12px;color:var(--text-secondary,#888);margin-bottom:8px" id="usenet-repair-status-text">Repair running…</div>
-                <div style="height:3px;background:var(--border-color,#333);border-radius:2px;overflow:hidden">
-                    <div id="usenet-repair-bar" style="height:100%;background:#ff6b35;width:0%;transition:width 0.5s ease"></div>
-                </div>
+            <div id="rp-running" style="display:none;background:var(--card-background,#1e1e1e);border:1px solid var(--border-color,#333);border-radius:8px;padding:12px 16px;margin-bottom:16px">
+                <div style="font-size:12px;color:var(--text-secondary,#888)" id="rp-status-text">Repair running…</div>
             </div>
 
-            <div class="rs-section" data-rs-root="nzb">
+            <div id="rp-broken-list" style="display:none;margin-bottom:20px">
+                <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:12px">
+                    <div class="un-title">Currently Broken</div>
+                    <button onclick="document.getElementById('rp-broken-list').style.display='none'" style="background:none;border:none;color:var(--text-secondary,#888);cursor:pointer;font-size:20px;line-height:1" aria-label="Close">&times;</button>
+                </div>
+                <table style="width:100%;border-collapse:collapse;font-size:13px">
+                    <thead><tr style="border-bottom:2px solid var(--border-color,#333);text-align:left">
+                        <th style="padding:8px 12px;color:var(--text-secondary,#888);font-weight:600;width:80px">Type</th>
+                        <th style="padding:8px 12px;color:var(--text-secondary,#888);font-weight:600">Title</th>
+                        <th style="padding:8px 12px;color:var(--text-secondary,#888);font-weight:600">Reason</th>
+                        <th style="padding:8px 12px;color:var(--text-secondary,#888);font-weight:600;text-align:right;white-space:nowrap">Broken Files</th>
+                        <th style="padding:8px 12px;color:var(--text-secondary,#888);font-weight:600;text-align:center;white-space:nowrap">Action</th>
+                    </tr></thead>
+                    <tbody id="rp-broken-tbody"></tbody>
+                </table>
+            </div>
+
+            <div class="rs-section" data-rs-root="all">
                 <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;flex-wrap:wrap;gap:10px">
                     <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
                         <div class="un-title">Nightly Repair Scan</div>
@@ -826,222 +815,39 @@
                 </div>
             </div>
 
-            <div id="usenet-inflight-section" style="display:none;margin-bottom:20px">
-                <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:12px;flex-wrap:wrap;gap:10px">
-                    <div class="un-title">In-Flight Repairs <span id="usenet-inflight-badge" style="background:#ffaa44;color:#111;border-radius:10px;padding:1px 8px;font-size:0.75rem;margin-left:6px">0</span></div>
-                    <button onclick="usenetLoadInFlight()" class="un-btn"><i class="fa-solid fa-rotate" style="color:#e8601c"></i> Refresh</button>
-                </div>
-                <table style="width:100%;border-collapse:collapse;font-size:13px">
-                    <thead><tr style="border-bottom:2px solid var(--border-color,#333);text-align:left">
-                        <th style="padding:8px 12px;color:var(--text-secondary,#888);font-weight:600">Title</th>
-                        <th style="padding:8px 12px;color:var(--text-secondary,#888);font-weight:600">Stage</th>
-                        <th style="padding:8px 12px;color:var(--text-secondary,#888);font-weight:600">Candidate</th>
-                        <th style="padding:8px 12px;color:var(--text-secondary,#888);font-weight:600">Last Error</th>
-                        <th style="padding:8px 12px;color:var(--text-secondary,#888);font-weight:600">Next Retry</th>
-                        <th style="padding:8px 12px;color:var(--text-secondary,#888);font-weight:600;text-align:center">Actions</th>
-                    </tr></thead>
-                    <tbody id="usenet-inflight-tbody"></tbody>
-                </table>
-            </div>
-
-            <div id="usenet-broken-list" style="display:none;margin-bottom:20px">
-                <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:12px">
-                    <div class="un-title">Currently Broken</div>
-                    <button onclick="document.getElementById('usenet-broken-list').style.display='none'" style="background:none;border:none;color:var(--text-secondary,#888);cursor:pointer;font-size:20px;line-height:1">&times;</button>
-                </div>
-                <table style="width:100%;border-collapse:collapse;font-size:13px">
-                    <thead><tr style="border-bottom:2px solid var(--border-color,#333);text-align:left">
-                        <th style="padding:8px 12px;color:var(--text-secondary,#888);font-weight:600">Title</th>
-                        <th style="padding:8px 12px;color:var(--text-secondary,#888);font-weight:600;text-align:right;white-space:nowrap">Broken Files</th>
-                        <th style="padding:8px 12px;color:var(--text-secondary,#888);font-weight:600;text-align:center;white-space:nowrap">Action</th>
-                    </tr></thead>
-                    <tbody id="usenet-broken-tbody"></tbody>
-                </table>
-            </div>
-
             <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:16px;flex-wrap:wrap;gap:10px">
-                <div class="un-title">Repair Activity Log</div>
+                <div class="un-title">Repair Log</div>
                 <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
-                    <select id="usenet-filter-select" onchange="usenetLoadActivity(this.value||null)" class="un-btn" style="cursor:pointer;min-width:160px">
+                    <select id="rp-source-select" onchange="repairsLoadActivity()" class="un-btn" style="cursor:pointer;min-width:120px" aria-label="Type">
+                        <option value="">Usenet + debrid</option>
+                        <option value="usenet">Usenet</option>
+                        <option value="debrid">Debrid</option>
+                    </select>
+                    <select id="rp-outcome-select" onchange="repairsLoadActivity()" class="un-btn" style="cursor:pointer;min-width:160px" aria-label="Outcome">
                         <option value="">All outcomes</option>
-                        <option value="replaced">Replaced</option>
-                        <option value="replacement_pending">Pending verification</option>
-                        <option value="not_found">Not Found</option>
-                        <option value="plex_deleted">Plex Deleted</option>
+                        <option value="sent_to_wanted">Sent to Wanted</option>
+                        <option value="reinserted">Re-added</option>
+                        <option value="not_found">Not in library</option>
+                        <option value="orphan_removed">Removed (unused)</option>
+                        <option value="ambiguous">Skipped (unclear)</option>
                         <option value="skipped_junk_source">Junk</option>
                         <option value="unused_file">Unused file</option>
-                        <option value="ambiguous">Skipped</option>
-                        <option value="cancelled">Cancelled</option>
-                        <option value="error">Error</option>
                     </select>
-                    <button onclick="usenetLoadActivity(document.getElementById('usenet-filter-select').value||null)" class="un-btn"><i class="fa-solid fa-rotate" style="color:#e8601c"></i> Refresh</button>
-                    <button onclick="usenetClearActivity()" class="un-btn"><i class="fa-solid fa-trash" style="color:#ff4444"></i> Clear Log</button>
+                    <button onclick="repairsLoadActivity()" class="un-btn"><i class="fa-solid fa-rotate" style="color:#e8601c"></i> Refresh</button>
+                    <button onclick="repairsClearActivity()" class="un-btn"><i class="fa-solid fa-trash" style="color:#ff4444"></i> Clear Log</button>
                 </div>
             </div>
-            <div id="usenet-activity-container">
+            <div id="rp-activity-container">
                 <p style="color:var(--text-secondary,#666);padding:20px 0">Loading activity…</p>
             </div>
-            <div id="usenet-activity-pagination" style="display:none;margin-top:16px;display:flex;justify-content:center;align-items:center;gap:8px">
-                <button class="un-btn" id="usenet-prev-btn" onclick="usenetActivityPage(-1)" disabled>&#8592; Previous</button>
-                <span id="usenet-activity-info" style="font-size:13px;color:var(--text-secondary,#666);padding:0 10px"></span>
-                <button class="un-btn" id="usenet-next-btn" onclick="usenetActivityPage(1)" disabled>Next &#8594;</button>
+            <div id="rp-activity-pagination" style="display:none;margin-top:16px;justify-content:center;align-items:center;gap:8px">
+                <button class="un-btn" id="rp-prev-btn" onclick="repairsActivityPage(-1)" disabled>&#8592; Previous</button>
+                <span id="rp-activity-info" style="font-size:13px;color:var(--text-secondary,#666);padding:0 10px"></span>
+                <button class="un-btn" id="rp-next-btn" onclick="repairsActivityPage(1)" disabled>Next &#8594;</button>
             </div>
-
         </div>
-        <div id="usenet-error" style="display:none;padding:20px;color:#f87171;text-align:center"></div>
-        </div><!-- /usenet-subtab-content -->
-
-
-    </div><!-- /usenet-tab -->
-    {% endif %}
-    {% if (show_climount_tab or builtin_mount_holds_debrid) and dm_mode != 'climount' %}
-    <!-- ── HEALTH & REPAIR TAB ── -->
-    <div id="debrid-repair-tab" class="dm-panel{% if dm_default_tab == 'debrid-repair' %} active{% endif %}">
-        <div id="debrid-subtab-content">
-        {% if show_climount_tab %}<div id="dr-loading" style="padding:40px;text-align:center;color:#888">Loading…</div>{% endif %}
-        <div id="dr-content"{% if show_climount_tab %} style="display:none"{% endif %}>
-            {% if show_climount_tab %}
-
-            <div class="un-header">
-                <div>
-                    <h1 class="un-title">Debrid Health &amp; Repair</h1>
-                    <p class="un-subtitle">Health checks and repair for debrid torrents served through cli_mount</p>
-                </div>
-                <div class="un-actions" style="flex-wrap:nowrap">
-                    <div style="position:relative;display:inline-block" id="dr-scan-btn-wrap">
-                        <button id="dr-scan-btn" onclick="debridTriggerScan(false)" class="un-btn" style="padding-right:28px">
-                            <i class="fa-solid fa-rotate" style="color:#CE93D8"></i> Run Health Scan
-                        </button>
-                        <select onchange="if(this.value){debridTriggerScan(this.value==='full');this.value=''}" style="position:absolute;top:0;right:0;height:100%;width:24px;opacity:0;cursor:pointer;border:none;background:none">
-                            <option value=""></option>
-                            <option value="partial">Partial (unchecked only)</option>
-                            <option value="full">Full (all files)</option>
-                        </select>
-                        <i class="fa-solid fa-chevron-down" id="dr-scan-chevron" style="position:absolute;right:8px;top:50%;transform:translateY(-50%);font-size:0.65rem;pointer-events:none;color:#aaa"></i>
-                    </div>
-                    <button id="dr-view-broken-btn" onclick="debridViewBroken()" class="un-btn">
-                        <i class="fa-solid fa-eye" style="color:#ef4444"></i> View Broken <span id="dr-broken-badge" style="display:none;background:#ff4444;color:#fff;border-radius:10px;padding:1px 7px;font-size:0.75rem;margin-left:2px"></span>
-                    </button>
-                    <select id="debrid-version-select" onchange="debridSaveVersion(this.value)" class="un-btn" style="cursor:pointer;min-width:130px">
-                        <option value="">Item's version</option>
-                    </select>
-                    <button id="dr-fix-btn" onclick="debridRunRepair()" class="un-btn">
-                        <i class="fa-solid fa-wrench" style="color:#CE93D8"></i> Fix Broken
-                    </button>
-                    <button id="dr-delete-broken-btn" onclick="debridDeleteAllBroken()" class="un-btn">
-                        <i class="fa-solid fa-trash" style="color:#ef4444"></i> Delete All Broken
-                    </button>
-                    <button id="dr-delete-ghosts-btn" onclick="debridDeleteGhostEntries()" class="un-btn">
-                        <i class="fa-solid fa-ghost" style="color:#f59e0b"></i> Delete Ghost Entries
-                    </button>
-                </div>
-            </div>
-
-            <div class="un-stats">
-                <div class="un-card">
-                    <div class="un-val" style="color:#4ade80" id="dr-stat-healthy">—</div>
-                    <div class="un-lbl">Healthy</div>
-                </div>
-                <div class="un-card">
-                    <div class="un-val" style="color:#ff6b6b" id="dr-stat-broken">—</div>
-                    <div class="un-lbl">Broken</div>
-                </div>
-                <div class="un-card">
-                    <div class="un-val" style="color:var(--text-secondary,#888)" id="dr-stat-unknown">—</div>
-                    <div class="un-lbl">Unknown</div>
-                </div>
-                <div class="un-card">
-                    <div class="un-val" style="color:#CE93D8" id="dr-stat-reinserted">—</div>
-                    <div class="un-lbl">Re-inserted (30d)</div>
-                </div>
-                <div class="un-card">
-                    <div class="un-val" style="color:#ff6b35" id="dr-stat-replaced">—</div>
-                    <div class="un-lbl">Replaced (30d)</div>
-                </div>
-            </div>
-
-            <div id="dr-repair-running" style="display:none;background:var(--card-background,#1e1e1e);border:1px solid var(--border-color,#333);border-radius:8px;padding:12px 16px;margin-bottom:16px">
-                <div style="font-size:12px;color:var(--text-secondary,#888);margin-bottom:8px" id="dr-repair-status-text">Repair running…</div>
-                <div style="height:3px;background:var(--border-color,#333);border-radius:2px;overflow:hidden">
-                    <div id="dr-repair-bar" style="height:100%;background:#CE93D8;width:0%;transition:width 0.5s ease"></div>
-                </div>
-            </div>
-
-            <div id="dr-broken-list" style="display:none;margin-bottom:20px">
-                <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:12px">
-                    <div class="un-title">Currently Broken Torrents</div>
-                    <button onclick="document.getElementById('dr-broken-list').style.display='none'" style="background:none;border:none;color:var(--text-secondary,#888);cursor:pointer;font-size:20px;line-height:1">&times;</button>
-                </div>
-                <table style="width:100%;border-collapse:collapse;font-size:13px">
-                    <thead><tr style="border-bottom:2px solid var(--border-color,#333);text-align:left">
-                        <th style="padding:8px 12px;color:var(--text-secondary,#888);font-weight:600">Title</th>
-                        <th style="padding:8px 12px;color:var(--text-secondary,#888);font-weight:600">Reason</th>
-                        <th style="padding:8px 12px;color:var(--text-secondary,#888);font-weight:600;text-align:right;white-space:nowrap">Broken Files</th>
-                        <th style="padding:8px 12px;color:var(--text-secondary,#888);font-weight:600;text-align:center;white-space:nowrap">Action</th>
-                    </tr></thead>
-                    <tbody id="dr-broken-tbody"></tbody>
-                </table>
-            </div>
-
-            {% endif %}
-            <div class="rs-section" data-rs-root="torrent">
-                <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;flex-wrap:wrap;gap:10px">
-                    <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-                        <div class="un-title">Nightly Repair Scan</div>
-                        <span class="rs-running-badge" data-rs="running" style="display:none">Running now</span>
-                        <span data-rs="control-state" hidden></span>
-                    </div>
-                    <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
-                        <div data-rs="controls"></div>
-                        <button type="button" onclick="repairScanRefresh()" class="un-btn"><i class="fa-solid fa-rotate" style="color:#CE93D8"></i> Refresh</button>
-                    </div>
-                </div>
-                <div class="rs-meta">
-                    <span data-rs="window">—</span>
-                    <span data-rs="sep" style="display:none">&middot;</span>
-                    <span data-rs="coverage"></span>
-                </div>
-                <div data-rs="control-error" role="status"></div>
-                <div data-rs="runs-container">
-                    <p style="color:var(--text-secondary,#666);padding:14px 0;margin:0">Loading scan history…</p>
-                </div>
-                <div data-rs="pagination" style="display:none;margin-top:12px;justify-content:center;align-items:center;gap:8px">
-                    <button type="button" class="un-btn" data-rs="prev-btn" onclick="repairScanPage(-1)" title="Newer runs" aria-label="Newer runs" disabled><i class="fa-solid fa-chevron-left"></i></button>
-                    <span data-rs="page-info" style="font-size:13px;color:var(--text-secondary,#666);padding:0 10px"></span>
-                    <button type="button" class="un-btn" data-rs="next-btn" onclick="repairScanPage(1)" title="Older runs" aria-label="Older runs" disabled><i class="fa-solid fa-chevron-right"></i></button>
-                </div>
-            </div>
-
-            {% if show_climount_tab %}
-            <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:16px;flex-wrap:wrap;gap:10px">
-                <div class="un-title">Repair Activity Log</div>
-                <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
-                    <select id="dr-filter-select" onchange="debridLoadActivity(this.value||null)" class="un-btn" style="cursor:pointer;min-width:160px">
-                        <option value="">All outcomes</option>
-                        <option value="reinserted">Re-inserted</option>
-                        <option value="replaced">Replaced</option>
-                        <option value="not_found">Not Found</option>
-                        <option value="skipped_junk_source">Junk</option>
-                        <option value="error">Error</option>
-                    </select>
-                    <button onclick="debridLoadActivity(document.getElementById('dr-filter-select').value||null)" class="un-btn"><i class="fa-solid fa-rotate" style="color:#CE93D8"></i> Refresh</button>
-                    <button onclick="debridClearActivity()" class="un-btn"><i class="fa-solid fa-trash" style="color:#ff4444"></i> Clear Log</button>
-                </div>
-            </div>
-            <div id="dr-activity-container">
-                <p style="color:var(--text-secondary,#666);padding:20px 0">Loading activity…</p>
-            </div>
-            <div id="dr-activity-pagination" style="display:none;margin-top:16px;display:flex;justify-content:center;align-items:center;gap:8px">
-                <button class="un-btn" id="dr-prev-btn" onclick="debridActivityPage(-1)" disabled>&#8592; Previous</button>
-                <span id="dr-activity-info" style="font-size:13px;color:var(--text-secondary,#666);padding:0 10px"></span>
-                <button class="un-btn" id="dr-next-btn" onclick="debridActivityPage(1)" disabled>Next &#8594;</button>
-            </div>
-
-            {% endif %}
-        </div><!-- /dr-content -->
-        {% if show_climount_tab %}<div id="dr-error" style="display:none;padding:20px;color:#f87171;text-align:center"></div>{% endif %}
-        </div><!-- /debrid-subtab-content -->
-    </div><!-- /debrid-repair-tab -->
+        <div id="rp-error" style="display:none;padding:20px;color:#f87171;text-align:center"></div>
+    </div><!-- /repairs-tab -->
     {% endif %}
 
     {% if show_plex_trash %}
@@ -1072,18 +878,16 @@
 
             <!-- Sub-tab bar -->
             <div class="dm-rc-tab-bar">
-                {% if dm_mode != 'climount' %}
+                {% if has_debrid %}
                 <button class="dm-rc-tab dm-pt-subtab dm-rc-tab-active" data-pt-group="debrid">
                     <span class="dm-rc-tab-name">{{ debrid_provider_name }}</span>
                     <span class="dm-rc-tab-count" id="pt-subtab-debrid-count">0</span>
                 </button>
                 {% endif %}
-                {% if dm_mode == 'climount' %}
                 <button class="dm-rc-tab dm-pt-subtab" data-pt-group="usenet">
                     <span class="dm-rc-tab-name">Usenet</span>
                     <span class="dm-rc-tab-count" id="pt-subtab-usenet-count">0</span>
                 </button>
-                {% endif %}
             </div>
 
             <!-- Debrid panel -->
@@ -1313,7 +1117,7 @@
         <div id="rc-error" class="dm-error" style="display:none"></div>
         <div id="rc-content" style="display:none">
 
-            {% if dm_mode != 'climount' %}
+            {% if has_debrid %}
             <!-- Stats header -->
             <div class="dm-rc-header" style="flex-direction:column; align-items:flex-start;">
                 <p class="dm-rc-stats-bar">
@@ -1334,7 +1138,7 @@
 
             <!-- Tab bar -->
             <div class="dm-rc-tab-bar">
-                {% if dm_mode != 'climount' %}
+                {% if has_debrid %}
                 <button class="dm-rc-tab" data-rc-group="not-in-plex">
                     <span class="dm-rc-tab-name">Not in {{ ms_label }}</span>
                     <span class="dm-rc-tab-count" id="rc-count-not-in-plex">—</span>
@@ -1345,7 +1149,7 @@
                     </span>
                 </button>
                 {% endif %}
-                {% if dm_mode != 'climount' %}
+                {% if has_debrid %}
                 <button class="dm-rc-tab" data-rc-group="torrent-gone">
                     <span class="dm-rc-tab-name">Torrent Gone</span>
                     <span class="dm-rc-tab-count" id="rc-count-torrent-gone">—</span>
@@ -1356,7 +1160,7 @@
                     </span>
                 </button>
                 {% endif %}
-                {% if dm_mode != 'climount' %}
+                {% if has_debrid %}
                 <button class="dm-rc-tab" data-rc-group="lost">
                     <span class="dm-rc-tab-name">Lost</span>
                     <span class="dm-rc-tab-count" id="rc-count-lost">—</span>
@@ -1367,7 +1171,7 @@
                     </span>
                 </button>
                 {% endif %}
-                {% if dm_mode != 'climount' %}
+                {% if has_debrid %}
                 <button class="dm-rc-tab" data-rc-group="untracked">
                     <span class="dm-rc-tab-name">Untracked {{ debrid_provider_abbrev }}</span>
                     <span class="dm-rc-tab-count" id="rc-count-untracked">—</span>
@@ -1378,7 +1182,7 @@
                     </span>
                 </button>
                 {% endif %}
-                {% if dm_mode != 'climount' %}
+                {% if has_debrid %}
                 <button class="dm-rc-tab" data-rc-group="nas" id="rc-tab-nas" style="display:none">
                     <span class="dm-rc-tab-name">NAS</span>
                     <span class="dm-rc-tab-count" id="rc-count-nas">—</span>
@@ -1388,7 +1192,6 @@
                 </button>
                 {% endif %}
                 {% if symlink_mode %}
-                {% if dm_mode == 'climount' %}
                 <button class="dm-rc-tab" data-rc-group="symlinks" id="rc-tab-symlinks">
                     <span class="dm-rc-tab-name">Symlinks</span>
                     <span class="dm-rc-tab-count" id="rc-count-symlinks">—</span>
@@ -1396,8 +1199,6 @@
                         <span class="dm-rc-badge dm-rc-badge-mixed">FS</span>
                     </span>
                 </button>
-                {% endif %}
-                {% if dm_mode == 'climount' %}
                 <button class="dm-rc-tab" data-rc-group="junk-files" id="rc-tab-junk-files">
                     <span class="dm-rc-tab-name">Junk Files</span>
                     <span class="dm-rc-tab-count" id="ja-total-badge">—</span>
@@ -1406,8 +1207,6 @@
                     </span>
                 </button>
                 {% endif %}
-                {% endif %}
-                {% if dm_mode == 'climount' %}
                 <button class="dm-rc-tab" data-rc-group="battery" id="rc-tab-battery">
                     <span class="dm-rc-tab-name">Battery</span>
                     <span class="dm-rc-tab-count" id="batt-total-badge">—</span>
@@ -1415,9 +1214,8 @@
                         <span class="dm-rc-badge dm-rc-badge-mixed">META</span>
                     </span>
                 </button>
-                {% endif %}
                 {% if climount_mode %}
-                {% if dm_mode != 'climount' %}
+                {% if has_debrid %}
                 <button class="dm-rc-tab" data-rc-group="bad-torrents" id="rc-tab-bad-torrents">
                     <span class="dm-rc-tab-name">Broken</span>
                     <span class="dm-rc-tab-count" id="bta-total-badge">—</span>
@@ -2075,7 +1873,7 @@
 {% block scripts %}
 <script>
 window.TPL_DEBRID_MANAGER = {
-    dm_mode: '{{ dm_mode }}',
+    dm_mode: '{{ 'debrid' if has_debrid else 'climount' }}',
     dm_default_tab: {{ dm_default_tab | tojson }},
     debrid_all_providers: {{ debrid_all_providers | tojson }},
     debrid_provider_name: {{ debrid_provider_name | tojson }},
@@ -2087,8 +1885,7 @@ window.TPL_DEBRID_MANAGER = {
 <script src="{{ url_for('static', filename='js/pages/debrid_manager/library.js') }}"></script>
 <script src="{{ url_for('static', filename='js/pages/debrid_manager/maintenance.js') }}"></script>
 <script src="{{ url_for('static', filename='js/pages/debrid_manager/usage.js') }}"></script>
-<script src="{{ url_for('static', filename='js/pages/debrid_manager/usenet.js') }}"></script>
-<script src="{{ url_for('static', filename='js/pages/debrid_manager/repair.js') }}"></script>
+<script src="{{ url_for('static', filename='js/pages/debrid_manager/repairs.js') }}"></script>
 <script src="{{ url_for('static', filename='js/pages/debrid_manager/repair_scan.js') }}"></script>
 {% if show_plex_trash %}<script src="{{ url_for('static', filename='js/pages/debrid_manager/plex_trash.js') }}"></script>{% endif %}
 <script src="{{ url_for('static', filename='js/pages/debrid_manager/reconcile.js') }}"></script>

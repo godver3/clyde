@@ -72,13 +72,9 @@ def test_nzb_phase_scores_through_the_shared_runner(monkeypatch):
     assert len(threads) <= zu._SCORING_WORKERS
 
 
-def test_playback_repairs_do_not_share_the_scheduled_task_worker():
+def test_every_task_executor_exists():
     import database  # noqa: F401  (app import order)
     from queues.run_program import _build_scheduler_config
     from queues.runner import task_registry as reg
     _, executors, _ = _build_scheduler_config()
-    assert reg.executor_for('task_nzb_playback_repair_completion') == 'repair'
-    # Same one-worker pool, so the two never overlap.
-    assert reg.executor_for('task_nzb_playback_cleanup_retry') == 'repair'
-    assert executors['repair']._pool._max_workers == 1
     assert {s.executor for s in reg._SPECS} <= set(executors)

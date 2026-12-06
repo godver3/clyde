@@ -105,11 +105,9 @@ def test_active_window_bounds(settings, start, end, now, opening, closing):
     assert repair_window.current_repair_window_bounds(datetime(*closing, tzinfo=tz)) is None
 
 
-@pytest.mark.parametrize(('task', 'engine'), [
-    ('task_repair_broken_nzbs', 'usenet.repair_engine'),
-    ('task_repair_broken_debrids', 'usenet.debrid_repair_engine'),
-])
-def test_scheduled_job_defers_before_scan_and_manual_runs(task, engine, monkeypatch):
+def test_scheduled_job_defers_before_scan_and_manual_runs(monkeypatch):
+    task = 'task_repair_broken_files'
+
     class Runner(UsenetTasks, SchedulingMixin):
         queue_processing_map = {}
 
@@ -119,32 +117,36 @@ def test_scheduled_job_defers_before_scan_and_manual_runs(task, engine, monkeypa
     runner._save_task_schedule = Mock()
     retry_at = datetime.now(timezone.utc) + timedelta(hours=1)
     monkeypatch.setattr('queues.runner.usenet_tasks.next_repair_window_opening', Mock(return_value=retry_at))
-    scan = Mock()
-    repair = Mock(return_value=dict.fromkeys(('broken_found', 'matched', 'reinserted', 'replaced', 'not_found', 'errors'), 0))
-    engine_module = import_module(engine)
-    monkeypatch.setattr(engine_module, 'trigger_health_scan', scan)
-    monkeypatch.setattr(engine_module, 'run_repair', repair)
+    scans, repairs = {}, {}
+    for name in ('usenet.repair_engine', 'usenet.debrid_repair_engine'):
+        module = import_module(name)
+        scans[name], repairs[name] = Mock(), Mock(return_value={})
+        monkeypatch.setattr(module, 'trigger_health_scan', scans[name])
+        monkeypatch.setattr(module, 'run_repair', repairs[name])
     cleanup = Mock(return_value={'deleted': 0})
     monkeypatch.setattr(import_module('usenet.debrid_repair_engine'), 'delete_ghost_health_records', cleanup)
 
     getattr(runner, task)()
-    scan.assert_not_called()
-    repair.assert_not_called()
+    for name in scans:
+        scans[name].assert_not_called()
+        repairs[name].assert_not_called()
     cleanup.assert_not_called()
     runner.scheduler.get_job.return_value.modify.assert_called_once_with(next_run_time=retry_at)
     runner._save_task_schedule.assert_called_once_with(task, retry_at.timestamp())
 
     target, args, kwargs = runner._get_task_target(task, manual=True)
     target(*args, **kwargs)
-    scan.assert_called_once()
-    repair.assert_called_once_with(triggered_by='manual')
+    for name in scans:
+        scans[name].assert_called_once_with(full=False, wait=True, timeout=300)
+        repairs[name].assert_called_once_with(triggered_by='manual')
+    cleanup.assert_called_once()
 
 
-def test_monthly_deferral_survives_task_wrapper_and_overdue_restart(monkeypatch, tmp_path):
-    task = 'task_repair_broken_nzbs'
+def test_deferral_survives_task_wrapper_and_overdue_restart(monkeypatch, tmp_path):
+    task = 'task_repair_broken_files'
 
     class Runner(UsenetTasks, SchedulingMixin, TaskControlMixin):
-        task_intervals = {task: 30 * 86400}
+        task_intervals = {task: 6 * 3600}
         queue_processing_map = {}
         _tracemalloc_enabled = False
         _log_per_run_cpu = False
@@ -167,7 +169,7 @@ def test_monthly_deferral_survives_task_wrapper_and_overdue_restart(monkeypatch,
     try:
         assert runner._schedule_task(task, runner.task_intervals[task], initial_run=True)
         job = runner.scheduler.get_job(task)
-        assert job.next_run_time > datetime.now(timezone.utc) + timedelta(days=29)
+        assert job.next_run_time > datetime.now(timezone.utc) + timedelta(hours=5)
 
         job.func(*job.args, **job.kwargs)
         assert runner.scheduler.get_job(task).next_run_time == retry_at
@@ -209,31 +211,6 @@ def test_broken_poll_retries_on_next_five_minute_tick(settings, monkeypatch, tmp
     runner._nzb_broken_watch()
     assert fetch.call_count == 2
     repair.assert_called_once_with(triggered_by='auto_detected')
-
-
-def test_webdav_streaming_errors_repair_immediately_outside_window(settings, monkeypatch, tmp_path):
-    # Streaming errors are playback repairs: never held for the window, never persisted by name.
-    set_window(settings, '22:00', '06:00')
-    settings['Usenet Provider', 'data_path'] = str(tmp_path)
-    monkeypatch.setenv('USER_DB_CONTENT', str(tmp_path))
-    (tmp_path / 'logs').mkdir()
-    log = tmp_path / 'logs' / 'climount.log'
-    log.touch()
-    clock = Mock(return_value=300)
-    monkeypatch.setattr('time.monotonic', clock)
-    within = repair_window.is_within_repair_window
-    local_now = datetime(2026, 11, 28, 12, 0)
-    monkeypatch.setattr('queues.runner.usenet_tasks.is_within_repair_window',
-                        lambda **kwargs: within(local_now, **kwargs))
-    monkeypatch.setattr(import_module('usenet.repair_engine'), 'fetch_broken_items', Mock(return_value=[]))
-    runner = UsenetTasks()
-    monkeypatch.setattr(runner, '_repair_webdav_entries', Mock())
-    runner._nzb_broken_watch()
-    log.write_text('[webdav] Error streaming file: Broken.Show/video.mkv error="NNTP ARTICLE_NOT_FOUND"\n')
-    clock.return_value += 30
-    runner._nzb_broken_watch()
-    runner._repair_webdav_entries.assert_called_once_with({'Broken.Show': True})
-    assert not (tmp_path / 'webdav_repair_pending.json').exists()
 
 
 def test_playback_breaks_repair_outside_window_others_wait(settings, monkeypatch, tmp_path):

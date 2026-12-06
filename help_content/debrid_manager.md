@@ -1,6 +1,6 @@
-### Debrid Manager Help
+### Repair Manager Help
 
-The Debrid Manager is the central hub for monitoring and managing your debrid account directly from Clyde. It surfaces everything happening in your Real-Debrid (or AllDebrid) account — active downloads, your full torrent library, a history of what the app has sent to your debrid, and automated maintenance tools for backups and cleanup.
+Repair Manager is where broken files get fixed, for usenet and debrid alike, and where you manage your debrid account. The **Repairs** tab covers both: every broken file and every log row is tagged **USENET** or **DEBRID**. With a debrid account set up you also get the account tabs: active downloads, your full torrent library, a history of what Clyde sent to your debrid, and backups and cleanup. (This page used to be two: Debrid Manager and Usenet Manager.)
 
 ---
 
@@ -100,16 +100,27 @@ Automatically removes unwanted torrents from your debrid account based on config
 
 ---
 
-**Repair tabs (cli_mount / Health & Repair): Nightly Repair Scan**
+**Repairs Tab**
 
-Shown when a repair window is set under **Settings → Library & Files → Repairs**. Inside the window Clyde re-checks your mount files one at a time (never-checked first, then oldest), repairs broken ones, and carries on the next night where it stopped. Setting a window switches off the Automation tasks **Scheduled repair scan** and **Repair broken debrid files**; clearing it switches them back. Repairs you start by hand, and usenet files that break during playback, still run any time; broken debrid files wait for the window. The window uses the home-screen timezone (Settings → Performance & Logging → **Timezone Override**).
+Shown when your mount (cli_mount or the built-in mount) runs health checks. A repair always does the same thing: the broken release is blocked and the item goes back to **Wanted**, so the normal search finds a different release. The old file stays in your library, and in your media server, until the replacement is collected; then it is removed. Repairs never delete items from Plex first, so a repaired episode keeps its place, its watch history and its added date instead of showing up again under Recently Added.
+
+*   **Where broken files come from:** the mount's health checks (it marks a file broken only on proof, such as missing usenet articles or a file that won't read), playback failures, and the Checking play test. Usenet files the mount reports broken go back to Wanted within 5 minutes. Without a repair window, the Automation task **Repair broken files** checks usenet and debrid files every 6 hours.
+*   **Debrid links that went missing** are fixed by adding the same torrent to your debrid account again, once. If that torrent breaks again within 7 days, its items go back to Wanted instead.
+*   **Run Health Scan:** asks every mount to check files now. Partial checks files not checked yet; Full checks everything. Click it again while it runs to stop.
+*   **View Broken:** what the mounts report broken right now. **Send to Wanted** repairs one entry; debrid entries with a missing link also offer **Re-add**. Ghost rows (health records of torrents no longer on the mount) can be deleted.
+*   **Repair Now:** repairs everything currently reported broken.
+*   **Repair Log:** one row per repair, filterable by type (usenet or debrid) and outcome. A **Sent to Wanted** row shows the item's state now and, once collected, the release that replaced it. Rows that were skipped (Skipped (unclear), Junk) have a **Send to Wanted** button for doing it by hand. Releases already sent back are not logged again while they wait, and repeated skips are logged once a day.
+*   **Active Files** (cli_mount): files being streamed right now. **Replace** sends one (or a whole season pack) back to Wanted the same way.
+
+**Repairs Tab: Nightly Repair Scan**
+
+Shown when a repair window is set under **Settings → Library & Files → Repairs**. Inside the window Clyde re-checks your mount files one at a time (never-checked first, then oldest), repairs broken ones, and carries on the next night where it stopped. Setting a window switches off the Automation task **Repair broken files**; clearing it switches it back. Repairs you start by hand, and usenet files that break during playback, still run any time; other broken files wait for the window. The window uses the home-screen timezone (Settings → Performance & Logging → **Timezone Override**).
 
 *   **Window and status:** your window and whether a scan is running now.
 *   **Library coverage:** how much of the library has been checked and the date of the oldest check.
-*   **History:** one row per night with start/end, files checked, broken, left, and how it ended (window closed, whole library checked, paused, skipped, stopped, error).
+*   **History:** one row per night with start/end, files checked and broken (split into usenet and debrid), left, and how it ended (window closed, whole library checked, paused, skipped, stopped, error).
 *   **Pause tonight / Resume:** pausing stops after the current file; nothing else is paused. Resume carries on while the window is open.
 *   **Skip tonight / Skip next window:** skips just that night (undo is possible until the window opens). Pauses and skips survive a restart.
-*   On the usenet tab it sits above In-Flight Repairs. The built-in mount used for debrid only also gets a **Health & Repair** tab with this section. cli_mount's own repair page only lists full scans, so look here for nightly checks.
 
 **Audit Tab**
 
@@ -163,7 +174,7 @@ Displays your debrid account's current usage statistics, fetched live from the d
 
 **Important Notes:**
 
-*   **Deleting from Debrid Manager does not delete from Clyde database.** Removing a torrent here only removes it from your debrid account. The corresponding media item in the app database will remain and may be re-queued for download if it is still in a Wanted state.
+*   **Deleting a torrent here does not delete it from the Clyde database.** Removing a torrent here only removes it from your debrid account. The corresponding media item in the app database will remain and may be re-queued for download if it is still in a Wanted state.
 *   **Reinsert vs Delete + Re-queue:** Reinsert is a fast in-place fix that keeps the existing database state intact. It is the preferred way to unstick a No Files or error torrent without disrupting the app's tracking of that item.
 *   **Backup restore is additive.** Restoring from a backup slot only adds torrents that are missing from your current account — it never deletes anything. You can restore safely at any time.
 *   **Backup slots use a promotion model.** The daily slot is overwritten on every backup run. The 3-day slot is only updated when the daily slot data is 3+ days old; the 7-day slot is only updated when the 3-day slot data is 7+ days old. This ensures that older slots always contain genuinely older snapshots rather than being overwritten by recent runs.

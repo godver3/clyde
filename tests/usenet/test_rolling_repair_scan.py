@@ -243,6 +243,8 @@ def test_scheduler_selects_legacy_or_rolling_scan(configured, monkeypatch):
     runner.enabled_tasks = {'task_rolling_repair_scan'}
     legacy = Mock()
     monkeypatch.setattr(repair_engine, 'trigger_health_scan', legacy)
+    monkeypatch.setattr(debrid_repair_engine, 'trigger_health_scan', Mock())
+    monkeypatch.setattr(debrid_repair_engine, 'delete_ghost_health_records', Mock())
     monkeypatch.setattr(repair_engine, 'run_repair', Mock(return_value=dict.fromkeys(
         ('broken_found', 'matched', 'replaced', 'not_found', 'errors'), 0,
     )))
@@ -255,11 +257,13 @@ def test_scheduler_selects_legacy_or_rolling_scan(configured, monkeypatch):
     scanner = Mock()
     monkeypatch.setattr(repair_engine, 'RollingRepairScan', lambda: scanner)
 
-    runner.task_repair_broken_nzbs()
+    runner.task_repair_broken_files()
     runner._run_rolling_repair_scan(runner.scheduler)
 
     assert legacy.called is not configured
     assert scanner.run.called is configured
+    if not configured:
+        debrid_cycle.assert_called_once_with(triggered_by='scheduled')  # from the merged task
     if configured:
         sources, window_open = scanner.run.call_args.args
         assert set(sources) == {'nzb', 'torrent'}
@@ -273,7 +277,7 @@ def test_scheduler_selects_legacy_or_rolling_scan(configured, monkeypatch):
         assert window_open()
         runner._stopping = True
         assert not window_open()
-    assert task_registry.spec_for('task_repair_broken_nzbs').interval == 30 * task_registry.DAY
+    assert task_registry.spec_for('task_repair_broken_files').interval == 6 * task_registry.HOUR
     assert task_registry.spec_for('task_rolling_repair_scan').default_enabled(settings)
 
 
@@ -288,7 +292,7 @@ def test_dispatch_returns_while_scan_runs_and_shutdown_stops_it(monkeypatch):
     runner.scheduler = Mock()
     runner._stopping = False
     runner.paused_jobs_by_queue = set()
-    runner.enabled_tasks = {'task_rolling_repair_scan', 'task_repair_broken_nzbs'}
+    runner.enabled_tasks = {'task_rolling_repair_scan', 'task_repair_broken_files'}
     client = Mock(spec=BuiltinClient)
     client.CAPABILITIES = BuiltinClient.CAPABILITIES
     monkeypatch.setattr(repair_engine, '_client', lambda: client)
@@ -361,7 +365,8 @@ def test_pack_with_authoritative_hash_is_never_deleted_as_orphan(monkeypatch):
     monkeypatch.setattr(repair_engine, '_find_db_item_by_info_hash', lambda h: None)
     monkeypatch.setattr(repair_engine, '_count_live_items_for_hash', lambda h: 10)
     monkeypatch.setattr(repair_engine, '_delete_from_provider', lambda *a, **k: deletes.append(a) or True)
-    monkeypatch.setattr(repair_engine, 'log_repair_activity', lambda **k: None)
+    monkeypatch.setattr(repair_engine, 'log_once', lambda **k: True)
+    monkeypatch.setattr(repair_engine, 'rows_waiting_on', lambda *a, **k: [])
     entry = {'entry_name': 'Show.S01.1080p', 'file_name': 'Show.S01E03.mkv', 'info_hash': 'pack',
              'reason': 'media_header_invalid', 'failure_reason': 'media_header_invalid',
              'hash_is_authoritative': True, 'broken_files': []}
@@ -375,7 +380,8 @@ def test_true_orphan_is_still_deleted(monkeypatch):
     monkeypatch.setattr(repair_engine, '_find_db_item_by_info_hash', lambda h: None)
     monkeypatch.setattr(repair_engine, '_count_live_items_for_hash', lambda h: 0)
     monkeypatch.setattr(repair_engine, '_delete_from_provider', lambda *a, **k: deletes.append(a) or True)
-    monkeypatch.setattr(repair_engine, 'log_repair_activity', lambda **k: None)
+    monkeypatch.setattr(repair_engine, 'log_once', lambda **k: True)
+    monkeypatch.setattr(repair_engine, 'rows_waiting_on', lambda *a, **k: [])
     entry = {'entry_name': 'Gone.Movie', 'info_hash': 'gone', 'reason': 'usenet_segment_missing',
              'failure_reason': 'usenet_segment_missing', 'hash_is_authoritative': True, 'broken_files': []}
     repair_engine._run_repair_inner(triggered_by='scheduled', broken_entries=[entry])

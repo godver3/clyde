@@ -5,7 +5,7 @@ import logging
 import re
 from threading import Lock
 
-REPAIR_TASKS = frozenset({'task_repair_broken_nzbs', 'task_repair_broken_debrids'})
+REPAIR_TASKS = frozenset({'task_repair_broken_files'})
 _TIME_FORMAT = re.compile(r'(?:[01][0-9]|2[0-3]):[0-5][0-9]')
 _INVALID_WARNING_LOCK = Lock()
 _invalid_warning_logged = False
@@ -185,8 +185,8 @@ def sync_legacy_repair_toggles(old_section, new_section, runner=None, get_settin
     else:
         try:
             with open(path) as f:
-                saved = json.load(f)
-        except (OSError, ValueError):
+                saved = task_registry.carry_renamed(json.load(f))
+        except (OSError, ValueError, AttributeError):
             saved = {}
         target = {t: bool(saved.get(t, t in defaults)) for t in sorted(REPAIR_TASKS)}
         try:

@@ -304,14 +304,6 @@ class PlexTasks:
                 return True
 
             if is_nzb:
-                try:
-                    from database.nzb_playback_repair import has_pending_playback_repair
-                    if has_pending_playback_repair(item.get('id')):
-                        logging.info(f"[ffprobe] Skipping {probe_key} for item {item.get('id')} — active playback-repair replacement candidate, already verified by cli_mount's own check")
-                        return True
-                except Exception:
-                    pass
-
                 # An item reaches Checking as soon as its NZB job is *matched*
                 # (file list known from NZB/par2 metadata), not once the job has
                 # actually finished downloading - unlike Symlinked/Local mode

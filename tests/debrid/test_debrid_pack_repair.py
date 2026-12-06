@@ -120,33 +120,31 @@ class TestCountTorrentSiblings(unittest.TestCase):
         self.assertEqual(eng.count_torrent_siblings(self.conn, HASH, PACK, [23651]), 1)
 
 
-class TestReplaceEntryKeepsSharedTorrent(unittest.TestCase):
+class _EngineStubs(unittest.TestCase):
     def setUp(self):
-        self.moved = []
+        self.sent = []
         self.deleted = []
+        self.logged = []
         self.rows = []
         self.siblings = 0
+        self.waiting = []
+        self.recent = set()
+        self._orig = {}
+        self.stub('_find_db_items_by_entry_name', lambda *a, **k: self.rows)
+        self.stub('_delete_from_climount', lambda *a, **k: self.deleted.append(a) or True)
+        self.stub('_torrent_sibling_count', lambda *a, **k: self.siblings)
+        self.stub('_fetch_media_item', lambda item_id: None)
+        self.stub('send_broken_to_wanted', lambda rows, **kw: self.sent.append((rows, kw)) or [r['id'] for r in rows])
+        self.stub('rows_waiting_on', lambda *a, **k: list(self.waiting))
+        self.stub('log_once', lambda **kw: self.logged.append(kw) or True)
+        self.stub('logged_recently', lambda broken_id, outcome, hours=24: (outcome, hours) in self.recent)
         self._saved = []
-        self._orig = {
-            '_find_db_items_by_entry_name': eng._find_db_items_by_entry_name,
-            '_delete_from_climount': eng._delete_from_climount,
-            '_delete_from_plex': eng._delete_from_plex,
-            '_unlink_item_symlink': eng._unlink_item_symlink,
-            '_torrent_sibling_count': eng._torrent_sibling_count,
-            '_fetch_media_item': eng._fetch_media_item,
-        }
-        eng._find_db_items_by_entry_name = lambda *a, **k: self.rows
-        eng._delete_from_climount = lambda *a, **k: self.deleted.append(a) or True
-        eng._delete_from_plex = lambda item: True
-        eng._unlink_item_symlink = lambda item: None
-        eng._torrent_sibling_count = lambda *a, **k: self.siblings
-        eng._fetch_media_item = lambda item_id: None
-        self._patch('database.nzb_repair_activity', 'log_repair_activity', lambda **k: None)
+        self._patch('database.nzb_repair_activity', 'log_repair_activity', lambda **k: self.logged.append(k))
         self._patch('usenet.repair_engine', '_junk_nzb_source_reason', lambda *a, **k: None)
-        self._patch(
-            'routes.debug_routes', 'move_item_to_wanted',
-            lambda item_id, title: self.moved.append(item_id),
-        )
+
+    def stub(self, name, value):
+        self._orig.setdefault(name, getattr(eng, name))
+        setattr(eng, name, value)
 
     def _patch(self, modname, attr, value):
         created = modname not in sys.modules
@@ -169,7 +167,9 @@ class TestReplaceEntryKeepsSharedTorrent(unittest.TestCase):
             else:
                 delattr(sys.modules[modname], attr)
 
-    def test_office_pack_resets_only_the_flagged_episode_and_keeps_the_torrent(self):
+
+class TestReplaceEntrySendsToWanted(_EngineStubs):
+    def test_office_pack_sends_only_the_flagged_episode_back(self):
         self.rows = [_ep(23794, 9, 23), _ep(23651, 4, 1), _ep(23600, 2, 1)]
         self.siblings = 2
         result = eng.replace_entry(PACK, HASH, broken_files=[{
@@ -177,54 +177,60 @@ class TestReplaceEntryKeepsSharedTorrent(unittest.TestCase):
             'cli_debrid_id': 23651,
             'info_hash': HASH,
         }])
-        self.assertEqual(result['outcome'], 'replaced')
-        self.assertEqual(self.moved, [23651])
+        self.assertEqual(result['outcome'], 'sent_to_wanted')
+        self.assertEqual([[r['id'] for r in rows] for rows, _ in self.sent], [[23651]])
+        self.assertEqual(self.sent[0][1]['broken_id'], f'debrid:{HASH}')
         self.assertFalse(result['torrent_deleted'])
         self.assertEqual(self.deleted, [])
 
-    def test_single_file_torrent_is_still_deleted(self):
+    def test_single_file_torrent_stays_until_the_replacement_is_collected(self):
+        # The torrent, symlink and media-server entry go in the replacement's cleanup.
         self.rows = [_ep(9, 1, 1)]
-        self.siblings = 0
-        result = eng.replace_entry('Movie.mkv', HASH, broken_files=[{
-            'file_name': 'Movie.mkv',
-            'cli_debrid_id': 9,
-        }])
-        self.assertEqual(result['outcome'], 'replaced')
-        self.assertTrue(result['torrent_deleted'])
-        self.assertEqual(len(self.deleted), 1)
+        result = eng.replace_entry('Movie.mkv', HASH, broken_files=[{'file_name': 'Movie.mkv', 'cli_debrid_id': 9}])
+        self.assertEqual(result['outcome'], 'sent_to_wanted')
+        self.assertFalse(result['torrent_deleted'])
+        self.assertEqual(self.deleted, [])
 
-    def _replace_single(self, mode):
-        plex_deleted, unlinked = [], []
-        eng._delete_from_plex = lambda item: plex_deleted.append(item['id']) or True
-        eng._unlink_item_symlink = lambda item: unlinked.append(item['id'])
-        self._patch('utilities.settings', 'get_setting',
-                    lambda section, key, default=None: mode if key == 'file_collection_management' else default)
-        self.rows = [_ep(9, 1, 1)]
-        eng.replace_entry('Movie.mkv', HASH, broken_files=[{'file_name': 'Movie.mkv', 'cli_debrid_id': 9}])
-        return plex_deleted, unlinked
-
-    def test_symlink_mode_keeps_the_plex_item_and_unlinks_the_symlink(self):
-        # Deleting the Plex item before the replacement exists made it come back as
-        # "recently added"; the dead version is cleaned up after re-collection instead.
-        plex_deleted, unlinked = self._replace_single('Symlinked/Local')
-        self.assertEqual(plex_deleted, [])
-        self.assertEqual(unlinked, [9])
-
-    def test_plex_mode_still_deletes_from_plex(self):
-        plex_deleted, unlinked = self._replace_single('Plex')
-        self.assertEqual(plex_deleted, [9])
+    def test_file_already_sent_back_is_left_waiting(self):
+        self.rows = [_ep(9, 1, 1, state='Wanted')]
+        self.waiting = [9]
+        result = eng.replace_entry('Movie.mkv', HASH, broken_files=[{'file_name': 'Movie.mkv', 'cli_debrid_id': 9}])
+        self.assertEqual(result['outcome'], 'waiting')
+        self.assertEqual(self.sent, [])
+        self.assertEqual(self.deleted, [])
 
     def test_unidentified_pack_is_not_deleted_or_reset(self):
         self.rows = [_ep(1, 1, 1), _ep(2, 1, 2)]
-        self.siblings = 0
         result = eng.replace_entry(PACK, HASH, broken_files=None)
         self.assertEqual(result['outcome'], 'ambiguous')
-        self.assertEqual(self.moved, [])
+        self.assertEqual(self.sent, [])
         self.assertEqual(self.deleted, [])
+        self.assertEqual([k['outcome'] for k in self.logged], ['ambiguous'])
+
+
+class TestReinsertOnce(_EngineStubs):
+    def test_torrent_re_added_this_week_goes_to_wanted_instead(self):
+        self.recent = {('reinserted', eng.REINSERT_ONCE_DAYS * 24)}
+        self.rows = [_ep(9, 1, 1)]
+        result = eng.reinsert_entry('Movie.mkv', HASH, broken_files=[{'file_name': 'Movie.mkv', 'cli_debrid_id': 9}])
+        self.assertEqual(result['outcome'], 'sent_to_wanted')
+
+    def test_torrent_re_added_within_the_hour_waits_for_the_recheck(self):
+        self.recent = {('reinserted', eng.REINSERT_ONCE_DAYS * 24), ('reinserted', 1)}
+        result = eng.reinsert_entry('Movie.mkv', HASH)
+        self.assertEqual(result['outcome'], 'waiting')
+        self.assertEqual(self.sent, [])
+
+    def test_manual_re_add_is_not_limited(self):
+        self.recent = {('reinserted', eng.REINSERT_ONCE_DAYS * 24)}
+        self.stub('_find_db_items_by_entry_name', lambda *a, **k: eng.AMBIGUOUS)
+        result = eng.reinsert_entry('Movie.mkv', HASH, force=True)
+        # Got past the once-a-week check to the matching step.
+        self.assertEqual(result['outcome'], 'ambiguous')
 
 
 class EntryIsEpisodeTests(unittest.TestCase):
-    """Plex cleanup/scan after a repair picks shows/ vs movies/ from the entry name."""
+    """The Plex scan after a re-add picks shows/ vs movies/ from the entry name."""
 
     def test_separated_and_ep_prefixed_markers_are_episodes(self):
         for name in ('Lost S01 EP01 1080p BluRay DTS x264-CtrlHD', 'Show.S01.E01.1080p',
@@ -234,9 +240,9 @@ class EntryIsEpisodeTests(unittest.TestCase):
     def test_movie_is_not_an_episode(self):
         self.assertFalse(eng._entry_is_episode('Parasite.2019.1080p.BluRay.x264'))
 
-    def test_both_plex_paths_use_the_helper(self):
+    def test_plex_scan_path_uses_the_helper(self):
         src = (PROJECT_ROOT / 'usenet' / 'debrid_repair_engine.py').read_text()
-        self.assertEqual(src.count('is_episode = _entry_is_episode(entry_name)'), 2)
+        self.assertEqual(src.count('is_episode = _entry_is_episode(entry_name)'), 1)
         self.assertNotIn(r"[Ss]\d{1,2}[Ee]\d{1,2}'", src)
 
     def test_pattern_matches_shared_season_pack_marker(self):
