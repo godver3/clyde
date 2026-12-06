@@ -5,26 +5,10 @@ own copies (their sort choices differ). Every other source type that the
 content source runner fetches uses this one.
 """
 
-import copy
-
 _DEFAULT_SORT_CHOICES = ["default", "title", "year", "release_date", "collected_at", "runtime", "random"]
 
-KEEP_WHEN_REMOVED_FIELD = {
-    "type": "boolean",
-    "description": "Keep collected items in the collection after they leave the source (for example a watchlist that drops items once they are collected). Items still leave the collection when they leave the library.",
-    "default": False,
-}
-
-
-def plex_collection_block(keep_when_removed: bool) -> dict:
-    """Return a fresh plex_collection schema block.
-
-    keep_when_removed sets the default of the keep_when_removed field: True for
-    watchlists and requests, which empty out as items get collected; False for
-    lists and collections, which the Plex collection mirrors.
-    """
-    keep_field = copy.deepcopy(KEEP_WHEN_REMOVED_FIELD)
-    keep_field["default"] = bool(keep_when_removed)
+def plex_collection_block() -> dict:
+    """Return a fresh plex_collection schema block."""
     return {
         "type": "dict",
         "description": "Configure a Plex collection built from this source's collected items",
@@ -50,7 +34,6 @@ def plex_collection_block(keep_when_removed: bool) -> dict:
                 "description": "Override collection name for shows in a mixed source. Leave empty to use auto-suffix.",
                 "default": ""
             },
-            "keep_when_removed": keep_field,
             "sort_prefix": {
                 "type": "string",
                 "description": "Prefix added to the sort title so the collection sorts to the top in Plex (e.g. '!' gives '!My List'). Leave empty to use the collection name as-is.",
@@ -58,7 +41,7 @@ def plex_collection_block(keep_when_removed: bool) -> dict:
             },
             "sort_by": {
                 "type": "string",
-                "description": "Sort order for items in the Plex collection. Default uses the source order, then items kept after leaving the source, newest collected first.",
+                "description": "Sort order for items in the Plex collection. Default uses the source order; for watchlists and requests, items no longer on the source follow, newest collected first.",
                 "default": "default",
                 "choices": list(_DEFAULT_SORT_CHOICES)
             },
@@ -97,16 +80,18 @@ def plex_collection_block(keep_when_removed: bool) -> dict:
     }
 
 
-# Watchlists and requests: items usually drop out once collected, so keep them.
-KEEP_BY_DEFAULT = (
+# Watchlists and requests: items drop out once collected (Remove when collected)
+# or once a request is deleted, so their collection keeps every item the source
+# collected until it leaves the library.
+KEEP_TYPES = (
     "Trakt Watchlist", "Floppy Watchlist", "Simkl Watchlist",
     "Overseerr", "Silo Requests",
     "My Plex Watchlist", "Other Plex Watchlist", "My Plex RSS Watchlist",
     "My Friends Plex RSS Watchlist", "Plex Friends Watchlist",
     "Friends Trakt Watchlist",
 )
-# Collections and curated lists: mirror them.
-MIRROR_BY_DEFAULT = (
+# Collections and curated lists: the Plex collection mirrors them.
+MIRROR_TYPES = (
     "Trakt Collection", "Scrob Collection",
     "Special Trakt Lists", "Special Scrob Lists",
 )
@@ -115,20 +100,13 @@ MIRROR_BY_DEFAULT = (
 def add_plex_collection_blocks(types: dict) -> dict:
     """Give every source type in `types` a plex_collection block.
 
-    Types that already define one get the keep_when_removed field (default off,
-    so their mirror behaviour is unchanged). Collected and Agregarr are left
+    Types that already define one keep it. Collected and Agregarr are left
     without one: Collected's source is the library itself, and Agregarr items
     are pushed in and never pass through the runner that syncs collections.
     """
     for type_name, fields in types.items():
-        if not isinstance(fields, dict):
+        if not isinstance(fields, dict) or isinstance(fields.get("plex_collection"), dict):
             continue
-        existing = fields.get("plex_collection")
-        if isinstance(existing, dict):
-            existing.setdefault("schema", {}).setdefault(
-                "keep_when_removed", copy.deepcopy(KEEP_WHEN_REMOVED_FIELD))
-        elif type_name in KEEP_BY_DEFAULT:
-            fields["plex_collection"] = plex_collection_block(True)
-        elif type_name in MIRROR_BY_DEFAULT:
-            fields["plex_collection"] = plex_collection_block(False)
+        if type_name in KEEP_TYPES or type_name in MIRROR_TYPES:
+            fields["plex_collection"] = plex_collection_block()
     return types

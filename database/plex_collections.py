@@ -4,9 +4,9 @@ Plex Collection Sync — builds Plex collections from content sources.
 Supports every content source type whose settings schema has a plex_collection
 block (see utilities/settings_schema/content_source_plex_collection.py).
 By default a collection mirrors the source: items added/removed/reordered to
-match the desired sort order. With keep_when_removed on (the default for
-watchlists and requests), collected items stay after they leave the source
-and only drop out when they leave the library. Mixed sources (movies + shows)
+match the desired sort order. Watchlists and requests (KEEP_TYPES) instead
+keep every item the source collected until it leaves the library, since
+their items drop off once collected or once a request is deleted. Mixed sources (movies + shows)
 produce separate collections with auto-suffixed names.
 
 State is persisted to /user/config/plex_collection_state.json for efficient
@@ -629,16 +629,11 @@ def source_type_supports_collection(source_type: str) -> bool:
 def keep_when_removed(source_data: dict) -> bool:
     """Whether collected items stay in the collection after leaving the source.
 
-    Uses the saved setting, else the default for the source type.
+    True for watchlists and requests, which drop items once collected (Remove
+    when collected) or once a request is deleted; lists are mirrored.
     """
-    coll_cfg = source_data.get('plex_collection', {})
-    if isinstance(coll_cfg, dict) and 'keep_when_removed' in coll_cfg:
-        value = coll_cfg.get('keep_when_removed')
-        if isinstance(value, str):
-            return value.strip().lower() in ('true', '1', 'yes', 'on')
-        return bool(value)
-    field = _source_type_schema(source_data.get('type', '')).get('keep_when_removed', {})
-    return bool(field.get('default', False))
+    from utilities.settings_schema.content_source_plex_collection import KEEP_TYPES
+    return source_data.get('type', '') in KEEP_TYPES
 
 
 # ── Fingerprint ───────────────────────────────────────────────────────────────
@@ -855,7 +850,7 @@ def sync_collection_for_source(source_id: str, source_data: dict, ordered_imdb_i
     kept_extra = []
 
     if items_all is None or keep:
-        # No ordering info provided, or keep_when_removed is on — collected items
+        # No ordering info provided, or a watchlist/request source — collected items
         # this source added, newest first, after whatever the list matched.
         conn2 = get_db_connection()
         try:
@@ -881,7 +876,7 @@ def sync_collection_for_source(source_id: str, source_data: dict, ordered_imdb_i
                 kept_extra.append(dict(r))
         items_all = listed + kept_extra
         if keep:
-            logger.info(f"[PlexCollections] {source_id}: keep_when_removed on, {len(kept_extra)} collected item(s) kept beyond the current list")
+            logger.info(f"[PlexCollections] {source_id}: watchlist/request source, {len(kept_extra)} collected item(s) kept beyond the current list")
 
     # ── For Trakt: re-fetch with server-side sort when sort ≠ default ─────────
     # Trakt API supports sort_by/sort_how as URL path params, handled server-side.

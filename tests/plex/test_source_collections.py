@@ -6,7 +6,7 @@ import pytest
 import database  # noqa: F401  (app import order)
 from database import plex_collections as pc
 from utilities.settings_schema.content_sources import SECTIONS
-from utilities.settings_schema.content_source_plex_collection import KEEP_BY_DEFAULT, MIRROR_BY_DEFAULT
+from utilities.settings_schema.content_source_plex_collection import KEEP_TYPES, MIRROR_TYPES
 
 SCHEMA = SECTIONS['Content Sources']['schema']
 LIST_TYPES = ('MDBList', 'Trakt Lists', 'Scrob Lists', 'Floppy Lists', 'Adaptive List')
@@ -20,24 +20,22 @@ def test_every_fetched_type_offers_a_collection():
         assert pc.source_type_supports_collection(t) is want, t
 
 
-def test_keep_defaults_per_type():
-    for t in KEEP_BY_DEFAULT:
+def test_watchlists_and_requests_keep_lists_mirror():
+    for t in KEEP_TYPES:
         assert pc.keep_when_removed({'type': t}) is True, t
-    for t in MIRROR_BY_DEFAULT + LIST_TYPES:
+    for t in MIRROR_TYPES + LIST_TYPES:
         assert pc.keep_when_removed({'type': t}) is False, t
 
 
 def test_list_types_keep_their_own_sort_choices():
     trakt = SCHEMA['Trakt Lists']['plex_collection']['schema']
     assert 'rank' in trakt['sort_by']['choices']
-    assert 'keep_when_removed' in trakt
 
 
-def test_saved_keep_setting_wins_over_type_default():
-    assert pc.keep_when_removed({'type': 'My Plex Watchlist', 'plex_collection': {'keep_when_removed': False}}) is False
-    assert pc.keep_when_removed({'type': 'MDBList', 'plex_collection': {'keep_when_removed': True}}) is True
-    assert pc.keep_when_removed({'type': 'MDBList', 'plex_collection': {'keep_when_removed': 'true'}}) is True
-    assert pc.keep_when_removed({'type': 'Overseerr', 'plex_collection': {'keep_when_removed': 'false'}}) is False
+def test_no_keep_setting_in_any_block():
+    for t, fields in SCHEMA.items():
+        if 'plex_collection' in fields:
+            assert 'keep_when_removed' not in fields['plex_collection']['schema'], t
 
 
 def test_unknown_type_is_not_supported():
@@ -126,9 +124,10 @@ def test_keep_mode_keeps_items_that_left_the_source(watchlist_db):
     assert [c.args[3] for c in removed] == ['p4']
 
 
-def test_mirror_mode_drops_items_that_left_the_source(watchlist_db):
-    src = {'id': 'My Plex Watchlist_1', 'type': 'My Plex Watchlist', 'media_type': 'All',
-           'plex_collection': {'enabled': True, 'keep_when_removed': False}}
+def test_list_source_drops_items_that_left_it(watchlist_db):
+    # same rows, but a list type: the collection mirrors the list
+    src = {'id': 'My Plex Watchlist_1', 'type': 'MDBList', 'media_type': 'All',
+           'plex_collection': {'enabled': True}}
     added, _ = _run_sync(src, [('tt3', None), ('tt1', None)])
     assert added == ['p3', 'p1']
 

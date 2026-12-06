@@ -1288,10 +1288,6 @@ window.TPL_SETTINGS_CONTENT_SOURCES = {
                               source_type_pc in settings_schema['Content Sources'].schema and
                               'plex_collection' in settings_schema['Content Sources'].schema[source_type_pc] %}
                             {% set plex_coll_config = config.get("plex_collection", {}) %}{% if plex_coll_config is not mapping %}{% set plex_coll_config = {} %}{% endif %}
-                            {% set plex_coll_schema = settings_schema['Content Sources'].schema[source_type_pc].plex_collection.schema %}
-                            {% set plex_coll_keep_default = plex_coll_schema.keep_when_removed.default if plex_coll_schema.keep_when_removed is defined else False %}
-                            {% set plex_coll_keep = plex_coll_config.get('keep_when_removed', plex_coll_keep_default) %}
-                            {% if plex_coll_keep is string %}{% set plex_coll_keep = plex_coll_keep|lower in ['true', '1', 'yes', 'on'] %}{% endif %}
                             <div class="settings-form-group plex-only-section" style="border-top: 1px solid rgba(255,255,255,0.1); padding-top: 15px; margin-top: 15px;">
                                 <h5 style="margin-bottom: 10px;">Plex Collection</h5>
                                 <p class="settings-description" style="margin-bottom: 15px;">
@@ -1308,18 +1304,6 @@ window.TPL_SETTINGS_CONTENT_SOURCES = {
                                         Enable Plex Collection
                                     </label>
                                     <p class="settings-description">Sync this source's collected items as a Plex collection, in source order</p>
-                                </div>
-                                <div class="settings-form-group">
-                                    <label class="settings-title">
-                                        <input type="checkbox"
-                                               id="content-sources-{{ source_id }}-plex_collection-keep_when_removed"
-                                               name="Content Sources.{{ source_id }}.plex_collection.keep_when_removed"
-                                               data-section="Content Sources"
-                                               data-key="{{ source_id }}.plex_collection.keep_when_removed"
-                                               {% if plex_coll_keep %}checked{% endif %}>
-                                        Keep items after they leave the source
-                                    </label>
-                                    <p class="settings-description">On: once collected, an item stays in the collection until it leaves your library, even if it drops off the source (watchlists often remove items once they are collected). Off: the collection mirrors the source.</p>
                                 </div>
                                 <div class="settings-form-group">
                                     <label for="content-sources-{{ source_id }}-plex_collection-collection_name" class="settings-title">Collection Name:</label>
