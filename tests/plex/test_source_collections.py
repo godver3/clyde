@@ -173,5 +173,68 @@ def test_empty_watchlist_does_not_resync_every_run(app_db):
     _add(conn, 'tt1', 'r1', 'My Plex Watchlist_1')
     conn.close()
     state = {'ordered_pairs': [['tt1', None]], 'sort_option': 'default', 'sort_how': 'asc'}
-    fp = pc._compute_fingerprint('My Plex Watchlist_1', [], pc._collected_member_keys('My Plex Watchlist_1', [], keep=True))
+    pairs = [('tt1', None)]
+    fp = pc._compute_fingerprint('My Plex Watchlist_1', ['tt1'], pc._collected_member_keys('My Plex Watchlist_1', pairs, keep=True))
     assert _check(src, [], state, fp) is False
+
+
+def _check_sync_args(source_data, ordered_pairs, state):
+    with mock.patch('utilities.settings.get_all_settings',
+                    return_value={'Content Sources': {source_data['id']: source_data}}), \
+         mock.patch.object(pc, '_get_source_state', return_value=state), \
+         mock.patch.object(pc, '_get_sync_state', return_value={'last_fingerprint': 'stale'}), \
+         mock.patch.object(pc, 'sync_collection_for_source') as sync:
+        pc.check_and_sync_if_needed(source_data['id'], source_data,
+                                    [p[0] for p in ordered_pairs if p[0]], ordered_pairs)
+    return sync.call_args
+
+
+def test_empty_fetch_builds_from_the_last_list_seen(app_db):
+    # a failed or fully filtered fetch must not drop items collected through other sources
+    src = {'id': 'MDBList_1', 'type': 'MDBList', 'plex_collection': {'enabled': True}}
+    state = {'ordered_pairs': [['tt1', None], [None, '55']], 'sort_option': 'default', 'sort_how': 'asc'}
+    args = _check_sync_args(src, [], state)
+    assert args.args[2] == ['tt1']
+    assert args.args[3] == [('tt1', None), (None, '55')]
+
+
+def test_empty_fetch_without_a_saved_list_still_syncs(app_db):
+    src = {'id': 'MDBList_1', 'type': 'MDBList', 'plex_collection': {'enabled': True}}
+    args = _check_sync_args(src, [], {})
+    assert args.args[3] == []
+
+
+# ── Upgrading items are in the library too ────────────────────────────────────
+
+def test_upgrading_items_count_as_members(app_db):
+    conn = app_db()
+    _add(conn, 'tt1', 'r1', 'Src_1', state='Upgrading')
+    _add(conn, 'tt2', 'r2', 'Src_1', state='Upgrading')
+    conn.close()
+    assert pc._collected_member_keys('Src_1', [('tt1', None)], keep=False) == ['item:r1']
+    assert pc._collected_member_keys('Src_1', [], keep=True) == ['item:r1', 'item:r2']
+
+
+def test_item_moving_to_upgrading_does_not_resync(app_db):
+    src = {'id': 'MDBList_1', 'type': 'MDBList', 'plex_collection': {'enabled': True}}
+    pairs = [('tt1', None)]
+    state = {'ordered_pairs': [['tt1', None]], 'sort_option': 'default', 'sort_how': 'asc'}
+    conn = app_db()
+    _add(conn, 'tt1', 'r1', 'MDBList_1')
+    conn.close()
+    fp = pc._compute_fingerprint('MDBList_1', ['tt1'], pc._collected_member_keys('MDBList_1', pairs))
+    conn = app_db()
+    conn.execute("UPDATE media_items SET state = 'Upgrading' WHERE imdb_id = 'tt1'")
+    conn.commit()
+    conn.close()
+    assert _check(src, pairs, state, fp) is False
+
+
+def test_upgrading_items_go_in_the_collection(app_db):
+    conn = app_db()
+    _add(conn, 'tt1', 'r1', 'MDBList_1', state='Upgrading')
+    _add(conn, 'tt2', 'r2', 'MDBList_1')
+    conn.close()
+    src = {'id': 'MDBList_1', 'type': 'MDBList', 'media_type': 'All', 'plex_collection': {'enabled': True}}
+    added, _ = _run_sync(src, [('tt1', None), ('tt2', None)])
+    assert added == ['p1', 'p2']

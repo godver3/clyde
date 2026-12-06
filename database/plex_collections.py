@@ -505,33 +505,6 @@ def _apply_sort(items: list, sort_option: str, sort_how: str, trakt_metadata: di
 
 # ── Trakt metadata fetchers ───────────────────────────────────────────────────
 
-def _fetch_trakt_list_updated_at(trakt_lists_url: str) -> Optional[str]:
-    """
-    Lightweight GET /users/{user}/lists/{id} to check updated_at.
-    Returns ISO timestamp string or None on failure.
-    """
-    try:
-        from content_checkers.trakt import (
-            get_trakt_headers, parse_trakt_list_url,
-            clean_username_for_api, TRAKT_API_URL
-        )
-        list_info = parse_trakt_list_url(trakt_lists_url)
-        if not list_info:
-            return None
-        username = clean_username_for_api(list_info['username'])
-        list_id = list_info['list_id']
-        headers = get_trakt_headers()
-        resp = requests.get(
-            f"{TRAKT_API_URL}/users/{username}/lists/{list_id}",
-            headers=headers, timeout=30
-        )
-        if resp.status_code == 200:
-            return resp.json().get('updated_at')
-    except Exception as e:
-        logger.warning(f"[PlexCollections] Trakt updated_at check failed: {e}")
-    return None
-
-
 def _fetch_trakt_list_sorted(trakt_lists_url: str, sort_by: str, sort_how: str, media_type: str = 'All') -> list:
     """
     Fetch Trakt list items sorted server-side via URL path params.
@@ -656,7 +629,7 @@ def _collected_member_keys(source_id: str, ordered_pairs: list = None, keep: boo
         rows = conn.execute(
             """SELECT DISTINCT type, imdb_id, tmdb_id, ms_item_id, content_source
                FROM media_items
-               WHERE state = 'Collected' AND ms_item_id IS NOT NULL"""
+               WHERE state IN ('Collected', 'Upgrading') AND ms_item_id IS NOT NULL"""
         ).fetchall()
     finally:
         conn.close()
@@ -685,7 +658,7 @@ def _compute_fingerprint(source_id: str, ordered_imdb_ids: list = None, member_k
     try:
         rows = conn.execute(
             """SELECT imdb_id FROM media_items
-               WHERE content_source = ? AND state = 'Collected' AND imdb_id IS NOT NULL
+               WHERE content_source = ? AND state IN ('Collected', 'Upgrading') AND imdb_id IS NOT NULL
                ORDER BY source_position ASC NULLS LAST, id ASC""",
             (source_id,)
         ).fetchall()
@@ -808,7 +781,7 @@ def sync_collection_for_source(source_id: str, source_data: dict, ordered_imdb_i
                       title, year, release_date, collected_at, runtime,
                       MAX(collected_at) as collected_at
                FROM media_items
-               WHERE state = 'Collected' AND ms_item_id IS NOT NULL
+               WHERE state IN ('Collected', 'Upgrading') AND ms_item_id IS NOT NULL
                GROUP BY imdb_id, tmdb_id, ms_item_id, type""",
         ).fetchall()
     finally:
@@ -859,7 +832,7 @@ def sync_collection_for_source(source_id: str, source_data: dict, ordered_imdb_i
                           title, year, release_date, collected_at, runtime,
                           MAX(collected_at) as collected_at
                    FROM media_items
-                   WHERE state = 'Collected' AND ms_item_id IS NOT NULL
+                   WHERE state IN ('Collected', 'Upgrading') AND ms_item_id IS NOT NULL
                      AND content_source = ?
                    GROUP BY imdb_id, tmdb_id, ms_item_id, type
                    ORDER BY collected_at DESC""",
@@ -1266,10 +1239,6 @@ def sync_collection_for_source(source_id: str, source_data: dict, ordered_imdb_i
     }
     if ordered_pairs:
         state_update['ordered_pairs'] = [[p[0], p[1]] for p in ordered_pairs]
-    if source_type == 'Trakt Lists' and trakt_lists_url:
-        updated_at = _fetch_trakt_list_updated_at(trakt_lists_url)
-        if updated_at:
-            state_update['trakt_updated_at'] = updated_at
     _update_source_state(source_id, state_update)
 
 
@@ -1278,8 +1247,9 @@ def sync_collection_for_source(source_id: str, source_data: dict, ordered_imdb_i
 def check_and_sync_if_needed(source_id: str, source_data: dict, ordered_imdb_ids: list = None, ordered_pairs: list = None) -> None:
     """
     Efficient sync entry point. Uses state file for fast diff:
-    - If membership unchanged AND sort unchanged AND (Trakt updated_at unchanged): skip entirely
+    - If membership, sort and the collected members are unchanged: skip entirely
     - Otherwise run full sync
+    An empty fetch reuses the last saved list, so a failed fetch removes nothing.
 
     Thread-safe: concurrent calls for the same source_id are dropped.
     """
@@ -1318,13 +1288,20 @@ def check_and_sync_if_needed(source_id: str, source_data: dict, ordered_imdb_ids
         old_sort_option = source_state.get('sort_option', 'default')
         old_sort_how = source_state.get('sort_how', 'asc')
 
+        # An empty fetch usually means the source failed or every item was
+        # filtered, not that the list emptied. Build from the last list seen, so
+        # items collected through other sources don't drop out and come back.
+        # (A watchlist that emptied as its items got collected loses nothing:
+        # those items are kept as this source's collected items.)
+        if not ordered_pairs and old_pairs:
+            ordered_pairs = [(p[0], p[1]) for p in old_pairs]
+            ordered_imdb_ids = [p[0] for p in ordered_pairs if p[0]]
+            logger.debug(f"[PlexCollections] {source_id}: empty fetch, using the {len(ordered_pairs)} item(s) last seen")
+
         # Compute membership diff using ordered_pairs keys
         new_list_keys = {p[0] or p[1] for p in (ordered_pairs or []) if p[0] or p[1]}
         old_list_keys = {p[0] or p[1] for p in old_pairs if p[0] or p[1]}
-        # An empty list is never saved (it can mean every item was cache-filtered),
-        # so it is not a change here; the fingerprint below still catches a
-        # watchlist that emptied out as its items got collected.
-        membership_changed = bool(new_list_keys) and new_list_keys != old_list_keys
+        membership_changed = new_list_keys != old_list_keys
         sort_changed = (sort_option != old_sort_option or sort_how != old_sort_how)
 
         # Random sort must re-shuffle on every trigger — never skip
