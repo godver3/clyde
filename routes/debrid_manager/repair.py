@@ -123,13 +123,86 @@ def _hidden_broken(protocol, entry):
     return _only_unused_files(protocol, entry) or _only_junk(protocol, entry)
 
 
-def _visible_broken(protocol, engine):
+# Each check above can scan media_items, so a page with hundreds of broken entries
+# took minutes and stayed on "Loading…". Answers are cached, and one request spends
+# at most _HIDDEN_BUDGET seconds working them out: entries past it are shown (and
+# counted) as broken, which is harmless, and get worked out on the next load.
+_HIDDEN_TTL = 600
+_HIDDEN_BUDGET = 5.0
+_hidden_cache = {}
+_hidden_cache_lock = threading.Lock()
+
+
+def _clears_checks(fn):
+    """A repair action changes what's broken or in the library: forget cached answers."""
+    import functools
+
+    @functools.wraps(fn)
+    def wrapper(*args, **kwargs):
+        try:
+            return fn(*args, **kwargs)
+        finally:
+            with _hidden_cache_lock:
+                _hidden_cache.clear()
+    return wrapper
+
+
+def _hidden_key(protocol, entry):
+    files = entry.get('broken_files') if isinstance(entry.get('broken_files'), list) else []
+    return (protocol, entry.get('entry_name') or entry.get('name') or '',
+            entry.get('info_hash') or entry.get('hash') or '', entry.get('file_name') or '',
+            tuple(sorted(str(f.get('file_name') or '') for f in files if isinstance(f, dict))))
+
+
+def _hidden_flags(protocol, entries, deadline):
+    """[hidden?] for each entry: cached answers, new ones until `deadline` (time.monotonic), False after."""
+    now = time.monotonic()
+    flags = []
+    with _hidden_cache_lock:
+        for k in [k for k, (_, ts) in _hidden_cache.items() if now - ts > _HIDDEN_TTL]:
+            _hidden_cache.pop(k, None)
+    for e in entries:
+        key = _hidden_key(protocol, e)
+        with _hidden_cache_lock:
+            hit = _hidden_cache.get(key)
+        if hit is not None:
+            flags.append(hit[0])
+        elif time.monotonic() < deadline:
+            flag = _hidden_broken(protocol, e)
+            with _hidden_cache_lock:
+                _hidden_cache[key] = (flag, time.monotonic())
+            flags.append(flag)
+        else:
+            flags.append(False)
+    return flags
+
+
+def _visible_broken(protocol, engine, deadline=None):
     """The broken entries Repair Manager shows: Clyde's, minus dead extra files in
     packs whose episodes play fine and junk files (samples, extras) repair skips."""
-    return [e for e in engine.fetch_broken_items() if not _hidden_broken(protocol, e)]
+    entries = engine.fetch_broken_items()
+    if deadline is None:
+        deadline = time.monotonic() + _HIDDEN_BUDGET
+    return [e for e, hidden in zip(entries, _hidden_flags(protocol, entries, deadline)) if not hidden]
 
 
-def _broken_row(protocol, entry):
+def _in_library_cached(protocol, info_hash, entry_name, deadline):
+    """_in_library, cached like the junk checks; past the deadline it answers True
+    (fail closed: the row just doesn't offer Delete until the next load)."""
+    key = ('in_library', protocol, info_hash or '', entry_name or '')
+    with _hidden_cache_lock:
+        hit = _hidden_cache.get(key)
+    if hit is not None and time.monotonic() - hit[1] <= _HIDDEN_TTL:
+        return hit[0]
+    if time.monotonic() >= deadline:
+        return True
+    answer = _in_library(protocol, info_hash, entry_name)
+    with _hidden_cache_lock:
+        _hidden_cache[key] = (answer, time.monotonic())
+    return answer
+
+
+def _broken_row(protocol, entry, deadline=None):
     broken_files = entry.get('broken_files')
     files = broken_files if isinstance(broken_files, list) else []
     info_hash = (entry.get('info_hash') or entry.get('hash')
@@ -148,7 +221,8 @@ def _broken_row(protocol, entry):
         'is_ghost': entry.get('is_ghost') is True,
         'readd': protocol == 'debrid' and reason in ('missing_provider_link', 'hoster_unavailable'),
     }
-    row['in_library'] = _in_library(protocol, info_hash, row['entry_name'])
+    row['in_library'] = (_in_library(protocol, info_hash, row['entry_name']) if deadline is None
+                         else _in_library_cached(protocol, info_hash, row['entry_name'], deadline))
     return row
 
 
@@ -157,17 +231,27 @@ def repairs_summary():
     """Mount health per protocol and 30-day repair counts."""
     try:
         from database.nzb_repair_activity import get_repair_stats
+        started = time.monotonic()
+        deadline = started + _HIDDEN_BUDGET
+        timings = []
         health = {}
         for protocol, engine in _engines():
             try:
+                t = time.monotonic()
                 counts = dict(engine.get_health_summary() or {})
+                timings.append(f'{protocol} health {time.monotonic() - t:.1f}s')
                 if counts.get('broken'):
                     # Entries whose only broken files are junk or dead extras in a pack
                     # that plays fine count as healthy, as on the broken list.
+                    t = time.monotonic()
+                    broken = engine.fetch_broken_items()
+                    timings.append(f'{protocol} broken list {time.monotonic() - t:.1f}s ({len(broken)})')
+                    t = time.monotonic()
                     entries = {}
-                    for e in engine.fetch_broken_items():
+                    for e, flag in zip(broken, _hidden_flags(protocol, broken, deadline)):
                         name = e.get('entry_name') or e.get('name') or ''
-                        entries.setdefault(name, []).append(_hidden_broken(protocol, e))
+                        entries.setdefault(name, []).append(flag)
+                    timings.append(f'{protocol} junk/unused checks {time.monotonic() - t:.1f}s')
                     hidden = sum(1 for flags in entries.values() if flags and all(flags))
                     hidden = min(hidden, counts['broken'])
                     counts['broken'] -= hidden
@@ -176,6 +260,8 @@ def repairs_summary():
             except Exception as e:
                 logging.debug(f'[Repairs] {protocol} health summary failed: {e}')
                 health[protocol] = {}
+        if time.monotonic() - started > 5:
+            logging.info(f"[Repairs] Summary took {time.monotonic() - started:.1f}s: {'; '.join(timings)}")
         return jsonify(success=True, health=health, activity=get_repair_stats(days=30))
     except Exception as e:
         logging.error(f'[Repairs] summary error: {e}')
@@ -187,9 +273,10 @@ def repairs_broken():
     """Broken files the mount reports now, usenet and debrid together."""
     try:
         items = []
+        deadline = time.monotonic() + _HIDDEN_BUDGET
         for protocol, engine in _engines():
             try:
-                items += [_broken_row(protocol, e) for e in _visible_broken(protocol, engine)]
+                items += [_broken_row(protocol, e, deadline) for e in _visible_broken(protocol, engine, deadline)]
             except Exception as e:
                 logging.warning(f'[Repairs] {protocol} broken list failed: {e}')
         return jsonify(success=True, items=items, count=len(items))
@@ -199,6 +286,7 @@ def repairs_broken():
 
 
 @debrid_manager_bp.route('/api/repairs/fix', methods=['POST'])
+@_clears_checks
 @admin_or_admin_token_required
 def repairs_fix():
     """Repair one broken entry now: send its item(s) back to Wanted, or re-add a
@@ -255,6 +343,7 @@ def _delete_unused(protocol, entry_name, info_hash):
 
 
 @debrid_manager_bp.route('/api/repairs/delete_unused', methods=['POST'])
+@_clears_checks
 @admin_or_admin_token_required
 def repairs_delete_unused():
     """Delete broken releases no library item plays: one (protocol, entry_name,
@@ -264,7 +353,8 @@ def repairs_delete_unused():
         if body.get('all'):
             targets = []
             for protocol, engine in _engines():
-                for e in _visible_broken(protocol, engine):
+                # no time limit here: every entry is worked out before anything is deleted
+                for e in _visible_broken(protocol, engine, deadline=float('inf')):
                     row = _broken_row(protocol, e)
                     if not row['in_library'] and not row['is_ghost']:
                         targets.append((protocol, row['entry_name'], row['info_hash']))
@@ -289,6 +379,7 @@ def repairs_delete_unused():
 
 
 @debrid_manager_bp.route('/api/repairs/send_to_wanted', methods=['POST'])
+@_clears_checks
 @admin_or_admin_token_required
 def repairs_send_to_wanted():
     """Send one library item back to Wanted from the repair log."""
@@ -306,6 +397,7 @@ def repairs_send_to_wanted():
 
 
 @debrid_manager_bp.route('/api/repairs/run', methods=['POST'])
+@_clears_checks
 @admin_or_admin_token_required
 def repairs_run():
     """Repair everything the mounts report broken now, in the background."""
@@ -342,6 +434,7 @@ def repairs_progress():
 
 
 @debrid_manager_bp.route('/api/repairs/scan', methods=['POST'])
+@_clears_checks
 @admin_or_admin_token_required
 def repairs_scan():
     """Check Clyde's files on the mounts now, one at a time (other apps' releases are
@@ -376,6 +469,7 @@ def repairs_scan_status():
 
 
 @debrid_manager_bp.route('/api/repairs/scan/stop', methods=['POST'])
+@_clears_checks
 @admin_or_admin_token_required
 def repairs_scan_stop():
     try:
@@ -407,6 +501,7 @@ def repairs_activity():
 
 
 @debrid_manager_bp.route('/api/repairs/activity/clear', methods=['POST'])
+@_clears_checks
 @admin_or_admin_token_required
 def repairs_activity_clear():
     """Clear the repair log (log only: no media, media-server entries or jobs change)."""
@@ -481,6 +576,7 @@ def repair_scan_runs():
 
 
 @debrid_manager_bp.route('/api/repair/scan/control', methods=['POST'])
+@_clears_checks
 @admin_or_admin_token_required
 def repair_scan_control():
     data = request.get_json(silent=True)
@@ -503,6 +599,7 @@ def repair_scan_control():
 
 
 @debrid_manager_bp.route('/api/debrid/repair/delete_ghost_entries', methods=['POST'])
+@_clears_checks
 @admin_or_admin_token_required
 def debrid_delete_ghost_entries():
     """Delete all ghost entries from cli_mount's repair health records."""
@@ -517,6 +614,7 @@ def debrid_delete_ghost_entries():
 
 
 @debrid_manager_bp.route('/api/debrid/repair/delete_ghost_single', methods=['POST'])
+@_clears_checks
 @admin_or_admin_token_required
 def debrid_delete_ghost_single():
     """Delete a single ghost health record by entry name."""
