@@ -199,6 +199,16 @@ class TestReplaceEntrySendsToWanted(_EngineStubs):
         self.assertEqual(self.sent, [])
         self.assertEqual(self.deleted, [])
 
+    def test_junk_file_keeps_the_torrent_it_plays_from(self):
+        self.rows = [_ep(9, 1, 1)]
+        self._patch('usenet.repair_engine', '_junk_nzb_source_reason', lambda *a, **k: 'sample/trailer filename')
+        seen = []
+        self.stub('_torrent_sibling_count', lambda h, name, exclude: seen.append(set(exclude)) or 0)
+        result = eng.replace_entry('Movie.mkv', HASH, broken_files=[{'file_name': 'Movie.mkv', 'cli_debrid_id': 9}])
+        self.assertEqual(result['outcome'], 'skipped_junk_source')
+        self.assertEqual(seen, [set()])  # the junk row still counts as using the torrent
+        self.assertEqual(self.sent, [])
+
     def test_double_episode_file_sends_both_episodes(self):
         e1, e2, e3 = _ep(1, 1, 1), _ep(2, 1, 2), _ep(3, 1, 3)
         e1['filled_by_file'] = e2['filled_by_file'] = 'Show.S01E01E02.mkv'

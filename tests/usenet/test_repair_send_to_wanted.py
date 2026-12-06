@@ -245,3 +245,77 @@ def test_usenet_double_episode_file_sends_both_rows_back(db, monkeypatch):
     rows = repair_engine._with_rows_on_the_same_file([db.row(a)], 'dbl', 'Show.S01E01E02.mkv')
     assert sorted(r['id'] for r in rows) == [a, b]
     assert c not in [r['id'] for r in rows]
+
+
+class _Debrid:
+    def __init__(self):
+        self.removed = []
+
+    def remove_torrent(self, torrent_id, removal_reason=''):
+        self.removed.append(torrent_id)
+
+
+def _cleanup(item_id, snapshot, debrid, monkeypatch):
+    from utilities.deletion_manager import DeletionManager
+    import debrid as debrid_pkg
+    monkeypatch.setattr(debrid_pkg, 'provider_for_item', lambda item, default: debrid, raising=False)
+    DeletionManager(debrid_provider=debrid).delete_single_item(
+        item_id, delete_from_debrid=True, delete_from_media_server=False, delete_files=False,
+        delete_symlinks=False, clear_cache=False, skip_database=True, item=snapshot)
+
+
+@pytest.mark.parametrize('sibling', [
+    dict(state='Collected'),                                   # same debrid id
+    dict(state='Collected', filled_by_torrent_id='OTHERID'),   # same hash, its own debrid id
+    dict(state='Collected', filled_by_torrent_id='OTHERID', filled_by_magnet='',
+         debrid_folder_name='The.Office.S04.1080p'),           # same folder, no magnet
+    dict(state='Adding'),                                      # still being added
+])
+def test_replaced_episode_cleanup_keeps_a_debrid_pack_others_play(db, monkeypatch, sibling):
+    from utilities import repair
+    pack = dict(TORRENT_ROW, debrid_folder_name='The.Office.S04.1080p')
+    e1 = db.add(**pack)
+    db.add(**dict(pack, episode_number=2, filled_by_file='S04E02.mkv', **sibling))
+    repair.send_broken_to_wanted([db.row(e1)], broken_id='debrid:x', broken_title='x', reason='r', triggered_by='t')
+    old = json.loads(db.row(e1)['replaced_files'])[0]
+    debrid = _Debrid()
+    _cleanup(e1, dict(old, state='Collected'), debrid, monkeypatch)
+    assert debrid.removed == []
+
+
+def test_replaced_episode_cleanup_removes_a_pack_nobody_plays(db, monkeypatch):
+    from utilities import repair
+    pack = dict(TORRENT_ROW, debrid_folder_name='The.Office.S04.1080p')
+    e1 = db.add(**pack)
+    db.add(**dict(pack, episode_number=2, filled_by_file='S04E02.mkv', state='Collected',
+                  filled_by_torrent_id='nzb:elsewhere', filled_by_magnet='https://idx/nzb/1'))  # moved on
+    repair.send_broken_to_wanted([db.row(e1)], broken_id='debrid:x', broken_title='x', reason='r', triggered_by='t')
+    old = json.loads(db.row(e1)['replaced_files'])[0]
+    debrid = _Debrid()
+    _cleanup(e1, dict(old, state='Collected'), debrid, monkeypatch)
+    assert debrid.removed == ['RDID123']
+
+
+@pytest.mark.parametrize('on_mount', [True, False])
+def test_cleanup_never_deletes_a_file_on_the_mount(db, tmp_path, monkeypatch, on_mount):
+    """mounted_file_location can be stale (live: /mnt/zurg/__all__ while files sit on the
+    built-in mount elsewhere). A prefix match on it alone let the cleanup delete the old
+    file straight off the mount, out of a pack other episodes play."""
+    from utilities.deletion_manager import DeletionManager
+    mount = tmp_path / 'mnt'
+    local = tmp_path / 'downloads'
+    folder = (mount if on_mount else local) / 'The.Office.S04.1080p'
+    folder.mkdir(parents=True)
+    old_file = folder / 'S04E01.mkv'
+    old_file.write_bytes(b'x')
+    manager = DeletionManager(debrid_provider=None)
+    manager.using_symlinks = True
+    manager.limited_env = False
+    monkeypatch.setattr(manager, '_mount_roots', lambda location: [str(mount)])
+    monkeypatch.setattr('utilities.deletion_manager.time.sleep', lambda *_: None, raising=False)
+    manager.delete_single_item(
+        1, delete_from_debrid=False, delete_from_media_server=False, delete_files=True,
+        delete_symlinks=False, clear_cache=False, skip_database=True,
+        item=dict(TORRENT_ROW, id=1, original_path_for_symlink=str(old_file),
+                  location_on_disk=str(tmp_path / 'sym' / 'S04E01.mkv')))
+    assert old_file.exists() is on_mount

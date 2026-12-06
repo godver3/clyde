@@ -1141,8 +1141,11 @@ def replace_entry(entry_name: str, info_hash: str, broken_files=None, job_id: st
             repairable.append(item)
 
         if not repairable:
+            # Only items already playing a different source stop counting: a junk
+            # file is left alone, and so is the torrent it still plays from.
             deleted = _delete_torrent_if_unshared(
-                info_hash, entry_name, {i.get('id') for i in live}, force_keep=keep_torrent,
+                info_hash, entry_name, {i.get('id') for i in live if _is_orphan_entry(i, info_hash)},
+                force_keep=keep_torrent,
             )
             if junk_reason and not any(_is_orphan_entry(i, info_hash) for i in live):
                 sample = live[0]

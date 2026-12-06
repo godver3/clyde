@@ -1792,9 +1792,12 @@ class DeletionManager:
                     if not path_for_plex_api:
                         path_for_plex_api = original_file_path
 
-                    # Check if original_file_path is actually on the debrid mount (can't be deleted)
+                    # Check if original_file_path is actually on the debrid mount (can't be deleted).
+                    # Same check as the batch delete: the configured mount settings can be stale
+                    # (a prefix match on mounted_file_location alone deleted files out of shared
+                    # packs on cli_mount), so the built-in engine path and FUSE mounts count too.
                     mount_location = get_setting('Plex', 'mounted_file_location', '')
-                    is_on_mount = mount_location and original_file_path.startswith(mount_location)
+                    is_on_mount = self._on_debrid_mount(original_file_path, mount_location)
 
                     if is_on_mount:
                         logging.debug(f"[DELETE_ITEM] Skipping deletion of {original_file_path} - file is on debrid mount (removed via debrid API)")
@@ -1862,7 +1865,7 @@ class DeletionManager:
                 # Clean up original file folders
                 if delete_files and original_file_path:
                     mount_location = get_setting('Plex', 'mounted_file_location', '')
-                    is_on_mount = mount_location and original_file_path.startswith(mount_location)
+                    is_on_mount = self._on_debrid_mount(original_file_path, mount_location)
 
                     # Only clean up folders if original file is NOT on the mount
                     if not is_on_mount:
@@ -1996,10 +1999,19 @@ class DeletionManager:
                         try:
                             _sib_row = _conn_sd.execute(
                                 "SELECT COUNT(*) FROM media_items "
-                                "WHERE filled_by_torrent_id = ? AND state IN ('Collected','Upgrading','Checking') AND id != ?",
+                                "WHERE filled_by_torrent_id = ? AND state IN ('Collected','Upgrading','Checking','Adding') AND id != ?",
                                 (torrent_id, item_id)
                             ).fetchone()
                             _has_sibling = (_sib_row[0] if _sib_row else 0) > 0
+                            if not _has_sibling and not is_nzb:
+                                # A pack's episodes can carry the same torrent under its hash or
+                                # folder without the same debrid id (external adds, older rows).
+                                import re as _re_sd
+                                from usenet.debrid_repair_engine import count_torrent_siblings
+                                _hash_m = _re_sd.search(r'btih:([0-9a-fA-F]{40})', item.get('filled_by_magnet') or '')
+                                _has_sibling = count_torrent_siblings(
+                                    _conn_sd, _hash_m.group(1) if _hash_m else '',
+                                    item.get('debrid_folder_name') or '', [item_id]) > 0
                         finally:
                             _conn_sd.close()
                         if not _has_sibling:
@@ -2378,7 +2390,7 @@ class DeletionManager:
                 try:
                     _rows = _conn_dm.execute(
                         "SELECT id FROM media_items "
-                        "WHERE filled_by_torrent_id = ? AND state IN ('Collected','Upgrading','Checking')",
+                        "WHERE filled_by_torrent_id = ? AND state IN ('Collected','Upgrading','Checking','Adding')",
                         (_torrent_or_nzb_id,)
                     ).fetchall()
                     if any(r[0] not in _batch_id_set for r in _rows):
