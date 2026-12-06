@@ -355,10 +355,39 @@ class TestEpisodelessRefreshThrottle(unittest.TestCase):
 # --------------------------------------------------------------------------- Group 3
 
 class TestRemovalRule(unittest.TestCase):
-    def _rule(self, media_type, state, status='returning series', keep_series=False):
+    def _rule(self, media_type, state, status='returning series', keep_series=False, missing=0):
         with mock.patch.object(pw, 'get_setting', return_value=False), \
-             mock.patch.object(pw, 'get_show_status', return_value=status):
+             mock.patch.object(pw, 'get_show_status', return_value=status), \
+             mock.patch.object(pw, '_uncollected_aired_episodes', return_value=missing):
             return pw.should_remove_from_watchlist('tt0000001', media_type, state, keep_series)[0]
+
+    def test_ended_show_stays_until_every_aired_episode_is_collected(self):
+        # Kevin Can F**k Himself: S2 collected, S1 never added. One collected episode
+        # took the ended show off the watchlist, so S1 was never wanted again.
+        self.assertFalse(self._rule('tv', 'Collected', 'ended', missing=8))
+        self.assertFalse(self._rule('tv', 'Partial', 'ended', missing=3))
+        # Unknown episode list: keep it rather than guess.
+        self.assertFalse(self._rule('tv', 'Collected', 'ended', missing=None))
+        self.assertTrue(self._rule('tv', 'Partial', 'ended', missing=0))
+
+    def test_uncollected_aired_episodes_counts_distinct_collected_episodes(self):
+        import sqlite3
+        conn = sqlite3.connect(':memory:')
+        conn.execute("CREATE TABLE media_items (imdb_id TEXT, type TEXT, season_number INT, "
+                     "episode_number INT, state TEXT, version TEXT)")
+        rows = [('tt1', 'episode', 2, e, 'Collected', '1080p') for e in range(1, 9)]
+        rows += [('tt1', 'episode', 2, 1, 'Collected', '2160p'),   # second version: counted once
+                 ('tt1', 'episode', 1, 1, 'Blacklisted', '1080p'),
+                 ('tt1', 'episode', 0, 1, 'Collected', '1080p'),   # special: not counted
+                 ('tt2', 'episode', 1, 1, 'Collected', '1080p')]
+        conn.executemany("INSERT INTO media_items VALUES (?,?,?,?,?,?)", rows)
+        handle = mock.Mock(wraps=conn)
+        handle.close = mock.Mock()
+        with mock.patch('database.core.get_db_connection', return_value=handle), \
+             mock.patch.object(pw.DirectAPI, 'get_aired_episode_count', return_value=16):
+            self.assertEqual(pw._uncollected_aired_episodes('tt1'), 8)
+        with mock.patch.object(pw.DirectAPI, 'get_aired_episode_count', return_value=None):
+            self.assertIsNone(pw._uncollected_aired_episodes('tt1'))
 
     def test_movies_only_when_fully_collected(self):
         self.assertTrue(self._rule('movie', 'Collected'))

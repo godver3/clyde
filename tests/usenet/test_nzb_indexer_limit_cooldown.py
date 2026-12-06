@@ -315,6 +315,8 @@ class TestCooldownParksItemInAdding(unittest.TestCase):
         self.aq = aq
         aq._cooldown_wake.clear()
         aq._cooldown_notes.clear()
+        aq._cooldown_since.clear()
+        self.addCleanup(aq._cooldown_since.clear)
         cd.reset_fetch_cooldowns()
         self.addCleanup(aq._cooldown_wake.clear)
         self.addCleanup(aq._cooldown_notes.clear)
@@ -442,6 +444,8 @@ class TestHybridModeWithCooledNzb(unittest.TestCase):
         self.aq = aq
         aq._cooldown_wake.clear()
         aq._cooldown_notes.clear()
+        aq._cooldown_since.clear()
+        self.addCleanup(aq._cooldown_since.clear)
         cd.reset_fetch_cooldowns()
         self.addCleanup(aq._cooldown_wake.clear)
         self.addCleanup(aq._cooldown_notes.clear)
@@ -580,6 +584,66 @@ class TestHybridModeWithCooledNzb(unittest.TestCase):
         self.assertFalse(added)
         self.assertTrue(self.aq.item_parked_for_cooldown(44))
         q._handle_failed_item.assert_not_called()
+
+    def _only_cooled(self, item_id):
+        cd.record_indexer_limit(self.URL, 1800)
+        nzb = {'title': 'Show.S01E01.NZB', 'nzb_url': self.URL, 'protocol': 'nzb'}
+        item = {'id': item_id, 'title': 'Show', 'type': 'episode', 'state': 'Adding',
+                'release_date': '2008-10-02',  # old: the failure path would blacklist it
+                'filled_by_torrent_id': None, 'scrape_results': [dict(nzb)]}
+        proc = TorrentProcessor.__new__(TorrentProcessor)
+        proc._check_sibling_debrid_pack = lambda *a, **k: None
+        proc._process_nzb_result = lambda r, it, adding_queue_items=None: NZB_DEFERRED_INDEXER_COOLDOWN
+        return item, (lambda rs, au, it: proc._process_results_inner(rs, au, it))
+
+    def _run_with_qm(self, item, side_effect):
+        """Like _run_process, but hands back the queue manager to check moves."""
+        q = self._make_queue(item)
+        qm = mock.Mock()
+        qm.queues = {}
+        qm.upgrade_process_locks = set()
+        q.torrent_processor.process_results.side_effect = (
+            lambda results, accept_uncached=False, item=None, adding_queue_items=None:
+            side_effect(results, accept_uncached, item))
+
+        def gs(section, key, default=None):
+            if section == 'Queue' and key == 'item_process_delay_seconds':
+                return 0.0
+            return default
+        with mock.patch.object(self.aq, 'get_setting', side_effect=gs), \
+             mock.patch.object(self.aq, 'accepts_uncached_now', return_value=False), \
+             mock.patch('database.get_media_item_by_id', return_value={'id': item['id'], 'state': 'Adding'}), \
+             mock.patch('debrid.get_debrid_providers', return_value=[]), \
+             mock.patch('utilities.acquisition_health.usable_results', side_effect=lambda rs, *a, **k: rs):
+            q.process(qm)
+        return q, qm
+
+    def test_item_parked_for_hours_goes_to_sleeping_not_blacklist(self):
+        """DMM answered 429 all day: its only-result items waited in Adding indefinitely."""
+        item, effect = self._only_cooled(46)
+        with mock.patch.object(self.aq.time, 'monotonic', return_value=1000.0):
+            q, qm = self._run_with_qm(item, effect)
+        self.assertEqual(self.aq._cooldown_since.get(46), 1000.0)
+        qm.move_to_sleeping.assert_not_called()
+
+        self.aq.unpark_item(46)
+        self.aq._cooldown_since[46] = 1000.0  # unbroken run continues
+        later = 1000.0 + self.aq.MAX_COOLDOWN_PARK_SECONDS + 1
+        with mock.patch.object(self.aq.time, 'monotonic', return_value=later):
+            q, qm = self._run_with_qm(item, effect)
+        qm.move_to_sleeping.assert_called_once()
+        qm.move_to_blacklisted.assert_not_called()
+        q._handle_failed_item.assert_not_called()
+        self.assertNotIn(46, self.aq._cooldown_since)
+        self.assertFalse(self.aq.item_parked_for_cooldown(46))
+
+    def test_real_attempt_resets_the_parked_run(self):
+        self.aq._cooldown_since[47] = 1000.0
+        item = {'id': 47, 'title': 'Show', 'type': 'movie', 'state': 'Adding',
+                'filled_by_torrent_id': None,
+                'scrape_results': [{'title': 'Show.NZB', 'nzb_url': self.URL, 'protocol': 'nzb'}]}
+        q, qm = self._run_with_qm(item, lambda rs, au, it: (None, None, None))
+        self.assertNotIn(47, self.aq._cooldown_since)
 
     def test_parked_items_skipped_before_per_tick_work_and_info_log(self):
         """Parked items are excluded by partition_adding_items and produce no INFO log or queue fetches."""

@@ -1065,6 +1065,33 @@ class DirectAPI:
             return None
 
     @staticmethod
+    def get_aired_episode_count(imdb_id: str) -> Optional[int]:
+        """How many regular-season episodes of a show have aired, from the stored battery rows.
+
+        Season 0 and episodes with no air date are left out. Like get_show_status it never
+        refreshes or calls a provider. None when the show or its episodes aren't stored.
+        """
+        if not imdb_id or not isinstance(imdb_id, str) or imdb_id == 'None' or not imdb_id.strip():
+            return None
+        try:
+            now = datetime.now(timezone.utc).replace(tzinfo=None)
+            with managed_session() as session:
+                item_id = session.query(Item.id).filter_by(imdb_id=imdb_id, type='show').scalar()
+                if item_id is None:
+                    return None
+                total = session.query(func.count(Episode.id)).join(Season).filter(
+                    Season.item_id == item_id, Season.season_number > 0).scalar() or 0
+                if not total:
+                    return None
+                aired = session.query(func.count(Episode.id)).join(Season).filter(
+                    Season.item_id == item_id, Season.season_number > 0,
+                    Episode.first_aired.isnot(None), Episode.first_aired <= now).scalar() or 0
+                return int(aired)
+        except Exception as e:
+            logging.error(f"DirectAPI.get_aired_episode_count {imdb_id}: {e}")
+            return None
+
+    @staticmethod
     def get_show_seasons(imdb_id: str) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
         # Guard: Prevent None or invalid imdb_id from reaching database
         if not imdb_id or imdb_id == 'None' or not isinstance(imdb_id, str) or not imdb_id.strip():
@@ -1403,7 +1430,10 @@ class DirectAPI:
             return None
 
     @staticmethod
-    def tmdb_to_imdb(tmdb_id: str, media_type: str = None) -> Tuple[Optional[str], Optional[str]]:
+    def tmdb_to_imdb(tmdb_id: str, media_type: str = None,
+                     retry_cached_failure: bool = False) -> Tuple[Optional[str], Optional[str]]:
+        """retry_cached_failure: look the ID up again even when a failed lookup is cached
+        (a user's request shouldn't fail for a day because of one earlier failure)."""
         logger.info(f"DirectAPI.tmdb_to_imdb for TMDB {tmdb_id} type={media_type}")
         # Normalise media_type for cache key: movies='movie', everything else='show'
         _cache_type = 'movie' if media_type == 'movie' else ('show' if media_type else None)
@@ -1414,7 +1444,8 @@ class DirectAPI:
                 if _cache_type:
                     q = q.filter_by(media_type=_cache_type)
                 mapping = q.first()
-                if mapping and not is_tmdb_mapping_stale(mapping.updated_at, negative=not mapping.imdb_id):
+                if mapping and not is_tmdb_mapping_stale(mapping.updated_at, negative=not mapping.imdb_id) \
+                        and (mapping.imdb_id or not retry_cached_failure):
                     return mapping.imdb_id, 'battery'
 
                 # Primary: metadata provider

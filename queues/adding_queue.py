@@ -267,6 +267,12 @@ def partition_adding_items(items, downloading_job_ids=None, upgrade_locks=None, 
 _cooldown_wake: Dict[Any, float] = {}
 # item id -> {indexer name: reason} for the Queue page.
 _cooldown_notes: Dict[Any, Dict[str, str]] = {}
+# item id -> time.monotonic() when it first parked in its current unbroken run of
+# cooldown-only ticks. An indexer that answers 429 all day (DMM out of grabs) used to
+# hold its only-result items in Adding indefinitely; after MAX_COOLDOWN_PARK_SECONDS
+# the item takes the normal "no usable result" path instead (Sleeping, rescraped later).
+_cooldown_since: Dict[Any, float] = {}
+MAX_COOLDOWN_PARK_SECONDS = 12 * 60 * 60
 
 
 def park_for_indexer_cooldown(item_id, wait_seconds: float, notes: Optional[Dict[str, str]] = None) -> None:
@@ -277,6 +283,13 @@ def park_for_indexer_cooldown(item_id, wait_seconds: float, notes: Optional[Dict
 def unpark_item(item_id) -> None:
     _cooldown_wake.pop(item_id, None)
     _cooldown_notes.pop(item_id, None)
+    _cooldown_since.pop(item_id, None)
+
+
+def cooldown_parked_too_long(item_id) -> bool:
+    """True once the item has done nothing but wait on indexer cooldowns for too long."""
+    since = _cooldown_since.setdefault(item_id, time.monotonic())
+    return time.monotonic() - since >= MAX_COOLDOWN_PARK_SECONDS
 
 
 def cooldown_note(item_id) -> Optional[str]:
@@ -780,6 +793,9 @@ class AddingQueue:
                 # on the item into later DB/state updates.
                 _cooldown_wait = item.pop(NZB_COOLDOWN_WAIT_KEY, None)
                 _cooldown_notes_found = item.pop(NZB_COOLDOWN_NOTES_KEY, None)
+                if _cooldown_wait is None:
+                    # Not only waiting on a cooldown this tick: the unbroken run is over.
+                    _cooldown_since.pop(item_id, None)
 
                 updated_item = get_media_item_by_id(item['id']) # Check state after processing
                 if updated_item and updated_item.get('state') == 'Pending Uncached':
@@ -813,6 +829,15 @@ class AddingQueue:
                         (r.get('protocol') == 'nzb' or r.get('nzb_url'))
                         for r in _remaining_sr
                     ) if _remaining_sr else False
+                    if _is_nzb_item and _cooldown_wait is not None and cooldown_parked_too_long(item_id):
+                        _hours = MAX_COOLDOWN_PARK_SECONDS // 3600
+                        logging.warning(f"[AddingQueue] {item_identifier}: its only usable NZBs come from indexers that "
+                                        f"have refused downloads for {_hours} h; moving to Sleeping to rescrape later "
+                                        f"(not blacklisting: a refusing indexer says nothing about the release)")
+                        unpark_item(item_id)
+                        with state_change_reason(f"only NZBs from indexers refusing downloads for {_hours} h"):
+                            queue_manager.move_to_sleeping(item, "Adding")
+                        continue
                     if _is_nzb_item and _cooldown_wait is not None:
                         # Nothing failed: the NZB(s) are only held back by their indexer's
                         # cooldown. Keep every result, don't touch state, and skip the item
