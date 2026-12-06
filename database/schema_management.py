@@ -284,6 +284,8 @@ def migrate_schema():
         if 'debrid_folder_name' not in columns:
             conn.execute('ALTER TABLE media_items ADD COLUMN debrid_folder_name TEXT')
             logging.info("Successfully added debrid_folder_name column to media_items table.")
+        from .episode_identity import ensure_episode_identity_columns
+        ensure_episode_identity_columns(conn)
 
         # ============================================
         # Overlay System Tables
@@ -908,6 +910,13 @@ def verify_database():
 
     # Library page covering index for GROUP BY query performance
     add_library_covering_index()
+
+    # Stable episode IDs for rows that have none yet (database/episode_identity.py)
+    try:
+        from .episode_identity import fill_missing_episode_ids
+        fill_missing_episode_ids()
+    except Exception as e:
+        logging.error(f"Error filling episode IDs: {e}")
 
     # Initialize overlay system tables
     try:
