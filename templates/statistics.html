@@ -116,13 +116,13 @@
         </div>
         {% endif %}
         {% if _is_dcy %}
-        {% set _broken_nzbs = stats.active_downloads_data.get('broken_nzbs') or 0 %}
+        {% set _broken_nzbs = stats.active_downloads_data.get('broken_nzbs') %}
         {% set _broken_debrid = stats.active_downloads_data.get('broken_debrid') %}
-        {% set _broken = _broken_nzbs + (_broken_debrid or 0) %}
+        {% set _broken = (_broken_nzbs or 0) + (_broken_debrid or 0) %}
         <div class="tb-pill">
             <i class="fas fa-triangle-exclamation" id="broken-count-icon" style="color:{% if _broken > 0 %}var(--st-red){% else %}var(--st-yellow){% endif %};line-height:1;display:flex;align-items:center"></i>
             <span class="tb-label">Broken:</span>
-            <span class="tb-val {% if _broken > 0 %}critical{% endif %}" id="broken-count-toggle">{% if _broken_debrid is none %}{{ _broken_nzbs }}{% else %}{{ _broken_nzbs }} NZB · {{ _broken_debrid }} debrid{% endif %}</span>
+            <span class="tb-val {% if _broken > 0 %}critical{% endif %}" id="broken-count-toggle">{% if _broken_nzbs is none %}…{% elif _broken_debrid is none %}{{ _broken_nzbs }}{% else %}{{ _broken_nzbs }} NZB · {{ _broken_debrid }} debrid{% endif %}</span>
         </div>
         {% endif %}
         <div class="tb-sep"></div>

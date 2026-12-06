@@ -495,7 +495,8 @@ function updateStatsToggleBarPill(data) {
         const nzbs = activeDownloadsData.broken_nzbs || 0;
         const debrid = activeDownloadsData.broken_debrid;
         const total = nzbs + (debrid || 0);
-        brokenToggle.textContent = (debrid === null || debrid === undefined)
+        const pending = activeDownloadsData.broken_nzbs === null;  // still being counted
+        brokenToggle.textContent = pending ? '\u2026' : (debrid === null || debrid === undefined)
             ? `${nzbs}`
             : `${nzbs} NZB \u00b7 ${debrid} debrid`;
         brokenToggle.classList.toggle('critical', total > 0);

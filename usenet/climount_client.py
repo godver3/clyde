@@ -857,7 +857,9 @@ class CliMountClient:
         if not self.is_enabled():
             return []
         try:
-            r = api.get(f'{self.base_url}/api/repair/health', headers=self._headers(), timeout=60)
+            # Broken records only: the full list is tens of MB on a large mount.
+            r = api.get(f'{self.base_url}/api/repair/health', params={'status': 'broken'},
+                        headers=self._headers(), timeout=60)
             if r.status_code != 200:
                 logging.warning(f'[cli_mount] /api/repair/health HTTP {r.status_code}')
                 return []
@@ -1017,8 +1019,27 @@ class CliMountClient:
     def delete_mount_torrent(self, info_hash: str) -> Optional[int]:
         return self._call('delete', f'/api/browse/torrents/{info_hash}', timeout=15)[0]
 
-    def iter_mount_torrents(self, page_size: int = 500, timeout: int = 30):
-        """Yield entries from /api/browse/torrents (only those present in the mount)."""
+    def missing_mount_torrents(self, names) -> set:
+        """The names with no folder on the mount, asked one by one. Listing the
+        whole mount instead took minutes on a large one: cli_mount rebuilds and
+        sorts the full list for every page of at most 100. Only a 404 counts as
+        missing, so an unreachable mount never makes a release look gone."""
+        names = {n for n in names if n}
+        if not names:
+            return set()
+
+        def missing(name):
+            encoded = urllib.parse.quote(name, safe='')
+            return self._call('get', f'/api/browse/torrents/{encoded}', params={'limit': 1}, timeout=10)[0] == 404
+
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            names = list(names)
+            return {n for n, gone in zip(names, pool.map(missing, names)) if gone}
+
+    def iter_mount_torrents(self, page_size: int = 100, timeout: int = 30):
+        """Yield entries from /api/browse/torrents (only those present in the mount).
+        cli_mount serves at most 100 per page; asking for more gives 50."""
         page = 1
         while True:
             status, body = self._call('get', '/api/browse/torrents',

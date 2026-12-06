@@ -238,7 +238,11 @@ def health_counts(deadline=None):
     for protocol, engine in _engines():
         try:
             t = time.monotonic()
-            counts = dict(engine.get_health_summary() or {})
+            counts = engine.get_health_summary()
+            if counts is None:  # the mount didn't answer
+                health[protocol] = {}
+                continue
+            counts = {'broken': 0, **counts}
             timings.append(f'{protocol} health {time.monotonic() - t:.1f}s')
             if counts.get('broken'):
                 # Entries whose only broken files are junk or dead extras in a pack

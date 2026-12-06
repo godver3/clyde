@@ -671,6 +671,7 @@ def stop_check_pass() -> bool:
 
 _listing_cache = {}
 _listing_lock = _threading.Lock()
+_listing_fetch_lock = _threading.Lock()  # Home and Repair Manager asking at once share one fetch
 LISTING_CACHE_SECONDS = 20
 
 
@@ -679,25 +680,33 @@ def health_listing(client):
     usenet and debrid counts: on a 11k-job mount one listing takes ~2 s. The rolling
     scan and repairs read their own fresh lists."""
     key = (type(client).__name__, getattr(client, 'base_url', None))
-    now = time.monotonic()
-    with _listing_lock:
-        hit = _listing_cache.get(key)
-        if hit and now - hit[0] < LISTING_CACHE_SECONDS:
-            return hit[1]
-    entries = client.list_repair_health(timeout=60, status='all')
-    if entries is not None:
+
+    def cached():
         with _listing_lock:
-            _listing_cache[key] = (time.monotonic(), entries)
+            hit = _listing_cache.get(key)
+        return hit[1] if hit and time.monotonic() - hit[0] < LISTING_CACHE_SECONDS else None
+
+    entries = cached()
+    if entries is not None:
+        return entries
+    with _listing_fetch_lock:
+        entries = cached()
+        if entries is None:
+            entries = client.list_repair_health(timeout=60, status='all')
+            if entries is not None:
+                with _listing_lock:
+                    _listing_cache[key] = (time.monotonic(), entries)
     return entries
 
 
-def get_health_summary() -> dict:
-    """Health-state counts for Clyde's usenet entries (unchecked ones as unknown).
+def get_health_summary():
+    """Health-state counts for Clyde's usenet entries (unchecked ones as unknown);
+    None when the mount didn't answer.
     Other apps' NZBs on the same mount aren't counted."""
     try:
         entries = health_listing(_client())
         if entries is None:
-            return {}
+            return None
         counts: dict = {}
         for e in only_clydes(entries):
             if (e.get('protocol') or '').lower() == 'torrent':
@@ -707,7 +716,7 @@ def get_health_summary() -> dict:
         return counts
     except Exception as e:
         logger.debug(f'[NZBRepair] get_health_summary error: {e}')
-        return {}
+        return None
 
 
 # ---------------------------------------------------------------------------
