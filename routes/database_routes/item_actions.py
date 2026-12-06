@@ -9,6 +9,7 @@ from utilities.settings import get_setting
 from ..models import admin_required, non_requester_required
 from utilities.plex_functions import remove_file_from_plex, scan_and_empty_plex_trash
 from database.database_reading import get_media_item_by_id
+from utilities.deletion_manager import is_on_debrid_mount
 import os
 from datetime import datetime
 from time import sleep
@@ -375,7 +376,9 @@ def delete_item():
                     if not path_for_plex_api_call: # Fallback if symlink path wasn't set
                         path_for_plex_api_call = original_file_path_to_remove_disk
                     # Only delete original files if not in limited environment mode
-                    if not limited_env:
+                    if is_on_debrid_mount(original_file_path_to_remove_disk):
+                        logging.info(f"Delete item: Left {original_file_path_to_remove_disk} on the debrid mount (removed through the provider, not deleted from the mount).")
+                    elif not limited_env:
                         try:
                             if os.path.exists(original_file_path_to_remove_disk):
                                 os.remove(original_file_path_to_remove_disk)

@@ -61,6 +61,48 @@ def _accepts_kwarg(func, name: str) -> bool:
 _DEBRID_FUSE_TYPES = frozenset({'fuse', 'fuse.clid', 'fuse.rclone', 'fuse.decypharr', 'fuse.zurg'})
 
 
+def debrid_mount_roots(mount_location: str = '') -> List[str]:
+    """Every root a debrid/usenet mount can sit under: the configured mount
+    settings (any of them can be stale) plus every FUSE mount point."""
+    # Not File Management.original_files_path: in Local mode that is the
+    # user's own download folder, whose files a delete does remove.
+    roots = [mount_location, get_setting('Plex', 'mounted_file_location', '')]
+    try:
+        from utilities import builtin_engine
+        roots.append(builtin_engine.mount_path(get_setting('Built-in Mount') or {}))
+    except Exception:
+        pass
+    try:
+        with open('/proc/mounts') as f:
+            for line in f:
+                parts = line.split()
+                # Debrid/usenet mounts only: fuseblk (NTFS/exFAT) and mergerfs
+                # pools are real disks a Local-mode user's downloads live on.
+                if len(parts) >= 3 and parts[2] in _DEBRID_FUSE_TYPES:
+                    roots.append(parts[1].replace('\\040', ' '))
+    except OSError:
+        pass
+    return [os.path.normpath(r) for r in roots if r and str(r).strip()]
+
+
+def _under_any_root(path: str, roots: List[str]) -> bool:
+    p = os.path.normpath(path)
+    for root in roots:
+        if root in ('/', '.'):
+            continue
+        if p == root or p.startswith(root.rstrip(os.sep) + os.sep):
+            return True
+    return False
+
+
+def is_on_debrid_mount(path: str, mount_location: str = '') -> bool:
+    """True when path is on a debrid/usenet mount (cli_mount, built-in engine,
+    rclone/zurg). Such a file is removed through its provider, never with
+    os.remove: on cli_mount an unlink drops the whole release, other
+    episodes of a pack included."""
+    return bool(path) and _under_any_root(path, debrid_mount_roots(mount_location))
+
+
 def remove_sidecar_subtitles(video_path, check_show_nfo: bool = True):
     """Delete only the Clyde-written subtitle files that belong to a library
     file being removed (recorded in subtitle_history, regular files only).
@@ -2130,42 +2172,13 @@ class DeletionManager:
 
 
     def _mount_roots(self, mount_location: str) -> List[str]:
-        """Every root a debrid/usenet mount can sit under: the configured mount
-        settings (any of them can be stale) plus every FUSE mount point."""
         roots = getattr(self, '_mount_roots_cache', None)
-        if roots is not None:
-            return roots
-        # Not File Management.original_files_path: in Local mode that is the
-        # user's own download folder, whose files a delete does remove.
-        roots = [mount_location,
-                 get_setting('Plex', 'mounted_file_location', '')]
-        try:
-            from utilities import builtin_engine
-            roots.append(builtin_engine.mount_path(get_setting('Built-in Mount') or {}))
-        except Exception:
-            pass
-        try:
-            with open('/proc/mounts') as f:
-                for line in f:
-                    parts = line.split()
-                    # Debrid/usenet mounts only: fuseblk (NTFS/exFAT) and mergerfs
-                    # pools are real disks a Local-mode user's downloads live on.
-                    if len(parts) >= 3 and parts[2] in _DEBRID_FUSE_TYPES:
-                        roots.append(parts[1].replace('\\040', ' '))
-        except OSError:
-            pass
-        roots = [os.path.normpath(r) for r in roots if r and str(r).strip()]
-        self._mount_roots_cache = roots
+        if roots is None:
+            roots = self._mount_roots_cache = debrid_mount_roots(mount_location)
         return roots
 
     def _on_debrid_mount(self, path: str, mount_location: str) -> bool:
-        p = os.path.normpath(path)
-        for root in self._mount_roots(mount_location):
-            if root in ('/', '.'):
-                continue
-            if p == root or p.startswith(root.rstrip(os.sep) + os.sep):
-                return True
-        return False
+        return _under_any_root(path, self._mount_roots(mount_location))
 
     def _remove_original_file_for_batch(self, item: dict, mount_location: str):
         """Cheap local removal of an item's file, as the single-item delete route did.

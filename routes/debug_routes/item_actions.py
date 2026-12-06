@@ -11,6 +11,7 @@ from routes.notifications import send_notifications
 from datetime import timedelta
 from database.database_writing import CLEAR_RELEASE_SQL
 from utilities.plex_removal_cache import cache_plex_removal
+from utilities.deletion_manager import is_on_debrid_mount
 from ._common import debug_bp
 
 @debug_bp.route('/rescrape_item', methods=['POST'])
@@ -87,7 +88,9 @@ def rescrape_item():
 
             # Handle original file removal - only delete original files if not in limited environment mode
             if item.get('original_path_for_symlink'):
-                if not limited_env:
+                if is_on_debrid_mount(item['original_path_for_symlink']):
+                    logging.info(f"Rescrape: Left {item['original_path_for_symlink']} on the debrid mount (not deleted from the mount).")
+                elif not limited_env:
                     try:
                         if os.path.exists(item['original_path_for_symlink']):
                             os.remove(item['original_path_for_symlink'])
