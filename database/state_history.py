@@ -8,7 +8,9 @@ deletions and maintenance tasks that update media_items with their own SQL.
 update_media_item_state() adds a reason to its row (who moved the item and,
 where the caller says, why). Rows written by other SQL have none.
 
-Rows older than HISTORY_DAYS are dropped at startup.
+Rows older than HISTORY_DAYS are dropped at startup, except each existing
+item's newest KEEP_PER_ITEM rows: an item that has sat Collected for a year
+still shows how it got there. Deleted items' rows age out like any other.
 """
 import contextvars
 import inspect
@@ -21,6 +23,7 @@ from typing import Any, Dict, List, Optional
 from .core import get_db_connection
 
 HISTORY_DAYS = 90
+KEEP_PER_ITEM = 20
 _NOW = "strftime('%Y-%m-%dT%H:%M:%fZ', 'now')"
 _REASON_MAX = 300
 
@@ -67,15 +70,22 @@ def ensure_state_history(conn) -> None:
         conn.execute(sql)
 
 
-def prune_state_history(days: int = HISTORY_DAYS, conn=None) -> int:
-    """Drop history rows older than `days`; returns how many."""
+def prune_state_history(days: int = HISTORY_DAYS, conn=None, keep_per_item: int = KEEP_PER_ITEM) -> int:
+    """Drop history rows older than `days`, but never an existing item's newest
+    `keep_per_item` rows; returns how many were dropped."""
     own_conn = conn is None
     if own_conn:
         conn = get_db_connection()
     try:
         cursor = conn.execute(
-            "DELETE FROM item_state_history WHERE changed_at < strftime('%Y-%m-%dT%H:%M:%fZ', 'now', ?)",
-            (f'-{int(days)} days',))
+            """DELETE FROM item_state_history
+               WHERE changed_at < strftime('%Y-%m-%dT%H:%M:%fZ', 'now', ?)
+                 AND (item_id NOT IN (SELECT id FROM media_items)
+                      OR id NOT IN (SELECT id FROM (
+                             SELECT id, ROW_NUMBER() OVER (PARTITION BY item_id ORDER BY id DESC) AS newest
+                             FROM item_state_history)
+                         WHERE newest <= ?))""",
+            (f'-{int(days)} days', int(keep_per_item)))
         conn.commit()
         removed = cursor.rowcount or 0
         if removed:

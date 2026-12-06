@@ -57,12 +57,34 @@ def test_set_reason_without_history_table_never_raises():
     set_reason(conn, 1, 'Wanted', 'anything')
 
 
-def test_prune_keeps_recent_rows(conn):
-    conn.execute("INSERT INTO media_items (id, state) VALUES (1, 'Wanted')")
-    conn.execute("INSERT INTO item_state_history (item_id, new_state, changed_at) "
-                 "VALUES (1, 'Old', '2020-01-01T00:00:00.000Z')")
-    assert prune_state_history(90, conn=conn) == 1
-    assert [r[1] for r in _history(conn)] == ['Wanted']
+def _add_history(conn, item_id, states, changed_at):
+    conn.executemany("INSERT INTO item_state_history (item_id, new_state, changed_at) VALUES (?, ?, ?)",
+                     [(item_id, st, changed_at) for st in states])
+
+
+def test_prune_drops_old_rows_beyond_each_items_newest(conn):
+    conn.execute("INSERT INTO media_items (id, state) VALUES (1, 'Collected')")
+    conn.execute("DELETE FROM item_state_history")
+    _add_history(conn, 1, [f'old{i}' for i in range(5)], '2020-01-01T00:00:00.000Z')
+    _add_history(conn, 1, ['recent'], '2999-01-01T00:00:00.000Z')
+    assert prune_state_history(90, conn=conn, keep_per_item=3) == 3
+    assert [r[1] for r in _history(conn)] == ['old3', 'old4', 'recent']
+
+
+def test_quiet_item_keeps_its_history(conn):
+    # Collected a year ago and unchanged since: how it got there stays
+    conn.execute("INSERT INTO media_items (id, state) VALUES (1, 'Collected')")
+    conn.execute("DELETE FROM item_state_history")
+    _add_history(conn, 1, ['Wanted', 'Scraping', 'Adding', 'Checking', 'Collected'], '2020-01-01T00:00:00.000Z')
+    assert prune_state_history(90, conn=conn) == 0
+    assert len(_history(conn)) == 5
+
+
+def test_deleted_items_history_ages_out(conn):
+    _add_history(conn, 7, ['Collected', 'Deleted'], '2020-01-01T00:00:00.000Z')
+    _add_history(conn, 8, ['Deleted'], '2999-01-01T00:00:00.000Z')   # deleted recently: kept
+    assert prune_state_history(90, conn=conn) == 2
+    assert _history(conn, 7) == [] and len(_history(conn, 8)) == 1
 
 
 def test_state_change_reason_nests_and_resets():
