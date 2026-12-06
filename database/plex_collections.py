@@ -609,6 +609,31 @@ def keep_when_removed(source_data: dict) -> bool:
     return source_data.get('type', '') in KEEP_TYPES
 
 
+# ── Per-friend collections ────────────────────────────────────────────────────
+# A per-friend collection is synced under its own id, "<source id>#friend:<name>",
+# so it keeps its own state, ratingkeys and fingerprint.
+
+_FRIEND_SEP = '#friend:'
+
+
+def friend_source_id(source_id: str, friend: str) -> str:
+    return f"{source_id}{_FRIEND_SEP}{friend}"
+
+
+def _split_source_id(source_id: str) -> tuple:
+    """(owner source id, friend name or None)."""
+    owner, sep, friend = source_id.partition(_FRIEND_SEP)
+    return owner, (friend if sep else None)
+
+
+def _own_row(row, source_id: str) -> bool:
+    """Whether a media_items row was added by this source (by this friend, for a friend's collection)."""
+    owner, friend = _split_source_id(source_id)
+    if row['content_source'] != owner:
+        return False
+    return friend is None or (row['content_source_detail'] or '').casefold() == friend.casefold()
+
+
 # ── Fingerprint ───────────────────────────────────────────────────────────────
 
 def _collected_member_keys(source_id: str, ordered_pairs: list = None, keep: bool = False) -> list:
@@ -627,7 +652,7 @@ def _collected_member_keys(source_id: str, ordered_pairs: list = None, keep: boo
     conn = get_db_connection()
     try:
         rows = conn.execute(
-            """SELECT DISTINCT type, imdb_id, tmdb_id, ms_item_id, content_source
+            """SELECT DISTINCT type, imdb_id, tmdb_id, ms_item_id, content_source, content_source_detail
                FROM media_items
                WHERE state IN ('Collected', 'Upgrading') AND ms_item_id IS NOT NULL"""
         ).fetchall()
@@ -638,7 +663,7 @@ def _collected_member_keys(source_id: str, ordered_pairs: list = None, keep: boo
         imdb = r['imdb_id']
         tmdb = str(r['tmdb_id']) if r['tmdb_id'] else None
         in_list = (imdb and imdb in list_imdb) or (tmdb and tmdb in list_tmdb)
-        if not in_list and not (keep and r['content_source'] == source_id):
+        if not in_list and not (keep and _own_row(r, source_id)):
             continue
         if r['type'] == 'episode':
             keys.add(f"show:{imdb or tmdb}")
@@ -830,14 +855,16 @@ def sync_collection_for_source(source_id: str, source_data: dict, ordered_imdb_i
             source_rows = conn2.execute(
                 """SELECT DISTINCT imdb_id, tmdb_id, ms_item_id, type,
                           title, year, release_date, collected_at, runtime,
+                          content_source, content_source_detail,
                           MAX(collected_at) as collected_at
                    FROM media_items
                    WHERE state IN ('Collected', 'Upgrading') AND ms_item_id IS NOT NULL
                      AND content_source = ?
                    GROUP BY imdb_id, tmdb_id, ms_item_id, type
                    ORDER BY collected_at DESC""",
-                (source_id,)
+                (_split_source_id(source_id)[0],)
             ).fetchall()
+            source_rows = [r for r in source_rows if _own_row(r, source_id)]
         finally:
             conn2.close()
         listed = items_all or []
@@ -993,6 +1020,15 @@ def sync_collection_for_source(source_id: str, source_data: dict, ordered_imdb_i
     # Persist sort settings now so check_and_sync_if_needed sees them even if sync fails partway
     _update_source_state(source_id, {'sort_option': sort_option, 'sort_how': sort_how})
 
+    private_label = source_data.get('_private_label')
+
+    def _ensure_private_label(section_key, rk):
+        """A friend's collection is labelled before anything goes in: other friends'
+        restrictions hide that label, so an unlabelled one would be visible to all."""
+        if private_label and rk:
+            from database.plex_clyde_recommends import ensure_label
+            ensure_label(plex_url, plex_token, section_key, rk, private_label)
+
     def _sync_items_to_section(items, section_key, coll_name, lib_type, label):
         """Sync a list of collected items into a named collection in one Plex library section."""
         nonlocal movie_rk, show_rk
@@ -1007,6 +1043,7 @@ def sync_collection_for_source(source_id: str, source_data: dict, ordered_imdb_i
         try:
             rk = _get_or_create_collection(plex_url, plex_token, section_key, coll_name, lib_type, sort_prefix) if not rk else rk
             _save_ratingkey_for_section(source_id, section_key, lib_type, rk)
+            _ensure_private_label(section_key, rk)
             # Keep legacy field in sync with first section for poster code below
             if lib_type == 'movie' and not movie_rk:
                 movie_rk = rk
@@ -1035,6 +1072,7 @@ def sync_collection_for_source(source_id: str, source_data: dict, ordered_imdb_i
                     logger.info(f"[PlexCollections] {label} collection {rk} not found in section {section_key}, recreating")
                     rk = _create_collection(plex_url, plex_token, section_key, coll_name, lib_type, sort_prefix)
                     _save_ratingkey_for_section(source_id, section_key, lib_type, rk)
+                    _ensure_private_label(section_key, rk)
                     current_list = []
             current = set(current_list)
             to_add    = [k for k in desired if k not in current]
@@ -1254,20 +1292,23 @@ def check_and_sync_if_needed(source_id: str, source_data: dict, ordered_imdb_ids
     Thread-safe: concurrent calls for the same source_id are dropped.
     """
     # Re-read plex_collection config fresh from settings file — the cached source_data
-    # may be stale if settings were changed after the task started
-    try:
-        from utilities.settings import get_all_settings as _get_all_settings
-        _live_cfg = _get_all_settings().get('Content Sources', {}).get(source_id, {})
-        coll_cfg = _live_cfg.get('plex_collection', {})
-        if not isinstance(coll_cfg, dict):
-            coll_cfg = {}
-        # Merge: live config takes priority, fall back to source_data
-        source_data = dict(source_data)
-        source_data['plex_collection'] = coll_cfg
-    except Exception:
-        coll_cfg = source_data.get('plex_collection', {})
-        if not isinstance(coll_cfg, dict):
-            coll_cfg = {}
+    # may be stale if settings were changed after the task started. A friend's
+    # collection (sync_per_friend) was just built from the live config.
+    coll_cfg = source_data.get('plex_collection', {})
+    if not source_data.get('_friend'):
+        try:
+            from utilities.settings import get_all_settings as _get_all_settings
+            _live_cfg = _get_all_settings().get('Content Sources', {}).get(source_id, {})
+            coll_cfg = _live_cfg.get('plex_collection', {})
+            if not isinstance(coll_cfg, dict):
+                coll_cfg = {}
+            # Merge: live config takes priority, fall back to source_data
+            source_data = dict(source_data)
+            source_data['plex_collection'] = coll_cfg
+        except Exception:
+            pass
+    if not isinstance(coll_cfg, dict):
+        coll_cfg = {}
 
     if not coll_cfg.get('enabled', False):
         return
@@ -1337,6 +1378,124 @@ def check_and_sync_if_needed(source_id: str, source_data: dict, ordered_imdb_ids
     finally:
         with _sync_lock:
             _sync_in_flight.discard(source_id)
+
+
+def friend_pairs_from_items(items: list) -> dict:
+    """{friend: ordered (imdb_id, tmdb_id) pairs} from fetched watchlist items. A title
+    on several friends' watchlists goes to each of them (watchlisted_by)."""
+    out, seen = {}, {}
+    for item in items:
+        key = item.get('imdb_id') or item.get('tmdb_id')
+        if not key:
+            continue
+        for friend in (item.get('watchlisted_by') or [item.get('content_source_detail')]):
+            if friend and key not in seen.setdefault(friend, set()):
+                seen[friend].add(key)
+                out.setdefault(friend, []).append((item.get('imdb_id'), item.get('tmdb_id')))
+    return out
+
+
+def _friend_names(coll_cfg: dict, friend: str) -> dict:
+    """The plex_collection config of one friend's collection: names carry the friend."""
+    base = (coll_cfg.get('collection_name') or '').strip()
+    movies = (coll_cfg.get('collection_name_movies') or '').strip()
+    shows = (coll_cfg.get('collection_name_shows') or '').strip()
+    return dict(coll_cfg,
+                collection_name=f"{base} ({friend})" if base else f"{friend}'s Watchlist",
+                collection_name_movies=f"{movies} ({friend})" if movies else '',
+                collection_name_shows=f"{shows} ({friend})" if shows else '')
+
+
+def sync_per_friend(source_id: str, source_data: dict, friend_pairs: dict) -> None:
+    """Per-friend option: one private collection per friend this source read.
+
+    friend_pairs = {friend name: ordered (imdb_id, tmdb_id) pairs from their watchlist}.
+    Each collection carries the label clyde-rec-<friend's plex.tv id> (the same private
+    label Clyde Recommends uses), and every other friend's sharing restriction hides
+    those labels, so each friend sees only their own; the owner sees all of them.
+    Friends this server isn't shared with get none (they couldn't see it, everyone
+    else could). Nothing is made or refreshed unless every friend can be filtered.
+    """
+    try:
+        from utilities.settings import get_all_settings
+        live = get_all_settings().get('Content Sources', {}).get(source_id) or source_data
+    except Exception:
+        live = source_data
+    coll_cfg = live.get('plex_collection') if isinstance(live, dict) else None
+    if not isinstance(coll_cfg, dict) or not coll_cfg.get('enabled') or not coll_cfg.get('per_friend'):
+        return
+
+    known = _get_source_state(source_id).get('friend_uids') or {}
+    # An empty read (the friends call failed) refreshes the friends seen before,
+    # each from its last saved list.
+    names = list(friend_pairs) or list(known)
+    if not names:
+        return
+
+    from database import plex_clyde_recommends as pcr
+    try:
+        _, token = _get_plex_credentials()
+        shared = pcr.fetch_friends(token)
+    except Exception as e:
+        logger.warning(f"[PlexCollections] {source_id}: can't read who this server is shared with, "
+                       f"per-friend collections left as they were: {e}")
+        return
+    by_name = {}
+    for f in shared:
+        for n in (f.get('username'), f.get('name')):
+            if n:
+                by_name.setdefault(n.casefold(), f)
+    uids = {}
+    for n in names:
+        f = by_name.get(n.casefold())
+        if f:
+            uids[n] = str(f['id'])
+        else:
+            logger.info(f"[PlexCollections] {source_id}: {n} isn't shared with this Plex server, no collection for them")
+
+    # Every friend who ever had a collection stays protected: a collection for a
+    # friend no longer read is not deleted, and must stay hidden from the others.
+    all_uids = dict(known, **uids)
+    _update_source_state(source_id, {'friend_uids': all_uids})
+    try:
+        ok, messages = pcr.protect_private_ids(list(all_uids.values()))
+    except Exception as e:
+        logger.warning(f"[PlexCollections] {source_id}: privacy filters could not be checked, "
+                       f"per-friend collections left as they were: {e}")
+        return
+    for m in messages:
+        logger.warning(f"[PlexCollections] {source_id}: {m}")
+    if not ok:
+        logger.warning(f"[PlexCollections] {source_id}: a user can't be given the privacy filter, so "
+                       f"they would see every friend's collection; per-friend collections not updated")
+        return
+
+    for n, uid in uids.items():
+        data = dict(live, plex_collection=_friend_names(coll_cfg, n),
+                    _friend=n, _private_label=pcr.label_for(uid))
+        pairs = friend_pairs.get(n, [])
+        check_and_sync_if_needed(friend_source_id(source_id, n), data,
+                                 [p[0] for p in pairs if p[0]], pairs)
+
+
+def private_friend_uids() -> list:
+    """plex.tv ids of every friend that has had a per-friend collection. Their private
+    labels must stay in everyone else's restriction, even after the option is turned
+    off or the source deleted, because those collections aren't deleted. Raises when
+    the state can't be read, so Recommends doesn't drop the labels on a guess."""
+    try:
+        with open(_STATE_FILE, 'r') as f:
+            state = json.load(f)   # a corrupt file raises
+    except FileNotFoundError:
+        return []
+    out = []
+    for entry in state.values():
+        if not isinstance(entry, dict):
+            continue
+        for uid in (entry.get('friend_uids') or {}).values():
+            if str(uid) not in out:
+                out.append(str(uid))
+    return out
 
 
 _PERSON_COLLECTIONS_KEY = '_person_collections'

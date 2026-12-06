@@ -90,6 +90,9 @@ KEEP_TYPES = (
     "My Friends Plex RSS Watchlist", "Plex Friends Watchlist",
     "Friends Trakt Watchlist",
 )
+# Sources that read several friends' watchlists: can split into one private
+# collection per friend (database/plex_collections.sync_per_friend).
+PER_FRIEND_TYPES = ("Plex Friends Watchlist",)
 # Collections and curated lists: the Plex collection mirrors them.
 MIRROR_TYPES = (
     "Trakt Collection", "Scrob Collection",
@@ -109,4 +112,15 @@ def add_plex_collection_blocks(types: dict) -> dict:
             continue
         if type_name in KEEP_TYPES or type_name in MIRROR_TYPES:
             fields["plex_collection"] = plex_collection_block()
+            if type_name in PER_FRIEND_TYPES:
+                fields["plex_collection"]["schema"]["per_friend"] = {
+                    "type": "boolean",
+                    "description": (
+                        "One collection per friend instead of one for the whole source, named "
+                        "\"<friend>'s Watchlist\" (or \"<Collection Name> (<friend>)\"). Each friend "
+                        "only sees their own; you see all of them. A friend needs this server shared "
+                        "with them to get one."
+                    ),
+                    "default": False,
+                }
     return types

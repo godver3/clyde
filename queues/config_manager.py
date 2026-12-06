@@ -243,11 +243,12 @@ def save_config(config):
                         old_pc = old_src.get('plex_collection', {}) if isinstance(old_src, dict) else {}
                         new_pc = new_src.get('plex_collection', {}) if isinstance(new_src, dict) else {}
                         if any(old_pc.get(k) != new_pc.get(k) for k in _POSTER_KEYS):
-                            if src_id in _state:
-                                _state[src_id].pop('poster_hash', None)
-                                _state[src_id].pop('poster_has_thumbs', None)
+                            # the source's own entry and its per-friend collections ("<id>#friend:<name>")
+                            for _sid in [k for k in _state if k == src_id or k.startswith(f'{src_id}#friend:')]:
+                                _state[_sid].pop('poster_hash', None)
+                                _state[_sid].pop('poster_has_thumbs', None)
                                 _changed = True
-                                logging.info(f"[PlexCollections] Cleared poster hash for {src_id} due to settings change")
+                                logging.info(f"[PlexCollections] Cleared poster hash for {_sid} due to settings change")
                     if _changed:
                         with open(_state_file, 'w') as _sf:
                             _json.dump(_state, _sf, indent=2)

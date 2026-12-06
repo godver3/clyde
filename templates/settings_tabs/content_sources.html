@@ -1305,6 +1305,21 @@ window.TPL_SETTINGS_CONTENT_SOURCES = {
                                     </label>
                                     <p class="settings-description">Sync this source's collected items as a Plex collection, in source order</p>
                                 </div>
+                                {% set plex_coll_schema = settings_schema['Content Sources'].schema[source_type_pc].plex_collection.schema %}
+                                {% if 'per_friend' in plex_coll_schema %}
+                                <div class="settings-form-group">
+                                    <label class="settings-title">
+                                        <input type="checkbox"
+                                               id="content-sources-{{ source_id }}-plex_collection-per_friend"
+                                               name="Content Sources.{{ source_id }}.plex_collection.per_friend"
+                                               data-section="Content Sources"
+                                               data-key="{{ source_id }}.plex_collection.per_friend"
+                                               {% if plex_coll_config.get('per_friend', False) %}checked{% endif %}>
+                                        One private collection per friend
+                                    </label>
+                                    <p class="settings-description">{{ plex_coll_schema.per_friend.description }}</p>
+                                </div>
+                                {% endif %}
                                 <div class="settings-form-group">
                                     <label for="content-sources-{{ source_id }}-plex_collection-collection_name" class="settings-title">Collection Name:</label>
                                     <input type="text"
