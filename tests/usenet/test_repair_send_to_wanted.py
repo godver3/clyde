@@ -542,3 +542,39 @@ def test_repair_manager_broken_list_and_delete_all_not_in_library(db, monkeypatc
 
     r = client.post('/debrid_manager/api/repairs/delete_unused', json={'all': True}).get_json()
     assert r['deleted'] == 1 and deleted == [OTHER_HASH]
+
+
+def test_junk_broken_files_are_not_shown_or_counted(db, monkeypatch):
+    import routes.models as models
+    from flask import Flask
+    from routes.debrid_manager_routes import debrid_manager_bp
+    from routes.debrid_manager import repair as rp
+    from usenet import repair_engine
+    monkeypatch.setattr(models, 'is_user_system_enabled', lambda: False)
+    real = db.add(**dict(NZB_ROW, filled_by_torrent_id='nzb:real-job'))
+    junk = db.add(**dict(NZB_ROW, episode_number=18, filled_by_torrent_id='nzb:junk-job',
+                         filled_by_file='CSI.S03E18.info.avi', location_on_disk='/sym/csi.avi'))
+    monkeypatch.setattr(repair_engine, '_junk_nzb_source_reason',
+                        lambda item, loc: 'relative junk (11 MiB)' if item['id'] == junk else None)
+    listing = [
+        {'entry_name': 'Show.S01.Sample', 'info_hash': 'sample-job', 'file_name': 'sample-show.s01e01.1080p.mkv'},
+        {'entry_name': 'CSI.S03E18', 'info_hash': 'junk-job', 'file_name': 'CSI.S03E18.info.avi', 'cli_debrid_id': junk},
+        {'entry_name': 'Breaking.Bad.S05', 'info_hash': 'real-job', 'file_name': 'Breaking.Bad.S05E14.1080p.mkv',
+         'cli_debrid_id': real},
+    ]
+
+    class Engine:
+        @staticmethod
+        def fetch_broken_items():
+            return [dict(e) for e in listing]
+
+        @staticmethod
+        def get_health_summary():
+            return {'healthy': 5, 'broken': 3}
+    monkeypatch.setattr(rp, '_engines', lambda: [('usenet', Engine)])
+    app = Flask(__name__)
+    app.register_blueprint(debrid_manager_bp, url_prefix='/debrid_manager')
+    client = app.test_client()
+    items = client.get('/debrid_manager/api/repairs/broken').get_json()['items']
+    assert [i['entry_name'] for i in items] == ['Breaking.Bad.S05']
+    assert client.get('/debrid_manager/api/repairs/summary').get_json()['health']['usenet'] == {'healthy': 7, 'broken': 1}

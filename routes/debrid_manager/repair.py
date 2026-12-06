@@ -80,10 +80,53 @@ def _only_unused_files(protocol, entry):
         return False
 
 
+def _only_junk(protocol, entry):
+    """True when every broken file is junk: a sample, trailer or extra by name, or a
+    file the repair skips as junk (far smaller than the rest of its release, or its
+    size doesn't match the release). Repair never touches those, so they aren't
+    shown as broken either."""
+    try:
+        from debrid.common.utils import is_unwanted_file
+        files = entry.get('broken_files') if isinstance(entry.get('broken_files'), list) else []
+        names = [f.get('file_name') for f in files if isinstance(f, dict) and f.get('file_name')]
+        if entry.get('file_name'):
+            names = [entry['file_name']]
+        if names and all(is_unwanted_file(n) for n in names):
+            return True
+        info_hash = (entry.get('info_hash') or entry.get('hash')
+                     or (files[0].get('info_hash') if files else '') or '')
+        if not info_hash:
+            return False
+        from usenet.repair_engine import _junk_nzb_source_reason
+        if protocol == 'usenet':
+            from usenet.repair_engine import _find_db_item_by_info_hash, _resolve_broken_file
+            pinned = _resolve_broken_file(entry, info_hash)
+            rows = [pinned[1]] if pinned and pinned[0] == 'item' else []
+            if not rows and not pinned:
+                single = _find_db_item_by_info_hash(info_hash)
+                rows = [single] if single else []
+        else:
+            from usenet.debrid_repair_engine import (
+                _fetch_media_item, _find_db_items_by_entry_name, select_broken_db_items, AMBIGUOUS,
+            )
+            found = _find_db_items_by_entry_name(entry.get('entry_name') or '', info_hash)
+            rows, status = ([], 'unresolved') if found is AMBIGUOUS or not found else select_broken_db_items(
+                found, files, info_hash, fetch_by_id=_fetch_media_item)
+            if status == 'unresolved':
+                rows = []
+        return bool(rows) and all(_junk_nzb_source_reason(r, r.get('location_on_disk') or '') for r in rows)
+    except Exception:
+        return False
+
+
+def _hidden_broken(protocol, entry):
+    return _only_unused_files(protocol, entry) or _only_junk(protocol, entry)
+
+
 def _visible_broken(protocol, engine):
     """The broken entries Repair Manager shows: Clyde's, minus dead extra files in
-    packs whose episodes play fine."""
-    return [e for e in engine.fetch_broken_items() if not _only_unused_files(protocol, e)]
+    packs whose episodes play fine and junk files (samples, extras) repair skips."""
+    return [e for e in engine.fetch_broken_items() if not _hidden_broken(protocol, e)]
 
 
 def _broken_row(protocol, entry):
@@ -119,12 +162,12 @@ def repairs_summary():
             try:
                 counts = dict(engine.get_health_summary() or {})
                 if counts.get('broken'):
-                    # Entries whose only broken files are dead extras in a pack that
-                    # plays fine count as healthy, as on the broken list.
+                    # Entries whose only broken files are junk or dead extras in a pack
+                    # that plays fine count as healthy, as on the broken list.
                     entries = {}
                     for e in engine.fetch_broken_items():
                         name = e.get('entry_name') or e.get('name') or ''
-                        entries.setdefault(name, []).append(_only_unused_files(protocol, e))
+                        entries.setdefault(name, []).append(_hidden_broken(protocol, e))
                     hidden = sum(1 for flags in entries.values() if flags and all(flags))
                     hidden = min(hidden, counts['broken'])
                     counts['broken'] -= hidden
