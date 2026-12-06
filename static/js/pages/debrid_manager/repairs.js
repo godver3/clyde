@@ -404,7 +404,7 @@ function repairsActivityPage(dir) {
 async function repairsClearActivity() {
     const source = document.getElementById('rp-source-select')?.value || '';
     const which = source ? source + ' ' : '';
-    if (!confirm(`Clear the ${which}repair log?\n\nOnly the log is deleted; no files, library items or media-server entries change.`)) return;
+    if (!confirm(`Clear the ${which}repair log?\n\nOnly the log is cleared; no files, library items or media-server entries change. Repair still remembers what it did this week (a torrent already re-added is not re-added again).`)) return;
     try {
         const d = await (await fetch('/debrid_manager/api/repairs/activity/clear' + (source ? `?source=${source}` : ''), {method: 'POST'})).json();
         if (!d.success) throw new Error(d.error || 'unknown error');

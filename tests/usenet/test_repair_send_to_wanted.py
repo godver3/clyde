@@ -608,3 +608,24 @@ def test_junk_broken_files_are_not_shown_or_counted(db, monkeypatch):
     items = client.get('/debrid_manager/api/repairs/broken').get_json()['items']
     assert [i['entry_name'] for i in items] == ['Breaking.Bad.S05']
     assert client.get('/debrid_manager/api/repairs/summary').get_json()['health']['usenet'] == {'healthy': 7, 'broken': 1}
+
+
+def test_clear_log_hides_rows_but_repair_still_remembers(db):
+    """Clearing the Repairs page log used to delete the rows repair reads to
+    remember a re-add this week or an item that already broke on a torrent."""
+    from utilities import repair
+    from database.nzb_repair_activity import (clear_repair_activity, get_repair_activity, get_repair_stats,
+                                              log_repair_activity)
+    item_id = db.add(**TORRENT_ROW)
+    torrent = '6643f623b8ef54d91bcc9a64a4c930cb9f46ab73'
+    log_repair_activity(broken_nzb_id=f'debrid:{torrent}', outcome='reinserted', triggered_by='debrid_repair')
+    repair.send_broken_to_wanted([db.row(item_id)], broken_id=f'debrid:{torrent}', broken_title='The.Office',
+                                 reason='file unreadable', triggered_by='debrid_repair')
+    assert clear_repair_activity() == 2
+    assert get_repair_activity() == ([], 0)
+    assert get_repair_stats()['total'] == 0
+    assert repair.logged_recently(f'debrid:{torrent}', 'reinserted', hours=7 * 24)
+    assert repair._sent_back_before(item_id, torrent)
+    # New activity after the clear shows as usual
+    log_repair_activity(broken_nzb_id='job-2', outcome='not_found', triggered_by='t')
+    assert get_repair_activity()[1] == 1

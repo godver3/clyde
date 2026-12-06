@@ -57,6 +57,13 @@ def create_nzb_repair_activity_table() -> None:
             conn.execute("ALTER TABLE nzb_repair_activity ADD COLUMN updated_at TIMESTAMP")
         except Exception:
             pass
+        try:
+            # Set by "Clear log": the row is hidden from the page but still counts
+            # for what repair remembers (a torrent re-added this week, an item that
+            # already broke on this torrent) until the 90-day prune.
+            conn.execute("ALTER TABLE nzb_repair_activity ADD COLUMN cleared_at TIMESTAMP")
+        except Exception:
+            pass
         conn.commit()
     except Exception as e:
         logger.warning(f"[NZBRepair] Could not create activity table: {e}")
@@ -110,7 +117,11 @@ def log_repair_activity(
 
 def clear_repair_activity(source: str = None) -> int:
     """
-    Delete repair activity log entries.
+    Clear the repair log: hide its entries from the Repairs page and its counts.
+    They aren't deleted, because repair reads them to remember what it already
+    did (utilities/repair.logged_recently, _sent_back_before): deleting them made
+    a cleared log re-add a torrent already re-added this week. The 90-day prune
+    deletes them as before.
     source='usenet'  → only NZB entries (broken_nzb_id NOT LIKE 'debrid:%')
     source='debrid'  → only debrid entries (broken_nzb_id LIKE 'debrid:%')
     source=None      → all entries
@@ -119,12 +130,13 @@ def clear_repair_activity(source: str = None) -> int:
     conn = get_db_connection()
     try:
         if source == 'usenet':
-            where = "WHERE (broken_nzb_id NOT LIKE 'debrid:%' OR broken_nzb_id IS NULL OR broken_nzb_id = '')"
+            where = "AND (broken_nzb_id NOT LIKE 'debrid:%' OR broken_nzb_id IS NULL OR broken_nzb_id = '')"
         elif source == 'debrid':
-            where = "WHERE broken_nzb_id LIKE 'debrid:%'"
+            where = "AND broken_nzb_id LIKE 'debrid:%'"
         else:
             where = ""
-        cur = conn.execute(f"DELETE FROM nzb_repair_activity {where}")
+        cur = conn.execute(
+            f"UPDATE nzb_repair_activity SET cleared_at = CURRENT_TIMESTAMP WHERE cleared_at IS NULL {where}")
         conn.commit()
         return cur.rowcount
     except Exception as e:
@@ -144,7 +156,7 @@ def get_repair_activity(limit: int = 100, offset: int = 0, outcome: str = None, 
     conn = get_db_connection()
     try:
         # Build WHERE clause
-        conditions = []
+        conditions = ["cleared_at IS NULL"]
         params = []
         if outcome:
             conditions.append("outcome = ?")
@@ -153,7 +165,7 @@ def get_repair_activity(limit: int = 100, offset: int = 0, outcome: str = None, 
             conditions.append("(broken_nzb_id NOT LIKE 'debrid:%' OR broken_nzb_id IS NULL OR broken_nzb_id = '')")
         elif source == 'debrid':
             conditions.append("broken_nzb_id LIKE 'debrid:%'")
-        where = f"WHERE {' AND '.join(conditions)}" if conditions else ""
+        where = f"WHERE {' AND '.join(conditions)}"
 
         total = conn.execute(
             f"SELECT COUNT(*) FROM nzb_repair_activity {where}", params
@@ -199,7 +211,7 @@ def get_repair_stats(days: int = 30, source: str = None) -> dict:
             source_filter = " AND broken_nzb_id LIKE 'debrid:%'"
         rows = conn.execute(
             f"SELECT outcome, COUNT(*) FROM nzb_repair_activity "
-            f"WHERE created_at >= {since}{source_filter} GROUP BY outcome"
+            f"WHERE created_at >= {since} AND cleared_at IS NULL{source_filter} GROUP BY outcome"
         ).fetchall()
         stats = {r[0]: r[1] for r in rows}
         # 'replaced' and 'plex_deleted' are older rows that meant the same thing.
