@@ -79,7 +79,7 @@ _SECTION_RULES = {
         'anime_tv_shows_folder_name', 'documentary_movies_folder_name',
         'documentary_tv_shows_folder_name'}},
     'Built-in Mount': {'group': 'streaming', 'drop': {
-        'enabled', 'cache_size_gb', 'virtual_folders', 'primary_load_mode',
+        'enabled', 'cache_size_gb', 'usenet_in_memory', 'virtual_folders', 'primary_load_mode',
         'debug_logging', 'debrid_user_agent', 'plex_playback_protection', 'plex_prewarm',
         'allow_other', 'run_alongside', 'webdav_enabled', 'webdav_port'}},
     'Subtitle Settings': {'group': 'subtitles', 'drop': {

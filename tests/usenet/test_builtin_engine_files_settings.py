@@ -50,6 +50,15 @@ class FileSettingsTests(unittest.TestCase):
             for v, want in (('balanced', 'balanced'), (' Balanced ', 'balanced'), ('fill', 'fill'), ('junk', 'fill')):
                 self.assertEqual(be.build_config({'Built-in Mount': {'primary_load_mode': v}})['primary_load_mode'], want)
 
+    def test_usenet_in_memory(self):
+        """Off unless set; the engine gets it as usenet_memory_only."""
+        with mock.patch.object(be, 'resolve_token', return_value='t'):
+            self.assertFalse(be.build_config({'Built-in Mount': {}})['usenet_memory_only'])
+            self.assertTrue(be.build_config({'Built-in Mount': {'usenet_in_memory': True}})['usenet_memory_only'])
+        from utilities.settings_schema.builtin_mount import SECTIONS
+        field = SECTIONS['Built-in Mount']['usenet_in_memory']
+        self.assertEqual((field['type'], field['default']), ('boolean', False))
+
 
 class InstallDefaultTests(unittest.TestCase):
     """New installs default to the built-in mount; existing configs keep cli_mount."""

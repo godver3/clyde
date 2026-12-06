@@ -14,6 +14,10 @@ import (
 // Cache is an in-memory LRU of decoded segments, bounded by bytes, that
 // also collapses concurrent fetches of the same segment into one request.
 type Cache struct {
+	// usenetMemoryOnly keeps usenet segments off the disk tier: only
+	// debrid ("remote:") data is written to or read from it.
+	usenetMemoryOnly bool
+
 	disk     Tier // optional second tier, checked before the network
 	mu       sync.Mutex
 	max      int64
@@ -98,6 +102,23 @@ func (c *Cache) WithDisk(t Tier) *Cache {
 	return c
 }
 
+// UsenetMemoryOnly keeps usenet segments in memory only, so the disk tier
+// holds debrid data alone. A usenet segment pushed out of memory is fetched
+// again; that's cheap, and most are read once, so writing them to disk is
+// mostly drive wear.
+func (c *Cache) UsenetMemoryOnly(on bool) *Cache {
+	c.usenetMemoryOnly = on
+	return c
+}
+
+// diskFor returns the disk tier for key, or nil when key stays in memory.
+func (c *Cache) diskFor(key string) Tier {
+	if c.usenetMemoryOnly && hedgeable(key) {
+		return nil
+	}
+	return c.disk
+}
+
 // NewCache keeps up to maxBytes of decoded segment data.
 func NewCache(maxBytes int64) *Cache {
 	return &Cache{max: maxBytes, ll: list.New(), items: map[string]*list.Element{}, inflight: map[string]*call{}}
@@ -163,8 +184,8 @@ func (c *Cache) doCtx(ctx context.Context, key string, prio nntp.Priority,
 	c.inflight[key] = cl // a live call replaces a prefetch one for later joiners
 	c.mu.Unlock()
 
-	if c.disk != nil {
-		if d, ok := c.disk.Get(key); ok {
+	if disk := c.diskFor(key); disk != nil {
+		if d, ok := disk.Get(key); ok {
 			cl.data = d
 		}
 	}
@@ -198,8 +219,8 @@ func (c *Cache) complete(key string, cl *call, fetched bool) {
 		if hedgeable(key) {
 			c.noteFetch(cl)
 		}
-		if c.disk != nil {
-			c.disk.Put(key, cl.data)
+		if disk := c.diskFor(key); disk != nil {
+			disk.Put(key, cl.data)
 		}
 	}
 	// Unlist (and cache) before waking waiters: one that retries on
@@ -336,8 +357,8 @@ func (c *Cache) Put(key string, data []byte) {
 	c.mu.Lock()
 	c.put(key, data)
 	c.mu.Unlock()
-	if c.disk != nil {
-		c.disk.Put(key, data)
+	if disk := c.diskFor(key); disk != nil {
+		disk.Put(key, data)
 	}
 }
 

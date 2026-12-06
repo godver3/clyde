@@ -82,9 +82,14 @@ func providerFolder(j store.Job) string {
 
 // Config is the engine's configuration.
 type Config struct {
-	DataDir       string          `json:"data_dir"`
-	CacheDir      string          `json:"cache_dir"`
-	CacheBytes    int64           `json:"cache_bytes"`
+	DataDir    string `json:"data_dir"`
+	CacheDir   string `json:"cache_dir"`
+	CacheBytes int64  `json:"cache_bytes"`
+
+	// UsenetMemoryOnly keeps usenet segments out of the disk cache; it then
+	// holds debrid data only.
+	UsenetMemoryOnly bool `json:"usenet_memory_only"`
+
 	MemCacheBytes int64           `json:"mem_cache_bytes"`
 	MountPath     string          `json:"mount_path"`
 	Listen        string          `json:"listen"`
@@ -353,6 +358,10 @@ func New(cfg Config, log *slog.Logger) (*Engine, error) {
 			return nil, fmt.Errorf("engine: disk cache: %w", err)
 		}
 		e.Cache.WithDisk(e.Disk)
+		e.Cache.UsenetMemoryOnly(cfg.UsenetMemoryOnly)
+		if cfg.UsenetMemoryOnly {
+			log.Info("usenet streams kept in memory; disk cache holds debrid data only")
+		}
 	}
 	e.started = time.Now()
 	e.vfolders = compileVirtualFolders(cfg.VirtualFolders, log)

@@ -311,6 +311,7 @@ def build_config(settings: dict) -> dict:
         'data_dir': os.path.join(os.environ.get('USER_DB_CONTENT', '/user/db_content'), 'engine'),
         'cache_dir': cache_dir(bm),
         'cache_bytes': cache_gb * (1 << 30),
+        'usenet_memory_only': bool(bm.get('usenet_in_memory')),
         'mem_cache_bytes': max(64, num('buffer_memory_mb', 512)) << 20,
         'cache_expiry_seconds': num('cache_expiry_hours', 0) * 3600,
         'cache_cleanup_seconds': max(1, num('cache_cleanup_minutes', 1)) * 60,
