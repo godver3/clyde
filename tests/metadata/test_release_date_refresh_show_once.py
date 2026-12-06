@@ -103,6 +103,15 @@ class RefreshReadsShowOnceTests(unittest.TestCase):
         self.assertEqual(self.writes[100][1], 'Wanted')
         self.assertEqual(self.writes[101][1], 'Wanted')
 
+    def test_dateless_episode_mid_scrape_stays_put(self):
+        # Moving it to Unreleased would throw away the scrape in flight
+        self.items = [dict(_episode(100, 'tt2', 3, 1), state='Scraping'),
+                      dict(_episode(101, 'tt2', 3, 1), state='Final_Check')]
+        md.refresh_release_dates()
+        for db_id, state in ((100, 'Scraping'), (101, 'Final_Check')):
+            if db_id in self.writes:
+                self.assertEqual(self.writes[db_id][1], state)
+
     def test_db_writes_come_from_one_thread(self):
         # Concurrent writers made SQLite report 'database is locked' on every startup.
         md.refresh_release_dates()

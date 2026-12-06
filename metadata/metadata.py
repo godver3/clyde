@@ -1797,7 +1797,10 @@ def refresh_release_dates(force_bypass_cache: bool = False):
             # A released item that's mid-scrape or in final check stays put. Sending
             # it back to Wanted made the in-flight scrape throw its results away
             # (American Dad S01E01's season pack, dropped by the startup refresh).
-            if new_state == "Wanted" and item_dict['state'] in ("Scraping", "Final_Check"):
+            # So does one whose date went Unknown: Unreleased would drop it the same way.
+            if item_dict['state'] in ("Scraping", "Final_Check") and (
+                    new_state == "Wanted"
+                    or (new_state == "Unreleased" and new_release_date in ("Unknown", None))):
                 new_state = item_dict['state']
 
             if (new_state != item_dict['state'] or
