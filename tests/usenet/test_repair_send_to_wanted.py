@@ -40,6 +40,7 @@ def db(_schema_template, tmp_path, monkeypatch):
     monkeypatch.setattr(nwm, 'add_to_not_wanted_nzb_guid', lambda v: blocked.append(('guid', v)))
     monkeypatch.setattr(nwm, 'add_to_not_wanted_urls', lambda v: blocked.append(('url', v)))
     monkeypatch.setattr(nwm, 'add_to_not_wanted_nzb_segment', lambda v: blocked.append(('segment', v)))
+    monkeypatch.setattr(nwm, 'add_to_not_wanted', lambda v, *a, **k: blocked.append(('magnet', v)))
     from database.core import get_db_connection
 
     class DB:
@@ -100,6 +101,35 @@ def test_torrent_is_not_blocked_for_good(db):
                                  reason='file unreadable', triggered_by='debrid_repair')
     assert db.blocked == []  # only skipped on the next scrape (excluded_release_id)
     assert db.row(item_id)['excluded_release_id'] == TORRENT_ROW['filled_by_magnet']
+
+
+def test_torrent_that_breaks_again_for_the_same_item_is_blocked(db):
+    # The first break only skips it once; a later scrape picked the same cached
+    # torrent again, it broke again: now it's blocked, so the loop ends.
+    from utilities import repair
+    item_id = db.add(**TORRENT_ROW)
+    repair.send_broken_to_wanted([db.row(item_id)], broken_id='debrid:6643f623b8ef54d91bcc9a64a4c930cb9f46ab73',
+                                 broken_title='The.Office', reason='file unreadable', triggered_by='debrid_repair')
+    assert db.blocked == []
+    from database.core import get_db_connection
+    conn = get_db_connection()
+    conn.execute("UPDATE media_items SET state = 'Collected', filled_by_magnet = ?, replaced_files = NULL "
+                 "WHERE id = ?", (TORRENT_ROW['filled_by_magnet'], item_id))
+    conn.commit()
+    conn.close()
+    repair.send_broken_to_wanted([db.row(item_id)], broken_id='debrid:6643F623B8EF54D91BCC9A64A4C930CB9F46AB73',
+                                 broken_title='The.Office', reason='file unreadable', triggered_by='debrid_repair')
+    assert db.blocked == [('magnet', '6643f623b8ef54d91bcc9a64a4c930cb9f46ab73')]
+
+
+def test_other_item_breaking_on_the_same_torrent_does_not_block_it(db):
+    from utilities import repair
+    first = db.add(**TORRENT_ROW)
+    second = db.add(**dict(TORRENT_ROW, episode_number=2, filled_by_file='S04E02.mkv'))
+    for item_id in (first, second):
+        repair.send_broken_to_wanted([db.row(item_id)], broken_id='debrid:6643f623b8ef54d91bcc9a64a4c930cb9f46ab73',
+                                     broken_title='The.Office', reason='file unreadable', triggered_by='debrid_repair')
+    assert db.blocked == []
 
 
 def test_rows_not_in_the_library_are_left_alone(db):

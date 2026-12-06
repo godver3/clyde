@@ -265,11 +265,41 @@ def log_once(*, broken_id: str, outcome: str, **fields) -> bool:
     return True
 
 
+def _sent_back_before(item_id, info_hash: str) -> bool:
+    """Whether a repair already sent this item back off this same torrent."""
+    from database.core import get_db_connection
+    try:
+        conn = get_db_connection()
+    except Exception:
+        return False
+    try:
+        return conn.execute(
+            "SELECT 1 FROM nzb_repair_activity WHERE item_id = ? AND outcome = 'sent_to_wanted' "
+            "AND LOWER(broken_nzb_id) LIKE ? LIMIT 1",
+            (item_id, f'%{info_hash.lower()}%'),
+        ).fetchone() is not None
+    except Exception:
+        return False
+    finally:
+        conn.close()
+
+
 def _block_release(row: dict) -> None:
-    """Keep a broken NZB out of every later search. Torrents only skip the broken
-    release on the next scrape (excluded_release_id): a debrid file that broke
-    usually comes back once the release is re-cached."""
+    """Keep a broken NZB out of every later search. A torrent only skips the
+    broken release on the next scrape (excluded_release_id): a debrid file that
+    broke usually comes back once the release is re-cached. When the same item
+    breaks on the same torrent a second time, that torrent is blocked too, so a
+    later scrape can't pick it again and loop broken -> Wanted -> same torrent."""
     if protocol_of(row) != 'usenet':
+        match = _BTIH.search(row.get('filled_by_magnet') or '')
+        if match and _sent_back_before(row.get('id'), match.group(1)):
+            try:
+                from database.not_wanted_magnets import add_to_not_wanted
+                add_to_not_wanted(match.group(1).lower())
+                logger.info(f'[Repair] Torrent {match.group(1).lower()} broke for item {row.get("id")} again; '
+                            f'blocked from later searches')
+            except Exception as e:
+                logger.warning(f'[Repair] Could not block torrent for item {row.get("id")}: {e}')
         return
     url = row.get('filled_by_magnet') or ''
     segment = row.get('nzb_segment_id') or ''
