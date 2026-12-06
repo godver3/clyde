@@ -104,6 +104,10 @@ function initializeContentSourcesFunctionality() {
     initializeAdaptiveListButtons();
     initializeScrobListPickers();
     loadOverseerrUsers();
+    // Adding or deleting a source replaces the tab's HTML, so these start again too
+    loadCollectionPosterPickers();
+    initCollectionIconPickers();
+    initPlexLibraryPickers();
     updatePlexOnlySections();
     initializeMdblistModeToggles();
 
@@ -1119,10 +1123,14 @@ async function loadCollectionPosterPickers() {
         try {
             const resp = await fetch('/settings/content-sources/collection-poster/previews');
             const data = await resp.json();
-            _posterDesigns = data.success ? data.designs : [];
+            if (!data.success) throw new Error(data.error || 'unknown error');
+            _posterDesigns = data.designs;
         } catch(e) {
             console.error('Failed to load poster designs:', e);
-            _posterDesigns = [];
+            document.querySelectorAll('.plex-collection-poster-picker .poster-loading-placeholder').forEach(function(el) {
+                el.textContent = 'Could not load the designs. Reload the page to try again.';
+            });
+            return;
         }
     }
     document.querySelectorAll('.plex-collection-poster-picker').forEach(function(picker) {
@@ -1211,6 +1219,8 @@ function initCollectionIconPickers() {
     }
 
     document.querySelectorAll('.plex-collection-icon-picker-btn').forEach(function(btn) {
+        if (btn.dataset.bound) return;
+        btn.dataset.bound = '1';
         btn.addEventListener('click', function() {
             _iconPickerTargetSourceId = btn.dataset.sourceId;
             _openCollIconPicker();
@@ -1308,6 +1318,8 @@ function _clearCollIcon() {
 // ── Plex Library Picker ──────────────────────────────────────────────
 function initPlexLibraryPickers() {
     document.querySelectorAll('.plex-lib-load-btn').forEach(function(btn) {
+        if (btn.dataset.bound) return;
+        btn.dataset.bound = '1';
         btn.addEventListener('click', function() {
             var sourceId = btn.dataset.sourceId;
             var listEl   = document.getElementById('plex-lib-list-' + sourceId);
