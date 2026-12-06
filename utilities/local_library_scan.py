@@ -2141,6 +2141,7 @@ def check_local_file_for_item(item: Dict[str, Any], is_webhook: bool = False, ex
                 logging.info(f"[UPGRADE] Processing confirmed upgrade for {item_identifier}")
 
                 upgrading_cleanup_enabled = get_setting("Scraping", "enable_upgrading_cleanup", default=True)
+                from database.collected_items import _old_release_still_used
 
                 # --- Start: Torrent/File Removal Logic ---
                 old_torrent_id = item.get('upgrading_from_torrent_id')
@@ -2148,6 +2149,10 @@ def check_local_file_for_item(item: Dict[str, Any], is_webhook: bool = False, ex
 
                 if not upgrading_cleanup_enabled:
                     logging.info(f"[UPGRADE] Scraping.enable_upgrading_cleanup is disabled — keeping old file/torrent for {item_identifier} and skipping removal.")
+                    removal_successful = True
+                elif old_torrent_id and _old_release_still_used(old_torrent_id):
+                    # Often a season pack the episodes not upgraded yet still play from
+                    logging.info(f"[UPGRADE] Keeping old torrent {old_torrent_id} for {item_identifier}: other items still use it.")
                     removal_successful = True
                 elif old_torrent_id:
                     removal_successful = False

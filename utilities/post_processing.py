@@ -653,7 +653,11 @@ def _remove_upgraded_from(item: Dict[str, Any], tag: str) -> None:
         logging.info(f"[{tag}] Scraping.enable_upgrading_cleanup is disabled — keeping old file/torrent for item {item_id} ({title}).")
         return
     # A reused release (the same pack) is the new file too: never remove it
-    if old_torrent_id and old_torrent_id != item.get('filled_by_torrent_id'):
+    from database.collected_items import _old_release_still_used
+    if old_torrent_id and old_torrent_id != item.get('filled_by_torrent_id') and _old_release_still_used(old_torrent_id):
+        # The replaced release is often a season pack other episodes still play
+        logging.info(f"[{tag}] Keeping old release {old_torrent_id} for item {item_id} ({title}): other items still use it")
+    elif old_torrent_id and old_torrent_id != item.get('filled_by_torrent_id'):
         if old_torrent_id.startswith('nzb:'):
             try:
                 from usenet import get_usenet_client
@@ -665,9 +669,9 @@ def _remove_upgraded_from(item: Dict[str, Any], tag: str) -> None:
                 logging.warning(f"[{tag}] Failed to remove old upgrade NZB {old_torrent_id}: {e}")
         else:
             try:
-                from debrid import get_debrid_provider
+                from debrid import provider_holding_torrent
                 from debrid.base import has_status
-                provider = get_debrid_provider()
+                provider = provider_holding_torrent(old_torrent_id)
                 if provider:
                     try:
                         provider.remove_torrent(old_torrent_id, removal_reason='Replaced by upgrade')

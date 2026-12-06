@@ -1594,7 +1594,12 @@ def _old_release_still_used(release_id: str) -> bool:
                 list(ids)).fetchone()
         finally:
             conn.close()
-        return row is not None
+        if row is not None:
+            return True
+        # Items sent back to Wanted off this release (a repair, Replace or Plex
+        # report) still play their old file from it until their replacement lands.
+        from utilities.repair import rows_waiting_on
+        return bool(rows_waiting_on(bare))
     except Exception as e:
         logging.warning(f"[Cleanup] Could not check other users of {rid}: {e}; keeping it")
         return True
