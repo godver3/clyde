@@ -450,7 +450,6 @@
 window.TPL_DATABASE = {
     url_for_debug_rescrape_item: '{{ url_for('debug.rescrape_item') }}',
     url_for_database_delete_item: '{{ url_for('database.delete_item') }}',
-    url_for_database_item_history: '{{ url_for('database.item_history', item_id=0) }}',
     url_for_database_index: "{{ url_for('database.index') }}",
     sort_order: '{{ sort_order }}',
     sort_column: '{{ sort_column }}',
@@ -462,6 +461,7 @@ window.TPL_DATABASE = {
     total_count: {{ total_count | default(0) }},
 };
 </script>
+<script src="{{ url_for('static', filename='js/item_history.js') }}"></script>
 <script src="{{ url_for('static', filename='js/pages/database-1.js') }}"></script>
 
 <script src="{{ url_for('static', filename='js/pages/database-2.js') }}"></script>

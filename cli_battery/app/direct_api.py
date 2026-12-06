@@ -1574,7 +1574,10 @@ class DirectAPI:
             except Exception as e:
                 logger.warning(f"✗ Trakt title search fallback failed for TMDB {tmdb_id}: {e}")
 
-            logger.error(f"❌ All TMDB→IMDb conversion methods failed for TMDB ID {tmdb_id} (type: {media_type})")
+            # Not an error: many TMDB titles (specials, concert films, shorts) have no
+            # IMDb ID. The negative answer is cached and rechecked later.
+            logger.warning(f"No IMDb ID found for TMDB ID {tmdb_id} (type: {media_type}) by any lookup; "
+                           f"it goes on as a TMDB-only item")
 
             # Cache the failure to prevent repeated API calls for known-missing mappings
             # Use NULL to indicate "no mapping exists"

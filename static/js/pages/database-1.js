@@ -1708,65 +1708,9 @@ document.addEventListener('DOMContentLoaded', function() {
         });
     }
 
-    // State changes of one item, newest first (database/state_history.py)
-    async function showItemHistory(itemId) {
-        const url = TPL_DATABASE.url_for_database_item_history.replace(/0$/, encodeURIComponent(itemId));
-        let data;
-        try {
-            const response = await fetch(url);
-            data = await response.json();
-            if (!response.ok || !data.success) throw new Error(data.error || response.statusText);
-        } catch (err) {
-            showPopup({ type: POPUP_TYPES.ERROR, title: 'State history', message: dbEscape(err.message || 'Request failed') });
-            return;
-        }
-        const when = value => {
-            const date = new Date(value);
-            return isNaN(date) ? dbEscape(value) : dbEscape(date.toLocaleString());
-        };
-        const rows = data.history.map(h =>
-            `<tr><td style="white-space:nowrap;padding:3px 8px">${when(h.changed_at)}</td>` +
-            `<td style="white-space:nowrap;padding:3px 8px">${dbEscape(h.old_state || 'new')} &rarr; <b>${dbEscape(h.new_state || '')}</b></td>` +
-            `<td style="padding:3px 8px">${dbEscape(h.version || '')}</td>` +
-            `<td style="padding:3px 8px;word-break:break-word">${dbEscape(h.reason || '')}</td></tr>`).join('');
-        const since = data.kept_since ? ` Kept since ${when(data.kept_since)}, up to 90 days.` : '';
-        const label = key => key.replace(/_breakdown$/, '').replace(/_score$/, '').replace(/_/g, ' ');
-        const num = v => (typeof v === 'number' ? (Math.round(v * 100) / 100).toString() : dbEscape(v));
-        const grabWhy = d => {
-            if (!d) return '';
-            const parts = Object.entries(d.score_parts || {})
-                .filter(([k, v]) => typeof v === 'number' && k !== 'total_score')
-                .sort((a, b) => Math.abs(b[1]) - Math.abs(a[1])).slice(0, 8)
-                .map(([k, v]) => `${dbEscape(label(k))} ${num(v)}`).join(', ');
-            const prefs = ['preferred_filter_in_breakdown', 'preferred_filter_out_breakdown']
-                .filter(k => d.score_parts && d.score_parts[k])
-                .map(k => `${dbEscape(label(k))}: ${dbEscape(Object.keys(d.score_parts[k]).join(', '))}`).join('; ');
-            const list = (items, fn) => items && items.length ? `<ul style="margin:2px 0 4px 16px;padding:0">${items.map(fn).join('')}</ul>` : '';
-            const rank = d.winner_rank > 1 ? `<div>Ranked #${d.winner_rank}: the higher-ranked releases were passed over (not cached or failed).</div>` : '';
-            const more = (d.rejected_total || 0) > (d.rejected || []).length ? `<div>...and ${d.rejected_total - d.rejected.length} more rejected.</div>` : '';
-            return `<details style="margin:2px 0 6px 0"><summary style="cursor:pointer">Why this release</summary>` +
-                (d.considered ? `<div>${d.considered} releases considered.</div>` : '') + rank +
-                (parts ? `<div>Score parts: ${parts}</div>` : '') + (prefs ? `<div>${prefs}</div>` : '') +
-                (d.runners_up && d.runners_up.length ? '<div>Next best:</div>' : '') +
-                list(d.runners_up, r => `<li>${dbEscape(r.title)} <span style="opacity:.7">(score ${num(r.score)}${r.source ? ', ' + dbEscape(r.source) : ''})</span></li>`) +
-                (d.rejected && d.rejected.length ? '<div>Rejected:</div>' : '') +
-                list(d.rejected, r => `<li>${dbEscape(r.title)} <span style="opacity:.7">: ${dbEscape(r.reason)}</span></li>`) + more +
-                `</details>`;
-        };
-        const grabs = (data.grabs || []).map(g =>
-            `<div style="padding:4px 0;border-top:1px solid rgba(128,128,128,.25)">` +
-            `<div><b>${dbEscape(g.release_title || '')}</b></div>` +
-            `<div style="opacity:.8">${when(g.grabbed_at)} · ${dbEscape(g.source || '')}${g.indexer ? ' / ' + dbEscape(g.indexer) : ''}` +
-            `${g.score != null ? ' · score ' + num(g.score) : ''} · ${dbEscape(g.trigger || '')} · ${dbEscape(g.outcome || '')}` +
-            `${g.outcome_reason ? ' (' + dbEscape(g.outcome_reason) + ')' : ''}</div>` + grabWhy(g.decision) + `</div>`).join('');
-        const grabsHtml = grabs ? `<div style="margin-top:12px;text-align:left;font-size:12px"><div style="font-weight:600;margin-bottom:4px">Grabs</div>${grabs}</div>` : '';
-        const message = data.history.length
-            ? `<div style="max-height:60vh;overflow:auto;text-align:left"><table style="width:100%;font-size:12px;border-collapse:collapse">` +
-              `<thead><tr><th style="text-align:left;padding:3px 8px">When</th><th style="text-align:left;padding:3px 8px">Change</th>` +
-              `<th style="text-align:left;padding:3px 8px">Version</th><th style="text-align:left;padding:3px 8px">Who / why</th></tr></thead>` +
-              `<tbody>${rows}</tbody></table>${grabsHtml}</div><div style="margin-top:8px;font-size:11px;opacity:.7">${since}</div>`
-            : `<div>No state changes recorded for this item yet.${since}</div>${grabsHtml}`;
-        showPopup({ type: POPUP_TYPES.INFO, title: `State history: item ${dbEscape(itemId)}`, message });
+    // State changes of one item, newest first (static/js/item_history.js)
+    function showItemHistory(itemId) {
+        window.showItemHistory([itemId]);
     }
 
     function attachRescrapeListeners() {
