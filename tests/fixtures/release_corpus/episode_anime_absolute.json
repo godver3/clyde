@@ -1,0 +1,293 @@
+{
+  "why": "Anime releases numbered by absolute episode: One Piece 1100 is S21E??",
+  "item": {
+    "imdb_id": "tt0388629",
+    "tmdb_id": "1",
+    "title": "One Piece",
+    "year": 1999,
+    "type": "episode",
+    "season": 1,
+    "episode": 5,
+    "multi": false,
+    "genres": [
+      "Animation",
+      "anime"
+    ]
+  },
+  "metadata": {
+    "title": "One Piece",
+    "year": 1999,
+    "runtime": 24,
+    "seasons": {
+      "1": {
+        "episode_count": 61,
+        "episodes": {
+          "1": {
+            "title": "Episode 1",
+            "first_aired": "2010-01-01T01:00:00Z"
+          },
+          "2": {
+            "title": "Episode 2",
+            "first_aired": "2010-01-01T01:00:00Z"
+          },
+          "3": {
+            "title": "Episode 3",
+            "first_aired": "2010-01-01T01:00:00Z"
+          },
+          "4": {
+            "title": "Episode 4",
+            "first_aired": "2010-01-01T01:00:00Z"
+          },
+          "5": {
+            "title": "Episode 5",
+            "first_aired": "2010-01-01T01:00:00Z"
+          },
+          "6": {
+            "title": "Episode 6",
+            "first_aired": "2010-01-01T01:00:00Z"
+          },
+          "7": {
+            "title": "Episode 7",
+            "first_aired": "2010-01-01T01:00:00Z"
+          },
+          "8": {
+            "title": "Episode 8",
+            "first_aired": "2010-01-01T01:00:00Z"
+          },
+          "9": {
+            "title": "Episode 9",
+            "first_aired": "2010-01-01T01:00:00Z"
+          },
+          "10": {
+            "title": "Episode 10",
+            "first_aired": "2010-01-01T01:00:00Z"
+          },
+          "11": {
+            "title": "Episode 11",
+            "first_aired": "2010-01-01T01:00:00Z"
+          },
+          "12": {
+            "title": "Episode 12",
+            "first_aired": "2010-01-01T01:00:00Z"
+          },
+          "13": {
+            "title": "Episode 13",
+            "first_aired": "2010-01-01T01:00:00Z"
+          },
+          "14": {
+            "title": "Episode 14",
+            "first_aired": "2010-01-01T01:00:00Z"
+          },
+          "15": {
+            "title": "Episode 15",
+            "first_aired": "2010-01-01T01:00:00Z"
+          },
+          "16": {
+            "title": "Episode 16",
+            "first_aired": "2010-01-01T01:00:00Z"
+          },
+          "17": {
+            "title": "Episode 17",
+            "first_aired": "2010-01-01T01:00:00Z"
+          },
+          "18": {
+            "title": "Episode 18",
+            "first_aired": "2010-01-01T01:00:00Z"
+          },
+          "19": {
+            "title": "Episode 19",
+            "first_aired": "2010-01-01T01:00:00Z"
+          },
+          "20": {
+            "title": "Episode 20",
+            "first_aired": "2010-01-01T01:00:00Z"
+          },
+          "21": {
+            "title": "Episode 21",
+            "first_aired": "2010-01-01T01:00:00Z"
+          },
+          "22": {
+            "title": "Episode 22",
+            "first_aired": "2010-01-01T01:00:00Z"
+          },
+          "23": {
+            "title": "Episode 23",
+            "first_aired": "2010-01-01T01:00:00Z"
+          },
+          "24": {
+            "title": "Episode 24",
+            "first_aired": "2010-01-01T01:00:00Z"
+          },
+          "25": {
+            "title": "Episode 25",
+            "first_aired": "2010-01-01T01:00:00Z"
+          },
+          "26": {
+            "title": "Episode 26",
+            "first_aired": "2010-01-01T01:00:00Z"
+          },
+          "27": {
+            "title": "Episode 27",
+            "first_aired": "2010-01-01T01:00:00Z"
+          },
+          "28": {
+            "title": "Episode 28",
+            "first_aired": "2010-01-01T01:00:00Z"
+          },
+          "29": {
+            "title": "Episode 29",
+            "first_aired": "2010-01-01T01:00:00Z"
+          },
+          "30": {
+            "title": "Episode 30",
+            "first_aired": "2010-01-01T01:00:00Z"
+          },
+          "31": {
+            "title": "Episode 31",
+            "first_aired": "2010-01-01T01:00:00Z"
+          },
+          "32": {
+            "title": "Episode 32",
+            "first_aired": "2010-01-01T01:00:00Z"
+          },
+          "33": {
+            "title": "Episode 33",
+            "first_aired": "2010-01-01T01:00:00Z"
+          },
+          "34": {
+            "title": "Episode 34",
+            "first_aired": "2010-01-01T01:00:00Z"
+          },
+          "35": {
+            "title": "Episode 35",
+            "first_aired": "2010-01-01T01:00:00Z"
+          },
+          "36": {
+            "title": "Episode 36",
+            "first_aired": "2010-01-01T01:00:00Z"
+          },
+          "37": {
+            "title": "Episode 37",
+            "first_aired": "2010-01-01T01:00:00Z"
+          },
+          "38": {
+            "title": "Episode 38",
+            "first_aired": "2010-01-01T01:00:00Z"
+          },
+          "39": {
+            "title": "Episode 39",
+            "first_aired": "2010-01-01T01:00:00Z"
+          },
+          "40": {
+            "title": "Episode 40",
+            "first_aired": "2010-01-01T01:00:00Z"
+          },
+          "41": {
+            "title": "Episode 41",
+            "first_aired": "2010-01-01T01:00:00Z"
+          },
+          "42": {
+            "title": "Episode 42",
+            "first_aired": "2010-01-01T01:00:00Z"
+          },
+          "43": {
+            "title": "Episode 43",
+            "first_aired": "2010-01-01T01:00:00Z"
+          },
+          "44": {
+            "title": "Episode 44",
+            "first_aired": "2010-01-01T01:00:00Z"
+          },
+          "45": {
+            "title": "Episode 45",
+            "first_aired": "2010-01-01T01:00:00Z"
+          },
+          "46": {
+            "title": "Episode 46",
+            "first_aired": "2010-01-01T01:00:00Z"
+          },
+          "47": {
+            "title": "Episode 47",
+            "first_aired": "2010-01-01T01:00:00Z"
+          },
+          "48": {
+            "title": "Episode 48",
+            "first_aired": "2010-01-01T01:00:00Z"
+          },
+          "49": {
+            "title": "Episode 49",
+            "first_aired": "2010-01-01T01:00:00Z"
+          },
+          "50": {
+            "title": "Episode 50",
+            "first_aired": "2010-01-01T01:00:00Z"
+          },
+          "51": {
+            "title": "Episode 51",
+            "first_aired": "2010-01-01T01:00:00Z"
+          },
+          "52": {
+            "title": "Episode 52",
+            "first_aired": "2010-01-01T01:00:00Z"
+          },
+          "53": {
+            "title": "Episode 53",
+            "first_aired": "2010-01-01T01:00:00Z"
+          },
+          "54": {
+            "title": "Episode 54",
+            "first_aired": "2010-01-01T01:00:00Z"
+          },
+          "55": {
+            "title": "Episode 55",
+            "first_aired": "2010-01-01T01:00:00Z"
+          },
+          "56": {
+            "title": "Episode 56",
+            "first_aired": "2010-01-01T01:00:00Z"
+          },
+          "57": {
+            "title": "Episode 57",
+            "first_aired": "2010-01-01T01:00:00Z"
+          },
+          "58": {
+            "title": "Episode 58",
+            "first_aired": "2010-01-01T01:00:00Z"
+          },
+          "59": {
+            "title": "Episode 59",
+            "first_aired": "2010-01-01T01:00:00Z"
+          },
+          "60": {
+            "title": "Episode 60",
+            "first_aired": "2010-01-01T01:00:00Z"
+          },
+          "61": {
+            "title": "Episode 61",
+            "first_aired": "2010-01-01T01:00:00Z"
+          }
+        }
+      }
+    }
+  },
+  "releases": [
+    {
+      "title": "[SubsPlease] One Piece - 05 (1080p) [ABCDEF12].mkv",
+      "size": 1.4,
+      "seeders": 50
+    },
+    {
+      "title": "[SubsPlease] One Piece - 06 (1080p) [ABCDEF13].mkv",
+      "size": 1.4,
+      "seeders": 50
+    }
+  ],
+  "expect": {
+    "accepted": [
+      "[SubsPlease] One Piece - 05 (1080p) [ABCDEF12].mkv"
+    ],
+    "rejected": {
+      "[SubsPlease] One Piece - 06 (1080p) [ABCDEF13].mkv": "Episode mismatch"
+    }
+  }
+}
