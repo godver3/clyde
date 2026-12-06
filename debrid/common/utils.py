@@ -1,3 +1,4 @@
+import functools
 import logging
 import os
 import re
@@ -93,9 +94,25 @@ def release_identity_has_episode_marker(*identity_fields: Optional[str]) -> bool
     checking a single field misses that.
     """
     for field in identity_fields:
-        if field and _SEASON_PACK_EPISODE_RE.search(field):
+        if field and (_SEASON_PACK_EPISODE_RE.search(field) or _names_single_episode(field)):
             return True
     return False
+
+
+@functools.lru_cache(maxsize=4096)
+def _names_single_episode(field: str) -> bool:
+    """True if PTT reads one or two episode numbers in a name without SxxExx:
+    anime's "[DB]Show - 01 (...)", "Show.E02", "Show - Ep 05". Without this
+    such a single episode counted as a season pack, and the NZB health check
+    pulled the whole season onto episode 1's job (godver3/clyde#639). A batch
+    ("Show - 01-24", "Season 2 [01-12]") parses as many episodes and stays a pack.
+    """
+    try:
+        from PTT import parse_title
+        episodes = parse_title(os.path.basename(field.replace('\\', '/'))).get('episodes') or []
+    except Exception:
+        return False
+    return 0 < len(episodes) <= 2
 
 
 def is_likely_season_pack(*identity_fields: Optional[str]) -> bool:

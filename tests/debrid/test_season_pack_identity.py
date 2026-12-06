@@ -64,6 +64,45 @@ class TestReleaseIdentityHasEpisodeMarker(unittest.TestCase):
             self.assertTrue(utils.is_likely_season_pack(title), title)
 
 
+class TestEpisodeNumbersWithoutSxxExx(unittest.TestCase):
+    """godver3/clyde#639: "[DB]Saiki Kusuo no Psi-nan - 01 (...)" has no SxxExx,
+    so it counted as a season pack and the NZB health check pulled all 23
+    Wanted siblings onto episode 1's job."""
+
+    SINGLES = (
+        '[DB]Saiki Kusuo no Psi-nan - 01 (Dual Audio 10bit BD1080p x265)',
+        '[DB]Saiki Kusuo no Psi-nan - 03 (Dual Audio 10bit BD1080p x265).mkv',
+        '[SubsPlease] One Piece - 1100 (1080p) [ABCD1234]',
+        'The.Disastrous.Life.Of.Saiki.K.E02.1080p.BluRay.x264-URANiME',
+        'Kimetsu no Yaiba - Ep 05',
+        '[Group] Show Title 2 - 05 [1080p]',
+        '/mnt/nzb/[DB]Show - 07 (BD1080p)/[DB]Show - 07 (BD1080p).mkv',
+    )
+    PACKS = (
+        '[DB]Saiki Kusuo no Psi-nan (Season 1) (Dual Audio 10bit BD1080p x265)',
+        '[DB]Saiki Kusuo no Psi-nan - 01-24 (BD1080p)',
+        '[Erai-raws] Mob Psycho 100 III - 01-12 [1080p]',
+        'Spy x Family Season 2 [01-12]',
+        'Mob Psycho 100 (Season 2) [Batch]',
+        '86 Eighty-Six (Season 1) [1080p]',
+        '9-1-1.S04.1080p',
+        '24 Season 3 Complete 720p',
+    )
+
+    def test_single_episodes_are_not_packs(self):
+        for title in self.SINGLES:
+            self.assertTrue(utils.release_identity_has_episode_marker(title), title)
+            self.assertFalse(utils.is_likely_season_pack(title, ''), title)
+
+    def test_batches_and_season_packs_stay_packs(self):
+        for title in self.PACKS:
+            self.assertTrue(utils.is_likely_season_pack(title), title)
+
+    def test_issue_639_pull_decision(self):
+        # usenet_tasks health check: _is_pack_fn(nzb_title, filled_by_title)
+        title = '[DB]Saiki Kusuo no Psi-nan - 01 (Dual Audio 10bit BD1080p x265)'
+        self.assertFalse(utils.is_likely_season_pack(title, title))
+
 class TestIsLikelySeasonPack(unittest.TestCase):
     def test_pack_title_with_no_episode_marker(self):
         self.assertTrue(utils.is_likely_season_pack('Show.S03.WEB-DL', ''))
