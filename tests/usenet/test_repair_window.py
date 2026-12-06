@@ -105,8 +105,11 @@ def test_active_window_bounds(settings, start, end, now, opening, closing):
     assert repair_window.current_repair_window_bounds(datetime(*closing, tzinfo=tz)) is None
 
 
-def test_scheduled_job_defers_before_scan_and_manual_runs(monkeypatch):
-    task = 'task_repair_broken_files'
+@pytest.mark.parametrize(('task', 'full', 'protocols', 'ghost_cleanup'), [
+    ('task_repair_broken_nzbs', True, ('nzb',), False),        # monthly: every usenet file
+    ('task_repair_broken_debrids', False, ('torrent',), True),  # 6-hourly: not checked this week
+])
+def test_scheduled_job_defers_before_scan_and_manual_runs(task, full, protocols, ghost_cleanup, monkeypatch):
 
     class Runner(UsenetTasks, SchedulingMixin):
         queue_processing_map = {}
@@ -130,16 +133,16 @@ def test_scheduled_job_defers_before_scan_and_manual_runs(monkeypatch):
 
     target, args, kwargs = runner._get_task_target(task, manual=True)
     target(*args, **kwargs)
-    # Checks only Clyde's files (in the background), then repairs.
-    check_pass.assert_called_once_with(full=False, triggered_by='manual')
-    cleanup.assert_called_once()
+    # Checks only Clyde's files of its own protocol (in the background), then repairs.
+    check_pass.assert_called_once_with(full=full, triggered_by='manual', protocols=protocols, queue=True)
+    assert cleanup.called is ghost_cleanup
 
 
-def test_deferral_survives_task_wrapper_and_overdue_restart(monkeypatch, tmp_path):
-    task = 'task_repair_broken_files'
+def test_monthly_deferral_survives_task_wrapper_and_overdue_restart(monkeypatch, tmp_path):
+    task = 'task_repair_broken_nzbs'
 
     class Runner(UsenetTasks, SchedulingMixin, TaskControlMixin):
-        task_intervals = {task: 6 * 3600}
+        task_intervals = {task: 30 * 86400}
         queue_processing_map = {}
         _tracemalloc_enabled = False
         _log_per_run_cpu = False
@@ -162,7 +165,7 @@ def test_deferral_survives_task_wrapper_and_overdue_restart(monkeypatch, tmp_pat
     try:
         assert runner._schedule_task(task, runner.task_intervals[task], initial_run=True)
         job = runner.scheduler.get_job(task)
-        assert job.next_run_time > datetime.now(timezone.utc) + timedelta(hours=5)
+        assert job.next_run_time > datetime.now(timezone.utc) + timedelta(days=29)
 
         job.func(*job.args, **job.kwargs)
         assert runner.scheduler.get_job(task).next_run_time == retry_at

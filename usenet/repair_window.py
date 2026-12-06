@@ -5,7 +5,7 @@ import logging
 import re
 from threading import Lock
 
-REPAIR_TASKS = frozenset({'task_repair_broken_files'})
+REPAIR_TASKS = frozenset({'task_repair_broken_nzbs', 'task_repair_broken_debrids'})
 _TIME_FORMAT = re.compile(r'(?:[01][0-9]|2[0-3]):[0-5][0-9]')
 _INVALID_WARNING_LOCK = Lock()
 _invalid_warning_logged = False

@@ -264,13 +264,14 @@ def test_scheduler_selects_legacy_or_rolling_scan(configured, monkeypatch):
     scanner = Mock()
     monkeypatch.setattr(repair_engine, 'RollingRepairScan', lambda: scanner)
 
-    runner.task_repair_broken_files()
+    runner.task_repair_broken_nzbs()
     runner._run_rolling_repair_scan(runner.scheduler)
 
     assert legacy.called is not configured
     assert scanner.run.called is configured
     if not configured:
-        legacy.assert_called_once_with(full=False, triggered_by='scheduled')  # Clyde-only check pass
+        # Clyde-only check pass of every usenet file
+        legacy.assert_called_once_with(full=True, triggered_by='scheduled', protocols=('nzb',), queue=True)
     if configured:
         sources, window_open = scanner.run.call_args.args
         assert set(sources) == {'nzb', 'torrent'}
@@ -284,7 +285,7 @@ def test_scheduler_selects_legacy_or_rolling_scan(configured, monkeypatch):
         assert window_open()
         runner._stopping = True
         assert not window_open()
-    assert task_registry.spec_for('task_repair_broken_files').interval == 6 * task_registry.HOUR
+    assert task_registry.spec_for('task_repair_broken_nzbs').interval == 30 * task_registry.DAY
     assert task_registry.spec_for('task_rolling_repair_scan').default_enabled(settings)
 
 
@@ -299,7 +300,7 @@ def test_dispatch_returns_while_scan_runs_and_shutdown_stops_it(monkeypatch):
     runner.scheduler = Mock()
     runner._stopping = False
     runner.paused_jobs_by_queue = set()
-    runner.enabled_tasks = {'task_rolling_repair_scan', 'task_repair_broken_files'}
+    runner.enabled_tasks = {'task_rolling_repair_scan', 'task_repair_broken_nzbs'}
     client = Mock(spec=BuiltinClient)
     client.CAPABILITIES = BuiltinClient.CAPABILITIES
     monkeypatch.setattr(repair_engine, '_client', lambda: client)

@@ -5,8 +5,7 @@ import pytest
 from queues.runner import task_registry
 from usenet import repair_window
 
-TASK = 'task_repair_broken_files'
-NZB, DEBRID = 'task_repair_broken_nzbs', 'task_repair_broken_debrids'  # merged into TASK
+NZB, DEBRID = 'task_repair_broken_nzbs', 'task_repair_broken_debrids'
 WINDOW = {'window_start': '00:00', 'window_end': '06:00'}
 
 
@@ -35,72 +34,42 @@ def _settings(section, key, default=None):
     return default
 
 
-def test_setting_window_turns_the_scan_off_and_clearing_restores(db):
-    runner = Runner({TASK, 'Wanted'})
+def test_setting_window_turns_scans_off_and_clearing_restores(db):
+    # User had the NZB scan off and the debrid scan on (the default).
+    task_registry._write_toggles_file({NZB: False})
+    runner = Runner({DEBRID, 'Wanted'})
 
     changed = repair_window.sync_legacy_repair_toggles({}, WINDOW, runner, _settings)
-    assert changed == {TASK: False}
+    assert changed == {DEBRID: False, NZB: False}
     assert runner.enabled_tasks == {'Wanted'}
-    assert _toggles(db)[TASK] is False
+    assert _toggles(db)[NZB] is False and _toggles(db)[DEBRID] is False
 
     # Saving again with the window still set changes nothing.
     assert repair_window.sync_legacy_repair_toggles(WINDOW, WINDOW, runner, _settings) == {}
 
     changed = repair_window.sync_legacy_repair_toggles(WINDOW, {'window_start': '', 'window_end': ''}, runner, _settings)
-    assert changed == {TASK: True}
-    assert runner.enabled_tasks == {'Wanted', TASK}
-    assert TASK not in _toggles(db)  # back to its default, so no override
+    assert changed == {DEBRID: True, NZB: False}
+    assert runner.enabled_tasks == {'Wanted', DEBRID}
+    assert DEBRID not in _toggles(db)  # back to its default, so no override
+    assert _toggles(db)[NZB] is False
     assert not (db / 'repair_window_toggles.json').exists()
 
 
-def test_user_who_switched_the_scan_off_keeps_it_off(db):
-    task_registry._write_toggles_file({TASK: False})
-    runner = Runner({'Wanted'})
-    repair_window.sync_legacy_repair_toggles({}, WINDOW, runner, _settings)
-    changed = repair_window.sync_legacy_repair_toggles(WINDOW, {}, runner, _settings)
-    assert changed == {TASK: False}
-    assert runner.enabled_tasks == {'Wanted'}
-
-
-@pytest.mark.parametrize(('old', 'merged'), [
-    ({NZB: False, DEBRID: False}, False),
-    ({NZB: False}, True),  # the debrid task was still on (its default)
-    ({DEBRID: True, NZB: False}, True),
-    ({DEBRID: False}, False),  # debrid repairs switched off (shared account) stay off
-    ({DEBRID: False, NZB: True}, False),
-])
-def test_old_task_switches_carry_over_to_the_merged_task(db, old, merged):
-    task_registry._write_toggles_file(dict(old))
-    overrides = task_registry.load_overrides()
-    assert NZB not in overrides and DEBRID not in overrides
-    assert overrides.get(TASK, True) is merged
-
-
-def test_window_cleared_after_update_restores_from_old_saved_switches(db):
-    # Saved by the old version when the window was set: both scans had been on.
-    (db / 'repair_window_toggles.json').write_text(json.dumps({NZB: True, DEBRID: True}))
-    task_registry._write_toggles_file({NZB: False, DEBRID: False})
-    runner = Runner({'Wanted'})
-    changed = repair_window.sync_legacy_repair_toggles(WINDOW, {}, runner, _settings)
-    assert changed == {TASK: True}
-    assert runner.enabled_tasks == {'Wanted', TASK}
-
-
 def test_invalid_or_equal_times_do_not_count_as_a_window(db):
-    runner = Runner({TASK})
+    runner = Runner({DEBRID})
     for section in ({'window_start': '25:00', 'window_end': '06:00'},
                     {'window_start': '03:00', 'window_end': '03:00'}):
         assert repair_window.sync_legacy_repair_toggles({}, section, runner, _settings) == {}
-    assert runner.enabled_tasks == {TASK}
+    assert runner.enabled_tasks == {DEBRID}
 
 
 def test_works_without_a_live_runner(db):
     repair_window.sync_legacy_repair_toggles({}, WINDOW, None, _settings)
-    assert _toggles(db)[TASK] is False
+    assert _toggles(db)[NZB] is False and _toggles(db)[DEBRID] is False
 
 
 def test_stopped_program_updates_enabled_tasks_directly(db):
-    runner = Runner({TASK})
+    runner = Runner({NZB, DEBRID})
     runner.scheduler = None
 
     def boom(name):
@@ -109,4 +78,40 @@ def test_stopped_program_updates_enabled_tasks_directly(db):
     repair_window.sync_legacy_repair_toggles({}, WINDOW, runner, _settings)
     assert runner.enabled_tasks == set()
     repair_window.sync_legacy_repair_toggles(WINDOW, {}, runner, _settings)
-    assert runner.enabled_tasks == {TASK}
+    assert runner.enabled_tasks == {NZB, DEBRID}
+
+
+@pytest.mark.parametrize(('saved', 'debrid_on'), [
+    ({'task_repair_broken_files': False}, False),
+    ({'task_repair_broken_files': True}, True),
+    ({'task_repair_broken_files': True, DEBRID: False}, False),  # its own value wins
+])
+def test_merged_task_from_a_pre_release_build_hands_its_switch_back(db, saved, debrid_on):
+    # A pre-release build merged both repair tasks into task_repair_broken_files
+    # (debrid's switch carried over); they are separate again.
+    task_registry._write_toggles_file(dict(saved))
+    overrides = task_registry.load_overrides()
+    assert 'task_repair_broken_files' not in overrides
+    assert overrides.get(DEBRID, True) is debrid_on
+    assert NZB not in overrides
+
+
+def test_each_repair_task_keeps_its_own_interval():
+    assert task_registry.spec_for(NZB).interval == 30 * task_registry.DAY
+    assert task_registry.spec_for(DEBRID).interval == 6 * task_registry.HOUR
+
+
+def test_interval_saved_for_the_merged_task_goes_back_to_the_debrid_task(db, monkeypatch):
+    from queues.runner.task_control import TaskControlMixin
+    path = db / 'task_intervals.json'
+    path.write_text(json.dumps({'task_repair_broken_files': 12 * 3600, NZB: 14 * 86400}))
+    monkeypatch.setattr('routes.program_operation_routes._get_task_intervals_file_path', lambda: str(path))
+
+    class Runner(TaskControlMixin):
+        task_intervals = {NZB: 30 * 86400, DEBRID: 6 * 3600}
+
+        def _normalize_task_name(self, name):
+            return name
+    runner = Runner()
+    runner._apply_saved_intervals()
+    assert runner.task_intervals == {NZB: 14 * 86400, DEBRID: 12 * 3600}

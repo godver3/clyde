@@ -30,6 +30,7 @@ from database.core import get_db_connection
 from utilities.settings import get_setting
 from utilities.repair import (
     REPAIRABLE_STATES, activity_id, added_by_clyde, log_once, only_clydes, protocol_of, rows_waiting_on,
+    note_waiting_given_up,
     send_broken_to_wanted,
 )
 
@@ -559,14 +560,19 @@ class _CheckPass(RollingRepairScan):
 # "stale" age for its health runs).
 CHECK_PASS_STALE_SECONDS = 7 * 86400
 _check_pass_lock = _threading.Lock()
-_check_pass = {'thread': None, 'stop': None, 'full': False}
+_check_pass = {'thread': None, 'stop': None, 'full': False, 'pending': {}}
+
+# Which repair engine a check-pass source's broken files go to.
+_PROTOCOLS = ('nzb', 'torrent')
 
 
-def _check_pass_sources():
+def _check_pass_sources(protocols=None):
     from usenet import debrid_repair_engine
     from usenet.base import REPAIR_API, supports
     sources = {}
     for protocol, get_client in (('nzb', _client), ('torrent', debrid_repair_engine._client)):
+        if protocols is not None and protocol not in protocols:
+            continue
         try:
             client = get_client()
         except Exception as exc:
@@ -577,44 +583,76 @@ def _check_pass_sources():
     return sources
 
 
-def run_check_pass(full: bool = False, should_continue=lambda: True) -> bool:
+def run_check_pass(full: bool = False, should_continue=lambda: True, protocols=None) -> bool:
     """Check Clyde's own mount entries one at a time (never other apps').
     full: every entry; otherwise those Clyde hasn't checked in a week.
+    protocols: 'nzb' and/or 'torrent' (default both).
     Returns True when every candidate was checked."""
-    sources = _check_pass_sources()
+    sources = _check_pass_sources(protocols)
     if not sources:
         logger.info('[RepairScan] No mount with health checks is set up')
         return False
     cutoff = wall_time() if full else wall_time() - CHECK_PASS_STALE_SECONDS
-    logger.info('[RepairScan] %s check of Clyde\'s files started', 'Full' if full else 'Partial')
+    logger.info('[RepairScan] %s check of Clyde\'s %s files started', 'Full' if full else 'Partial',
+                ' and '.join('usenet' if p == 'nzb' else 'debrid' for p in sources))
     return _CheckPass().run(sources, should_continue, window_start=cutoff)
 
 
-def start_check_pass(full: bool = False, triggered_by: str = 'manual') -> bool:
-    """run_check_pass in the background, then repair what turned up broken.
-    False when a pass is already running."""
+def start_check_pass(full: bool = False, triggered_by: str = 'manual', protocols=None,
+                     queue: bool = False) -> bool:
+    """run_check_pass in the background, then repair what turned up broken
+    (only the protocols checked). False when a pass is already running, unless
+    queue: then this pass runs right after it (the monthly usenet check must not
+    be lost to a debrid pass that happens to be running)."""
+    protocols = tuple(p for p in (protocols or _PROTOCOLS) if p in _PROTOCOLS)
     with _check_pass_lock:
         if check_pass_running():
-            return False
+            if not queue:
+                return False
+            pending = _check_pass['pending']
+            for p in protocols:
+                pending[p] = (pending.get(p, (False, triggered_by))[0] or full, triggered_by)
+            logger.info('[RepairScan] A check is running; %s check queued after it',
+                        '/'.join('usenet' if p == 'nzb' else 'debrid' for p in protocols))
+            return True
         stop = _threading.Event()
 
-        def work():
+        def work(protocols, full, triggered_by):
             try:
-                run_check_pass(full, lambda: not stop.is_set())
-                if stop.is_set():
-                    return
-                from usenet import debrid_repair_engine
-                for engine in (sys.modules[__name__], debrid_repair_engine):
-                    try:
-                        logger.info('[RepairScan] After the check: %s',
-                                    engine.run_repair(triggered_by=triggered_by))
-                    except Exception as exc:
-                        logger.error('[RepairScan] Repair after the check failed: %s', exc, exc_info=True)
+                while True:
+                    run_check_pass(full, lambda: not stop.is_set(), protocols=protocols)
+                    if stop.is_set():
+                        return
+                    from usenet import debrid_repair_engine
+                    engines = {'nzb': sys.modules[__name__], 'torrent': debrid_repair_engine}
+                    for protocol in protocols:
+                        try:
+                            logger.info('[RepairScan] After the check: %s',
+                                        engines[protocol].run_repair(triggered_by=triggered_by))
+                        except Exception as exc:
+                            logger.error('[RepairScan] Repair after the check failed: %s', exc, exc_info=True)
+                    with _check_pass_lock:
+                        pending = _check_pass['pending']
+                        if not pending:
+                            # Under the lock: a pass asked for from now on starts its own thread
+                            _check_pass['thread'] = None
+                            return
+                        protocols = tuple(p for p in _PROTOCOLS if p in pending)
+                        full = any(pending[p][0] for p in protocols)
+                        triggered_by = pending[protocols[0]][1]
+                        pending.clear()
+                        _check_pass['full'] = full
             except Exception:
                 logger.exception('[RepairScan] Check pass failed')
+            finally:
+                with _check_pass_lock:
+                    if _check_pass['thread'] is _threading.current_thread():
+                        _check_pass['thread'] = None
+                        _check_pass['pending'] = {}
 
-        thread = _threading.Thread(target=work, name='repair-check-pass', daemon=True)
-        _check_pass.update(thread=thread, stop=stop, full=full)
+        thread = _threading.Thread(target=work, args=(protocols, full, triggered_by),
+                                   name='repair-check-pass', daemon=True)
+        _check_pass.update(thread=thread, stop=stop, full=full, pending={})
         thread.start()
         return True
 
@@ -1702,6 +1740,8 @@ def _run_repair_inner(triggered_by: str = 'scheduled', *, broken_entries=None) -
         try:
             if info_hash and rows_waiting_on(info_hash, entry.get('file_name') or ''):
                 logger.debug(f'[NZBRepair] {entry_name!r} — already sent back, waiting for a replacement')
+                note_waiting_given_up(info_hash, entry.get('file_name') or '', broken_id=info_hash,
+                                      broken_title=entry_name, triggered_by=triggered_by)
                 summary['waiting'] += 1
                 continue
 

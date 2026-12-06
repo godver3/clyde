@@ -476,13 +476,44 @@ def test_check_pass_checks_only_stale_entries_and_writes_no_nightly_history(db, 
         seen.update(sources=set(sources), cutoff=window_start, history=self._write_history(lambda: 'row'))
         return True
     monkeypatch.setattr(repair_engine.RollingRepairScan, 'run', fake_run)
-    monkeypatch.setattr(repair_engine, '_check_pass_sources', lambda: {'nzb': (object(), None)})
+    monkeypatch.setattr(repair_engine, '_check_pass_sources', lambda protocols=None: {'nzb': (object(), None)})
     import time
     assert repair_engine.run_check_pass(full=False)
     assert abs(seen['cutoff'] - (time.time() - repair_engine.CHECK_PASS_STALE_SECONDS)) < 5
     assert seen['history'] is None
     repair_engine.run_check_pass(full=True)
     assert abs(seen['cutoff'] - time.time()) < 5
+
+
+def test_check_pass_per_protocol_queues_behind_a_running_one(monkeypatch):
+    """The monthly usenet check must not be lost when it fires during a debrid pass:
+    it runs right after, and each pass repairs only the protocol it checked."""
+    import threading
+    from usenet import repair_engine, debrid_repair_engine
+    release = threading.Event()
+    checked, repaired = [], []
+
+    def fake_check(full, should_continue, protocols=None):
+        checked.append((tuple(protocols), full))
+        if len(checked) == 1:
+            release.wait(5)
+        return True
+    monkeypatch.setattr(repair_engine, 'run_check_pass', fake_check)
+    monkeypatch.setattr(repair_engine, 'run_repair', lambda triggered_by: repaired.append('nzb') or {})
+    monkeypatch.setattr(debrid_repair_engine, 'run_repair', lambda triggered_by: repaired.append('torrent') or {})
+    assert repair_engine.start_check_pass(full=False, triggered_by='scheduled', protocols=('torrent',), queue=True)
+    # A manual Run Health Scan while busy still says "already running"
+    assert not repair_engine.start_check_pass(full=True)
+    assert repair_engine.start_check_pass(full=True, triggered_by='scheduled', protocols=('nzb',), queue=True)
+    thread = repair_engine._check_pass['thread']
+    release.set()
+    thread.join(5)
+    assert checked == [(('torrent',), False), (('nzb',), True)]
+    assert repaired == ['torrent', 'nzb']
+    assert not repair_engine.check_pass_running()
+    # Next one starts its own thread
+    assert repair_engine.start_check_pass(protocols=('nzb',))
+    repair_engine._check_pass['thread'].join(5)
 
 
 def test_active_files_replace_sends_only_the_playing_episode(db, monkeypatch):
@@ -629,3 +660,28 @@ def test_clear_log_hides_rows_but_repair_still_remembers(db):
     # New activity after the clear shows as usual
     log_repair_activity(broken_nzb_id='job-2', outcome='not_found', triggered_by='t')
     assert get_repair_activity()[1] == 1
+
+
+def test_waiting_rows_that_gave_up_are_logged_once(db, monkeypatch):
+    """A row sent back that found nothing and was blacklisted keeps its old file, so
+    the release stays "waiting": the repair log says so (once a day), not silence."""
+    from utilities import repair
+    logged = []
+    monkeypatch.setattr(repair, 'rows_waiting_on', lambda *a, **k: [7, 8])
+    monkeypatch.setattr(repair, 'log_once', lambda **kw: logged.append(kw) or True)
+    db.add(id=7, state='Blacklisted', title='Show', type='episode', season_number=1, episode_number=2)
+    db.add(id=8, state='Wanted', title='Show', type='episode', season_number=1, episode_number=3)
+    assert repair.note_waiting_given_up('abc', broken_id='debrid:abc', broken_title='Show.S01',
+                                        triggered_by='debrid_repair') == 1
+    assert logged[0]['outcome'] == 'no_replacement' and logged[0]['item_id'] == 7
+
+
+def test_cleared_log_shows_a_repeated_skip_again_but_repair_still_remembers(db):
+    from utilities import repair
+    from database.nzb_repair_activity import clear_repair_activity, log_repair_activity
+    log_repair_activity(broken_nzb_id='debrid:abc', outcome='reinserted', triggered_by='debrid_repair')
+    log_repair_activity(broken_nzb_id='debrid:abc', outcome='ambiguous', triggered_by='debrid_repair')
+    clear_repair_activity()
+    assert repair.logged_recently('debrid:abc', 'reinserted', hours=7 * 24)
+    assert repair.log_once(broken_id='debrid:abc', outcome='ambiguous', triggered_by='debrid_repair')
+    assert not repair.log_once(broken_id='debrid:abc', outcome='ambiguous', triggered_by='debrid_repair')

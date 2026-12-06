@@ -60,13 +60,18 @@
       "action": "Check the status of the pending NZB jobs.",
       "runs": "Always on. Does nothing unless usenet items are in Adding."
     },
-    "task_repair_broken_files": {
-      "description": "Asks the mount (cli_mount or the built-in mount) to check usenet and debrid files it hasn't checked yet, then repairs the ones it reports broken. A repair sends the item back to Wanted so the normal search finds a different release; the old file stays in the library until the replacement is collected. A debrid torrent whose link went missing is added to the debrid account again once instead. Everyday usenet repairs don't wait for this: Watch usenet downloads sends broken usenet files back to Wanted within about 5 minutes. With a repair window set, this task stays off and the rolling repair scan does the checking inside the window.",
-      "action": "Check unchecked mount files now and repair the broken ones.",
+    "task_repair_broken_nzbs": {
+      "description": "Once a month, checks every one of Clyde's usenet files on the mount (cli_mount or the built-in mount), one at a time, then repairs the ones that turn out broken. Other apps' NZBs on the same mount are left alone. A repair sends the item back to Wanted so the normal search finds a different release; the old file stays in the library until the replacement is collected. You don't need this for everyday repairs: Watch usenet downloads sends files the mount reports broken back to Wanted within about 5 minutes. This catches old files whose articles have expired since they were last checked. Change the interval to check more or less often. With a repair window set, this task stays off and the rolling repair scan does the checking inside the window.",
+      "action": "Check every usenet file now and repair the broken ones.",
+      "runs": "On by default when no repair window is set. Needs cli_mount or the built-in mount."
+    },
+    "task_repair_broken_debrids": {
+      "description": "Every 6 hours, checks Clyde's debrid files on the mount that weren't checked in the last week, then repairs the ones that turn out broken. Other apps' torrents on the same debrid account are left alone. A torrent whose link went missing is added to the debrid account again once; otherwise only the item whose file broke goes back to Wanted, and its old file stays until the replacement is collected. A torrent other episodes still play is never deleted. Leftover health records with nothing behind them are cleaned up first. With a repair window set, this task stays off and the rolling repair scan does the checking inside the window.",
+      "action": "Check the debrid files not checked this week and repair the broken ones.",
       "runs": "On by default when no repair window is set. Needs cli_mount or the built-in mount."
     },
     "task_rolling_repair_scan": {
-      "description": "Controlled by the repair window (Settings → Library & Files → Repairs); there is nothing to set here. This task only wakes up to see whether the window is open. Inside the window it re-checks mount files one at a time, never-checked first, then the ones checked longest ago, and repairs any that come back broken. It covers both usenet and debrid files on the built-in mount or cli_mount. It stops when the window closes or every file has been checked once, and continues where it left off next window. Setting a window switches off Repair broken files (and it skips itself while a window is set); clearing it switches it back to how it was.",
+      "description": "Controlled by the repair window (Settings → Library & Files → Repairs); there is nothing to set here. This task only wakes up to see whether the window is open. Inside the window it re-checks mount files one at a time, never-checked first, then the ones checked longest ago, and repairs any that come back broken. It covers both usenet and debrid files on the built-in mount or cli_mount. It stops when the window closes or every file has been checked once, and continues where it left off next window. Setting a window switches off Scheduled repair scan and Repair broken debrid files (and they skip themselves while a window is set); clearing it switches them back to how they were.",
       "action": "Start the rolling check now if the repair window is open.",
       "runs": "Internal. Runs inside the repair window; clear the window to turn it off."
     },

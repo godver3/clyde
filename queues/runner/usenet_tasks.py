@@ -1424,13 +1424,25 @@ class UsenetTasks:
             if finished:
                 self._completed_rolling_window = window_key
 
-    def task_repair_broken_files(self, triggered_by: str = 'scheduled'):
-        """Check Clyde's usenet and debrid files on the mount that weren't checked this
-        week (never other apps' releases), then send the broken ones back to Wanted.
-        Runs in the background. With a repair window set, the rolling repair scan
-        does this inside the window instead."""
+    def task_repair_broken_nzbs(self, triggered_by: str = 'scheduled'):
+        """Monthly: check every one of Clyde's usenet files on the mount (never other
+        apps' releases), then send the broken ones back to Wanted. Everyday usenet
+        repairs don't wait for this: Watch usenet downloads acts on what the mount
+        reports broken within 5 minutes. Runs in the background. With a repair
+        window set, the rolling repair scan does this inside the window instead."""
         if triggered_by == 'scheduled':
-            if self._defer_scheduled_repair('task_repair_broken_files', 'Repair') or repair_window_configured():
+            if self._defer_scheduled_repair('task_repair_broken_nzbs', 'NZBRepair') or repair_window_configured():
+                return
+        from usenet import repair_engine
+        repair_engine.start_check_pass(full=True, triggered_by=triggered_by, protocols=('nzb',),
+                                       queue=True)
+
+    def task_repair_broken_debrids(self, triggered_by: str = 'scheduled'):
+        """Check Clyde's debrid files on the mount that weren't checked this week (never
+        other apps' torrents), then repair the broken ones. Runs in the background.
+        With a repair window set, the rolling repair scan does this inside the window."""
+        if triggered_by == 'scheduled':
+            if self._defer_scheduled_repair('task_repair_broken_debrids', 'DebridRepair') or repair_window_configured():
                 return
         from usenet import debrid_repair_engine, repair_engine
         try:
@@ -1438,8 +1450,8 @@ class UsenetTasks:
             debrid_repair_engine.delete_ghost_health_records()
         except Exception as ghost_err:
             logging.warning(f'[DebridRepair] Ghost cleanup failed (continuing): {ghost_err}')
-        if not repair_engine.start_check_pass(full=False, triggered_by=triggered_by):
-            logging.info('[RepairScan] A check of Clyde\'s files is already running')
+        repair_engine.start_check_pass(full=False, triggered_by=triggered_by, protocols=('torrent',),
+                                       queue=True)
 
     def task_sync_cli_mount_changes(self):
         """Poll cli_mount for entry changes and sync key fields into CLI media_items DB."""

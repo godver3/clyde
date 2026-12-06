@@ -223,9 +223,11 @@ _SPECS = [
     # Usenet & mount
     TaskSpec('task_nzb_health_check', 'Watch usenet downloads', 'usenet', 10, executor='queue'),
     # "Watch usenet downloads" sends usenet files the mount reports broken back to
-    # Wanted within 5 minutes. This task checks both protocols when no repair
-    # window is set; with a window, the rolling scan below does the checking.
-    TaskSpec('task_repair_broken_files', 'Repair broken files', 'usenet', 6 * HOUR),
+    # Wanted within 5 minutes. These check Clyde's files when no repair window is
+    # set (usenet monthly, all of them; debrid every 6 hours, those not checked this
+    # week); with a window, the rolling scan below does the checking.
+    TaskSpec('task_repair_broken_nzbs', 'Scheduled repair scan', 'usenet', 30 * DAY),
+    TaskSpec('task_repair_broken_debrids', 'Repair broken debrid files', 'usenet', 6 * HOUR),
     TaskSpec('task_rolling_repair_scan', 'Rolling repair scan', 'usenet', 30, INTERNAL),
     TaskSpec('task_sync_cli_mount_changes', 'Sync changes from cli_mount', 'usenet', 300),
     TaskSpec('task_push_pending_climount_tags', 'Push tags to cli_mount', 'usenet', 300),
@@ -390,19 +392,17 @@ def _write_toggles_file(overrides: Dict[str, bool]):
     os.replace(tmp, path)
 
 
-# Tasks merged into one: new name -> (the old task whose saved on/off it keeps,
-# old tasks whose saved value is dropped). "Repair broken files" took over the
-# 6-hourly debrid repair; the old usenet scan was a 30-day full scan, and usenet
-# files the mount reports broken are sent back by "Watch usenet downloads"
-# anyway. So someone who switched debrid repairs off (a debrid account shared
-# with other apps) keeps them off, whatever the old usenet scan was set to.
+# Renamed tasks: new name -> (the old name whose saved on/off it keeps, old names
+# whose saved value is dropped). A pre-release build merged the two repair tasks
+# into task_repair_broken_files; they are separate again, each with its own
+# on/off and interval, and the debrid task takes back what that build saved.
 RENAMED_TASKS = {
-    'task_repair_broken_files': ('task_repair_broken_debrids', ('task_repair_broken_nzbs',)),
+    'task_repair_broken_debrids': ('task_repair_broken_files', ()),
 }
 
 
 def carry_renamed(toggles: Dict[str, bool]) -> Dict[str, bool]:
-    """Move saved on/off values of merged tasks to the new name (in place)."""
+    """Move saved on/off values of renamed tasks to the new name (in place)."""
     for new, (carried, dropped) in RENAMED_TASKS.items():
         for old in dropped:
             toggles.pop(old, None)

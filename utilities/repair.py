@@ -236,7 +236,11 @@ def added_by_clyde(release_id: str, protocol: str, entry: dict = None) -> bool:
     return is_clydes(entry, index) or bool(rows_waiting_on(release_id))
 
 
-def logged_recently(broken_id: str, outcome: str, hours: int = _ONCE_A_DAY) -> bool:
+def logged_recently(broken_id: str, outcome: str, hours: int = _ONCE_A_DAY,
+                    include_cleared: bool = True) -> bool:
+    """Whether this outcome was logged for the release in the last `hours`.
+    include_cleared=False ignores rows hidden by Clear Log (for deciding whether
+    to log again); what repair remembers (a re-add this week) counts them."""
     from database.core import get_db_connection
     since = (datetime.utcnow() - timedelta(hours=hours)).strftime('%Y-%m-%d %H:%M:%S')
     try:
@@ -246,7 +250,7 @@ def logged_recently(broken_id: str, outcome: str, hours: int = _ONCE_A_DAY) -> b
     try:
         return conn.execute(
             "SELECT 1 FROM nzb_repair_activity WHERE broken_nzb_id = ? AND outcome = ? "
-            "AND created_at >= ? LIMIT 1",
+            "AND created_at >= ?" + ("" if include_cleared else " AND cleared_at IS NULL") + " LIMIT 1",
             (broken_id, outcome, since),
         ).fetchone() is not None
     except Exception:
@@ -258,11 +262,44 @@ def logged_recently(broken_id: str, outcome: str, hours: int = _ONCE_A_DAY) -> b
 def log_once(*, broken_id: str, outcome: str, **fields) -> bool:
     """Log an outcome for a broken release unless the same one was logged in the
     last day. Returns True when a row was written."""
-    if broken_id and logged_recently(broken_id, outcome):
+    # A cleared log shows a repeated skip again right away
+    if broken_id and logged_recently(broken_id, outcome, include_cleared=False):
         return False
     from database.nzb_repair_activity import log_repair_activity
     log_repair_activity(broken_nzb_id=broken_id, outcome=outcome, **fields)
     return True
+
+
+def note_waiting_given_up(release_id: str, file_name: str = '', *, broken_id: str, broken_title: str,
+                          triggered_by: str) -> int:
+    """For a broken release whose rows were sent back to Wanted and wait for a
+    replacement: log (once a day) the ones that gave up and were Blacklisted. Their
+    old file stays (nothing better was found), so the release stays "waiting" and
+    is otherwise never reported again. Returns how many rows gave up."""
+    ids = rows_waiting_on(release_id, file_name)
+    if not ids:
+        return 0
+    from database.core import get_db_connection
+    try:
+        conn = get_db_connection()
+        try:
+            rows = [dict(r) for r in conn.execute(
+                f"SELECT id, title, type, season_number, episode_number FROM media_items "
+                f"WHERE state = 'Blacklisted' AND id IN ({','.join('?' * len(ids))})", ids).fetchall()]
+        finally:
+            conn.close()
+    except Exception as e:
+        logger.debug(f'[Repair] given-up lookup failed for {release_id!r}: {e}')
+        return 0
+    if rows:
+        row = rows[0]
+        log_once(broken_id=broken_id, outcome='no_replacement', item_id=row['id'], title=row.get('title'),
+                 media_type=row.get('type'), season_number=row.get('season_number'),
+                 episode_number=row.get('episode_number'), broken_nzb_title=broken_title,
+                 replacement_title=(f'{len(rows)} item(s) found no replacement and were blacklisted; '
+                                    f'the old file stays'),
+                 triggered_by=triggered_by)
+    return len(rows)
 
 
 def _sent_back_before(item_id, info_hash: str) -> bool:
