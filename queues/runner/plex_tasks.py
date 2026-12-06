@@ -2187,17 +2187,22 @@ class PlexTasks:
         from overlays.overlay_manager import OverlayManager
         from overlays.media_info import MediaInfoExtractor
 
-        extractor = MediaInfoExtractor()
-        use_jellyfin = get_setting('Jellyfin', 'enabled', False)
-        plex_url = get_setting('Plex', 'url', '') if not use_jellyfin else get_setting('Jellyfin', 'url', '')
-        plex_token = get_setting('Plex', 'token', '') if not use_jellyfin else get_setting('Jellyfin', 'api_key', '')
+        from overlays.utils import is_jellyfin_mode, get_jellyfin_url, get_jellyfin_token
 
-        if not plex_url or not plex_token:
+        extractor = MediaInfoExtractor()
+        # Same Plex-or-Jellyfin choice as the overlays themselves. This read a
+        # 'Jellyfin' settings section nothing writes, so Jellyfin/Emby setups
+        # were skipped as unconfigured (or sent to Plex).
+        use_jellyfin = is_jellyfin_mode()
+        server_url = get_jellyfin_url() if use_jellyfin else get_setting('Plex', 'url', '')
+        server_token = get_jellyfin_token() if use_jellyfin else get_setting('Plex', 'token', '')
+
+        if not server_url or not server_token:
             logging.warning("[SyncLibMeta] Media server not configured — skipping.")
             return
 
-        manager = OverlayManager(None, plex_url, plex_token)
-        client = manager.plex  # reuse already-initialized Plex/Jellyfin client
+        manager = OverlayManager(None, server_url, server_token)
+        client = manager.client  # the Plex or Jellyfin client OverlayManager picked
 
         conn = get_db_connection()
         try:

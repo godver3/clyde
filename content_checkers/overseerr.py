@@ -457,19 +457,22 @@ def get_overseerr_request_id(overseerr_url: str, overseerr_api_key: str, tmdb_id
         logging.error(f"Error getting Overseerr request ID for TMDB {tmdb_id}: {e}")
         return None
 
-def get_tmdb_from_imdb(imdb_id: str) -> tuple[int | None, str | None]:
+def get_tmdb_from_imdb(imdb_id: str, overseerr_url: str = None, api_key: str = None) -> tuple[int | None, str | None]:
     """
     Convert IMDB ID to TMDB ID using Overseerr's search API
 
     Args:
         imdb_id: IMDB ID (e.g., "tt0137523")
+        overseerr_url, api_key: the Overseerr to ask. The 'Overseerr' settings
+            section they fall back to is never written (Overseerr is set up as a
+            content source), so callers pass the source's own.
 
     Returns:
         tuple: (tmdb_id, media_type) or (None, None) if not found
     """
     try:
-        overseerr_url = get_setting('Overseerr', 'overseerr_url')
-        api_key = get_setting('Overseerr', 'overseerr_api_key')
+        overseerr_url = overseerr_url or get_setting('Overseerr', 'overseerr_url')
+        api_key = api_key or get_setting('Overseerr', 'overseerr_api_key')
 
         if not overseerr_url or not api_key:
             return None, None
@@ -530,7 +533,7 @@ def remove_from_overseerr_by_tmdb_id(tmdb_id: int, media_type: str, imdb_id: str
         # If no TMDB ID but have IMDB ID, try to convert
         if not tmdb_id and imdb_id:
             logging.info(f"No TMDB ID available, attempting to convert IMDB {imdb_id}")
-            tmdb_id, converted_media_type = get_tmdb_from_imdb(imdb_id)
+            tmdb_id, converted_media_type = get_tmdb_from_imdb(imdb_id, overseerr_url, api_key)
             if tmdb_id:
                 media_type = converted_media_type or media_type
                 logging.info(f"Successfully converted IMDB {imdb_id} to TMDB {tmdb_id}")
