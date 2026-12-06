@@ -16,6 +16,9 @@ server, so a repaired item never comes back as "recently added".
 import json
 import logging
 import os
+import re
+import threading
+import time
 from datetime import datetime, timedelta
 
 logger = logging.getLogger(__name__)
@@ -102,53 +105,135 @@ def rows_waiting_on(release_id: str, file_name: str = '') -> list:
     return waiting
 
 
-def added_by_clyde(release_id: str, protocol: str, entry: dict = None) -> bool:
-    """Whether a broken mount entry is one of Clyde's. Other apps (Sonarr, a second
-    Clyde, a person) can use the same debrid account or mount; their releases are
-    never re-added, sent back or deleted here, only listed.
+_BTIH = re.compile(r'btih:([0-9a-fA-F]{40})')
+_index_lock = threading.Lock()
+_index = {'at': 0.0, 'value': None}
+_INDEX_TTL = 60
 
-    Clyde's when: the mount registered it to a Clyde item (cli_debrid_id), a
-    library item in any state uses or used it, an item waits on it, or Clyde's
-    own addition history or grab log has its hash. Unknown on a lookup error,
-    which counts as not Clyde's: nothing is done to it.
+
+def _job_key(value) -> str:
+    """A mount job id as Clyde stores it: no 'nzb:' or debrid 'rd-' style prefix."""
+    value = _bare_release_id(value)
+    if len(value) > 3 and value[2] == '-' and value[:2].isalpha():
+        value = value[3:]  # built-in engine debrid jobs: rd-<id>, tb-<id>, ...
+    return value
+
+
+def clyde_release_index(refresh: bool = False) -> dict:
+    """Every release Clyde added or uses, for telling its mount entries apart from
+    other apps' on a shared debrid account or mount. Cached for a minute.
+
+    {'ids': NZB job ids and debrid torrent ids, 'hashes': torrent hashes,
+     'names': release folder names}; None when the database can't be read.
     """
-    entry = entry or {}
+    now = time.monotonic()
+    with _index_lock:
+        if not refresh and _index['value'] is not None and now - _index['at'] < _INDEX_TTL:
+            return _index['value']
+    from database.core import get_db_connection
+    ids, hashes, names = set(), set(), set()
+
+    def add_name(value):
+        value = str(value or '').strip().lower()
+        if value:
+            names.add(value)
+            # cli_mount names single-file releases without the extension.
+            stem, ext = os.path.splitext(value)
+            if ext in ('.mkv', '.mp4', '.avi', '.m4v', '.ts', '.wmv', '.mov'):
+                names.add(stem)
+
+    def add_row(torrent_id, magnet, folder, *more_names):
+        if torrent_id:
+            ids.add(_job_key(torrent_id))
+        if magnet:
+            hashes.update(h.lower() for h in _BTIH.findall(magnet))
+        for name in (folder, *more_names):
+            add_name(name)
+
+    try:
+        conn = get_db_connection()
+    except Exception as e:
+        logger.warning(f'[Repair] Could not read the library to tell Clyde\'s releases apart: {e}')
+        return None
+    try:
+        # cli_mount's health records carry only the release folder name for healthy
+        # and unchecked entries, so every name a release may go by counts too.
+        for torrent_id, magnet, folder, title, scraped, original in conn.execute(
+                "SELECT filled_by_torrent_id, filled_by_magnet, debrid_folder_name, filled_by_title, "
+                "original_scraped_torrent_title, original_path_for_symlink FROM media_items "
+                "WHERE filled_by_torrent_id IS NOT NULL OR filled_by_magnet IS NOT NULL "
+                "OR debrid_folder_name IS NOT NULL"):
+            parent = os.path.basename(os.path.dirname(original)) if original else ''
+            add_row(torrent_id, magnet, folder, title, scraped, parent)
+        for (raw,) in conn.execute("SELECT replaced_files FROM media_items WHERE replaced_files IS NOT NULL"):
+            try:
+                for old in json.loads(raw or '[]'):
+                    if isinstance(old, dict):
+                        add_row(old.get('filled_by_torrent_id'), old.get('filled_by_magnet'),
+                                old.get('debrid_folder_name'), old.get('filled_by_title'))
+            except (TypeError, ValueError):
+                continue
+        for sql in ("SELECT torrent_hash FROM torrent_additions", "SELECT info_hash FROM scraper_grabs"):
+            try:
+                hashes.update(str(h).lower() for (h,) in conn.execute(sql) if h)
+            except Exception:
+                continue  # a table missing on an older install
+    except Exception as e:
+        logger.warning(f'[Repair] Could not read the library to tell Clyde\'s releases apart: {e}')
+        return None
+    finally:
+        conn.close()
+    ids.discard('')
+    value = {'ids': ids, 'hashes': hashes, 'names': names}
+    with _index_lock:
+        _index.update(at=time.monotonic(), value=value)
+    return value
+
+
+def is_clydes(entry: dict, index: dict = None) -> bool:
+    """Whether a mount health entry is one of Clyde's releases. Other apps (Sonarr,
+    a second Clyde, a person) can use the same debrid account or mount; their
+    entries are left out of scans, counts, the broken list and repairs.
+
+    With no index (database unreadable) everything counts as Clyde's, so nothing
+    of Clyde's is hidden; repairs still check ownership again before acting."""
+    if not isinstance(entry, dict):
+        return False
     if entry.get('cli_debrid_id') or any(
             isinstance(b, dict) and b.get('cli_debrid_id') for b in entry.get('broken_files') or []):
         return True
-    release_id = _bare_release_id(release_id)
-    if not release_id:
+    index = index if index is not None else clyde_release_index()
+    if index is None:
+        return True
+    for key in ('info_hash', 'hash', 'job_id'):
+        value = entry.get(key)
+        if value and (_job_key(value) in index['ids'] or _bare_release_id(value) in index['hashes']):
+            return True
+    for b in entry.get('broken_files') or []:
+        if isinstance(b, dict) and b.get('info_hash') and _bare_release_id(b['info_hash']) in index['hashes']:
+            return True
+    name = (entry.get('entry_name') or entry.get('name') or '').strip().lower()
+    return bool(name) and name in index['names']
+
+
+def only_clydes(entries) -> list:
+    """The entries that are Clyde's (see is_clydes)."""
+    index = clyde_release_index()
+    return [e for e in entries or [] if is_clydes(e, index)]
+
+
+def added_by_clyde(release_id: str, protocol: str, entry: dict = None) -> bool:
+    """Before acting on a broken release: is it Clyde's? Unlike is_clydes, an
+    unreadable database counts as not Clyde's here, so nothing is done to it."""
+    entry = dict(entry or {})
+    if entry.get('cli_debrid_id') or any(
+            isinstance(b, dict) and b.get('cli_debrid_id') for b in entry.get('broken_files') or []):
+        return True
+    index = clyde_release_index(refresh=True)
+    if index is None:
         return False
-    from database.core import get_db_connection
-    try:
-        conn = get_db_connection()
-    except Exception:
-        return False
-    try:
-        if protocol == 'usenet':
-            used = conn.execute(
-                "SELECT 1 FROM media_items WHERE filled_by_torrent_id = ? LIMIT 1", (f'nzb:{release_id}',),
-            ).fetchone()
-            if used:
-                return True
-        else:
-            checks = (
-                ("SELECT 1 FROM media_items WHERE INSTR(LOWER(COALESCE(filled_by_magnet, '')), ?) > 0 LIMIT 1",),
-                ("SELECT 1 FROM torrent_additions WHERE LOWER(torrent_hash) = ? LIMIT 1",),
-                ("SELECT 1 FROM scraper_grabs WHERE LOWER(info_hash) = ? LIMIT 1",),
-            )
-            for (sql,) in checks:
-                try:
-                    if conn.execute(sql, (release_id,)).fetchone():
-                        return True
-                except Exception:
-                    continue  # a table missing on an older install
-    except Exception as e:
-        logger.debug(f'[Repair] ownership lookup failed for {release_id!r}: {e}')
-        return False
-    finally:
-        conn.close()
-    return bool(rows_waiting_on(release_id))
+    entry.setdefault('info_hash', release_id)
+    return is_clydes(entry, index) or bool(rows_waiting_on(release_id))
 
 
 def logged_recently(broken_id: str, outcome: str, hours: int = _ONCE_A_DAY) -> bool:

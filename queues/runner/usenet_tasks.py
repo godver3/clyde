@@ -1425,9 +1425,10 @@ class UsenetTasks:
                 self._completed_rolling_window = window_key
 
     def task_repair_broken_files(self, triggered_by: str = 'scheduled'):
-        """Check usenet and debrid files on the mount and send the broken ones back
-        to Wanted. With a repair window set, the rolling repair scan does this
-        inside the window instead."""
+        """Check Clyde's usenet and debrid files on the mount that weren't checked this
+        week (never other apps' releases), then send the broken ones back to Wanted.
+        Runs in the background. With a repair window set, the rolling repair scan
+        does this inside the window instead."""
         if triggered_by == 'scheduled':
             if self._defer_scheduled_repair('task_repair_broken_files', 'Repair') or repair_window_configured():
                 return
@@ -1437,17 +1438,8 @@ class UsenetTasks:
             debrid_repair_engine.delete_ghost_health_records()
         except Exception as ghost_err:
             logging.warning(f'[DebridRepair] Ghost cleanup failed (continuing): {ghost_err}')
-        for label, engine in (('NZBRepair', repair_engine), ('DebridRepair', debrid_repair_engine)):
-            try:
-                # Check files not checked yet; the mount marks broken ones as it goes.
-                engine.trigger_health_scan(full=False, wait=True, timeout=300)
-            except Exception as scan_err:
-                logging.warning(f'[{label}] Health scan failed (repairing what is already known): {scan_err}')
-            try:
-                summary = engine.run_repair(triggered_by=triggered_by)
-                logging.info(f'[{label}] Repair complete: {summary}')
-            except Exception as e:
-                logging.error(f'[{label}] Repair error: {e}', exc_info=True)
+        if not repair_engine.start_check_pass(full=False, triggered_by=triggered_by):
+            logging.info('[RepairScan] A check of Clyde\'s files is already running')
 
     def task_sync_cli_mount_changes(self):
         """Poll cli_mount for entry changes and sync key fields into CLI media_items DB."""

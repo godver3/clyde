@@ -19,6 +19,7 @@ replacement's cleanup removes them.
 import logging
 import os
 import re
+import sys
 import time
 from time import time as wall_time
 from typing import NamedTuple, Optional
@@ -28,7 +29,7 @@ import requests
 from database.core import get_db_connection
 from utilities.settings import get_setting
 from utilities.repair import (
-    REPAIRABLE_STATES, activity_id, added_by_clyde, log_once, protocol_of, rows_waiting_on,
+    REPAIRABLE_STATES, activity_id, added_by_clyde, log_once, only_clydes, protocol_of, rows_waiting_on,
     send_broken_to_wanted,
 )
 
@@ -155,6 +156,8 @@ def fetch_broken_items(annotate_mount: bool = False) -> list:
     items = [e for e in items if (e.get('protocol') or '').lower() != 'torrent']
     if len(items) < before:
         logger.info(f'[NZBRepair] Skipped {before - len(items)} debrid torrent entries')
+    # Other apps' NZBs on the same mount are never Clyde's to repair.
+    items = only_clydes(items)
 
     if not annotate_mount or not items:
         return items
@@ -190,9 +193,12 @@ def _health_check_active(entry):
 
 
 def _scan_health_snapshot(client):
+    """Clyde's entries on the mount, keyed by (protocol, name). Other apps' releases
+    on the same debrid account or mount are never checked."""
     entries = client.list_repair_health(timeout=60, status='all')
     if entries is None:
         return None
+    entries = only_clydes(entries)
     return {
         ((entry.get('protocol') or '').lower(), _entry_name(entry)): entry
         for entry in entries if _entry_name(entry)
@@ -540,21 +546,105 @@ class RollingRepairScan:
         return complete
 
 
-def trigger_health_scan(full: bool = False, wait: bool = False, timeout: int = 300) -> bool:
-    """Trigger a health scan on the active provider.
-    full=True scans all files; full=False scans only unchecked files.
-    wait=True blocks until the scan completes."""
-    try:
-        return _client().trigger_health_scan(full=full, wait=wait, timeout=timeout)
-    except Exception as e:
-        logger.warning(f'[NZBRepair] trigger_health_scan error: {e}')
-        return False
+class _CheckPass(RollingRepairScan):
+    """RollingRepairScan outside the repair window (Run Health Scan, the repair
+    task): same one-at-a-time checks of Clyde's entries, no nightly history."""
 
+    @staticmethod
+    def _write_history(operation, *args):
+        return None
+
+
+# Partial passes skip entries Clyde checked this recently (the engine's own
+# "stale" age for its health runs).
+CHECK_PASS_STALE_SECONDS = 7 * 86400
+_check_pass_lock = _threading.Lock()
+_check_pass = {'thread': None, 'stop': None, 'full': False}
+
+
+def _check_pass_sources():
+    from usenet import debrid_repair_engine
+    from usenet.base import REPAIR_API, supports
+    sources = {}
+    for protocol, get_client in (('nzb', _client), ('torrent', debrid_repair_engine._client)):
+        try:
+            client = get_client()
+        except Exception as exc:
+            logger.debug('[RepairScan] No %s client: %s', protocol, exc)
+            continue
+        if client is not None and supports(client, REPAIR_API) and client.is_enabled():
+            sources[protocol] = (client, None)
+    return sources
+
+
+def run_check_pass(full: bool = False, should_continue=lambda: True) -> bool:
+    """Check Clyde's own mount entries one at a time (never other apps').
+    full: every entry; otherwise those Clyde hasn't checked in a week.
+    Returns True when every candidate was checked."""
+    sources = _check_pass_sources()
+    if not sources:
+        logger.info('[RepairScan] No mount with health checks is set up')
+        return False
+    cutoff = wall_time() if full else wall_time() - CHECK_PASS_STALE_SECONDS
+    logger.info('[RepairScan] %s check of Clyde\'s files started', 'Full' if full else 'Partial')
+    return _CheckPass().run(sources, should_continue, window_start=cutoff)
+
+
+def start_check_pass(full: bool = False, triggered_by: str = 'manual') -> bool:
+    """run_check_pass in the background, then repair what turned up broken.
+    False when a pass is already running."""
+    with _check_pass_lock:
+        if check_pass_running():
+            return False
+        stop = _threading.Event()
+
+        def work():
+            try:
+                run_check_pass(full, lambda: not stop.is_set())
+                if stop.is_set():
+                    return
+                from usenet import debrid_repair_engine
+                for engine in (sys.modules[__name__], debrid_repair_engine):
+                    try:
+                        logger.info('[RepairScan] After the check: %s',
+                                    engine.run_repair(triggered_by=triggered_by))
+                    except Exception as exc:
+                        logger.error('[RepairScan] Repair after the check failed: %s', exc, exc_info=True)
+            except Exception:
+                logger.exception('[RepairScan] Check pass failed')
+
+        thread = _threading.Thread(target=work, name='repair-check-pass', daemon=True)
+        _check_pass.update(thread=thread, stop=stop, full=full)
+        thread.start()
+        return True
+
+
+def check_pass_running() -> bool:
+    thread = _check_pass.get('thread')
+    return bool(thread and thread.is_alive())
+
+
+def stop_check_pass() -> bool:
+    stop = _check_pass.get('stop')
+    if stop is None or not check_pass_running():
+        return False
+    stop.set()
+    return True
 
 def get_health_summary() -> dict:
-    """Return health-state counts from the active provider."""
+    """Health-state counts for Clyde's usenet entries (unchecked ones as unknown).
+    Other apps' NZBs on the same mount aren't counted."""
     try:
-        return _client().get_health_summary()
+        entries = _client().list_repair_health(timeout=60, status='all')
+        if entries is None:
+            return {}
+        counts: dict = {}
+        for e in only_clydes(entries):
+            if (e.get('protocol') or '').lower() == 'torrent':
+                continue
+            st = (e.get('status') or 'unknown').lower()
+            counts[st] = counts.get(st, 0) + 1
+        return counts
     except Exception as e:
         logger.debug(f'[NZBRepair] get_health_summary error: {e}')
         return {}

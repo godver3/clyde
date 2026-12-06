@@ -715,7 +715,7 @@
             <div class="un-header">
                 <div>
                     <h1 class="un-title">Health &amp; Repair</h1>
-                    <p class="un-subtitle">A broken usenet or debrid file sends its item back to Wanted. The old file stays in the library until a replacement is collected.</p>
+                    <p class="un-subtitle">A broken usenet or debrid file sends its item back to Wanted. The old file stays in the library until a replacement is collected. Only Clyde's own releases are checked and counted; other apps' on the same debrid account or mount are left out.</p>
                 </div>
                 <div class="un-actions">
                     <div style="position:relative;display:inline-block">
@@ -724,8 +724,8 @@
                         </button>
                         <select id="rp-scan-select" onchange="if(this.value){repairsTriggerScan(this.value==='full');this.value=''}" style="position:absolute;top:0;right:0;height:100%;width:24px;opacity:0;cursor:pointer;border:none;background:none" aria-label="Scan type">
                             <option value=""></option>
-                            <option value="partial">Partial (unchecked only)</option>
-                            <option value="full">Full (all files)</option>
+                            <option value="partial">Partial (not checked this week)</option>
+                            <option value="full">Full (all of Clyde's files)</option>
                         </select>
                         <i class="fa-solid fa-chevron-down" id="rp-scan-chevron" style="position:absolute;right:8px;top:50%;transform:translateY(-50%);font-size:0.65rem;pointer-events:none;color:#aaa"></i>
                     </div>

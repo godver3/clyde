@@ -13,6 +13,14 @@ from usenet.builtin_client import BuiltinClient
 from usenet.climount_client import CliMountClient
 
 
+@pytest.fixture(autouse=True)
+def _every_entry_is_clydes(monkeypatch):
+    # These fake mounts list releases no test library has; ownership is tested in
+    # test_repair_send_to_wanted.py.
+    for module in (repair_engine, debrid_repair_engine):
+        monkeypatch.setattr(module, 'only_clydes', lambda entries: list(entries or []))
+
+
 @pytest.fixture
 def scan_db(monkeypatch, tmp_path):
     monkeypatch.setenv('USER_DB_CONTENT', str(tmp_path))
@@ -241,9 +249,8 @@ def test_scheduler_selects_legacy_or_rolling_scan(configured, monkeypatch):
     runner.paused_jobs_by_queue = set()
     # Legacy scan toggles are off: the rolling scan is its own switch.
     runner.enabled_tasks = {'task_rolling_repair_scan'}
-    legacy = Mock()
-    monkeypatch.setattr(repair_engine, 'trigger_health_scan', legacy)
-    monkeypatch.setattr(debrid_repair_engine, 'trigger_health_scan', Mock())
+    legacy = Mock(return_value=True)
+    monkeypatch.setattr(repair_engine, 'start_check_pass', legacy)
     monkeypatch.setattr(debrid_repair_engine, 'delete_ghost_health_records', Mock())
     monkeypatch.setattr(repair_engine, 'run_repair', Mock(return_value=dict.fromkeys(
         ('broken_found', 'matched', 'replaced', 'not_found', 'errors'), 0,
@@ -263,7 +270,7 @@ def test_scheduler_selects_legacy_or_rolling_scan(configured, monkeypatch):
     assert legacy.called is not configured
     assert scanner.run.called is configured
     if not configured:
-        debrid_cycle.assert_called_once_with(triggered_by='scheduled')  # from the merged task
+        legacy.assert_called_once_with(full=False, triggered_by='scheduled')  # Clyde-only check pass
     if configured:
         sources, window_open = scanner.run.call_args.args
         assert set(sources) == {'nzb', 'torrent'}

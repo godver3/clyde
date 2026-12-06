@@ -13,7 +13,6 @@ from routes.debrid_manager_routes import (
     debrid_manager_bp,
 )
 from routes.models import admin_or_admin_token_required
-from utilities.repair import added_by_clyde
 
 
 def _http_error(status):
@@ -58,8 +57,6 @@ def _broken_row(protocol, entry):
         'job_id': entry.get('job_id') or '',
         'is_ghost': entry.get('is_ghost') is True,
         'readd': protocol == 'debrid' and reason == 'missing_provider_link',
-        # Another app's release on the same account or mount: listed, never acted on.
-        'clydes': added_by_clyde(info_hash, protocol, entry),
     }
 
 
@@ -186,25 +183,24 @@ def repairs_progress():
 @debrid_manager_bp.route('/api/repairs/scan', methods=['POST'])
 @admin_or_admin_token_required
 def repairs_scan():
-    """Start a health scan on every mount. ?full=true checks every file, else only unchecked ones."""
+    """Check Clyde's files on the mounts now, one at a time (other apps' releases are
+    never checked). ?full=true checks every file, else those not checked this week."""
+    from usenet.repair_engine import start_check_pass
+    if not _engines():
+        return jsonify(success=False, error='No mount with health checks is set up')
     full = request.args.get('full', 'false').lower() in ('true', '1', 'yes')
-    started = []
-    for protocol, engine in _engines():
-        try:
-            if engine.trigger_health_scan(full=full):
-                started.append(protocol)
-        except Exception as e:
-            logging.warning(f'[Repairs] {protocol} scan failed to start: {e}')
-    kind = 'Full' if full else 'Partial'
-    if not started:
-        return jsonify(success=False, error='No mount accepted the scan')
-    return jsonify(success=True, message=f'{kind} health scan started ({", ".join(started)})')
+    if not start_check_pass(full=full):
+        return jsonify(success=False, error='A check is already running')
+    return jsonify(success=True, message=f'{"Full" if full else "Partial"} check of Clyde\'s files started')
 
 
 @debrid_manager_bp.route('/api/repairs/scan/status')
 def repairs_scan_status():
-    """Whether a mount health sweep is running."""
+    """Whether a check of Clyde's files (or a mount-wide health run) is running."""
     try:
+        from usenet.repair_engine import check_pass_running
+        if check_pass_running():
+            return jsonify(success=True, is_scanning=True)
         for _, engine in _engines():
             data = engine._client().get_repair_status()
             if not data:
@@ -222,9 +218,11 @@ def repairs_scan_status():
 @admin_or_admin_token_required
 def repairs_scan_stop():
     try:
+        from usenet.repair_engine import stop_check_pass
+        stopped = stop_check_pass()
         statuses = [engine._client().stop_repair() for _, engine in _engines()]
-        if any(s == 200 for s in statuses):
-            return jsonify(success=True, message='Health scan stop requested')
+        if stopped or any(s == 200 for s in statuses):
+            return jsonify(success=True, message='Check stop requested')
         return jsonify(success=False, error=_http_error(statuses[0] if statuses else None))
     except Exception as e:
         logging.error(f'[Repairs] stop scan error: {e}')

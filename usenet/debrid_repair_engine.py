@@ -21,7 +21,9 @@ import re
 import threading as _threading
 import time
 
-from utilities.repair import added_by_clyde, log_once, logged_recently, rows_waiting_on, send_broken_to_wanted
+from utilities.repair import (
+    added_by_clyde, log_once, logged_recently, only_clydes, rows_waiting_on, send_broken_to_wanted,
+)
 
 # A torrent is re-added to the debrid once; if it breaks again within this many
 # days, its items go back to Wanted instead (one torrent was re-added 1,157
@@ -101,11 +103,12 @@ def fetch_broken_items() -> list:
         entries = client.list_repair_health(timeout=60)
         if entries is None:
             return []
-        broken_torrent = [
+        # Other apps' torrents on the same debrid account are never Clyde's to repair.
+        broken_torrent = only_clydes([
             e for e in entries
             if (e.get('status') or '').lower() == 'broken'
             and (e.get('protocol') or '').lower() == 'torrent'
-        ]
+        ])
 
         # Tag ghosts via browse API — only entries that exist in the mount appear there
         try:
@@ -128,19 +131,16 @@ def fetch_broken_items() -> list:
 
 
 def get_health_summary() -> dict:
-    """Return health-state counts for torrent-protocol entries only."""
+    """Health-state counts for Clyde's torrent entries (unchecked ones as unknown)."""
     try:
         if not _backend_enabled():
             return {}
-        client = _client()
-        if hasattr(client, 'health_counts'):
-            # built-in mount: every debrid job, unchecked ones as unknown
-            return client.health_counts('debrid')
-        entries = client.list_repair_health(timeout=60)
+        entries = _client().list_repair_health(timeout=60, status='all')
         if entries is None:
             return {}
         counts: dict = {}
-        for e in entries:
+        # Clyde's torrents only: other apps' on the same account aren't counted.
+        for e in only_clydes(entries):
             if (e.get('protocol') or '').lower() != 'torrent':
                 continue
             st = (e.get('status') or 'unknown').lower()
@@ -149,21 +149,6 @@ def get_health_summary() -> dict:
     except Exception as e:
         logger.debug(f'[DebridRepair] get_health_summary error: {e}')
         return {}
-
-
-def trigger_health_scan(full: bool = False, wait: bool = False, timeout: int = 300) -> bool:
-    """POST to cli_mount /api/repair/run?protocol=torrent to scan torrent entries.
-    full=True scans all files; full=False (default) only scans unchecked files.
-    wait=True blocks until the scan completes (up to timeout seconds)."""
-    try:
-        if not _backend_enabled():
-            return False
-        return _client().run_health_scan('torrent', full=full, wait=wait, timeout=timeout,
-                                         log_label='Torrent')
-    except Exception as e:
-        logger.warning(f'[DebridRepair] trigger_health_scan error: {e}')
-        return False
-
 
 # ---------------------------------------------------------------------------
 # DB lookup — same strategies as usenet repair_engine lines 291-380

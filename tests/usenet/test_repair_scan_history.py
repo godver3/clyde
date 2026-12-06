@@ -8,7 +8,15 @@ import pytest
 
 import database  # noqa: F401 (preserve application import order)
 from database import repair_scan
-from usenet import repair_engine, repair_window
+from usenet import debrid_repair_engine, repair_engine, repair_window
+
+
+@pytest.fixture(autouse=True)
+def _every_entry_is_clydes(monkeypatch):
+    # These fake mounts list releases no test library has; ownership is tested in
+    # test_repair_send_to_wanted.py.
+    for module in (repair_engine, debrid_repair_engine):
+        monkeypatch.setattr(module, 'only_clydes', lambda entries: list(entries or []))
 
 
 @pytest.fixture(autouse=True)

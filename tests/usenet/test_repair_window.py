@@ -117,28 +117,21 @@ def test_scheduled_job_defers_before_scan_and_manual_runs(monkeypatch):
     runner._save_task_schedule = Mock()
     retry_at = datetime.now(timezone.utc) + timedelta(hours=1)
     monkeypatch.setattr('queues.runner.usenet_tasks.next_repair_window_opening', Mock(return_value=retry_at))
-    scans, repairs = {}, {}
-    for name in ('usenet.repair_engine', 'usenet.debrid_repair_engine'):
-        module = import_module(name)
-        scans[name], repairs[name] = Mock(), Mock(return_value={})
-        monkeypatch.setattr(module, 'trigger_health_scan', scans[name])
-        monkeypatch.setattr(module, 'run_repair', repairs[name])
+    check_pass = Mock(return_value=True)
+    monkeypatch.setattr(import_module('usenet.repair_engine'), 'start_check_pass', check_pass)
     cleanup = Mock(return_value={'deleted': 0})
     monkeypatch.setattr(import_module('usenet.debrid_repair_engine'), 'delete_ghost_health_records', cleanup)
 
     getattr(runner, task)()
-    for name in scans:
-        scans[name].assert_not_called()
-        repairs[name].assert_not_called()
+    check_pass.assert_not_called()
     cleanup.assert_not_called()
     runner.scheduler.get_job.return_value.modify.assert_called_once_with(next_run_time=retry_at)
     runner._save_task_schedule.assert_called_once_with(task, retry_at.timestamp())
 
     target, args, kwargs = runner._get_task_target(task, manual=True)
     target(*args, **kwargs)
-    for name in scans:
-        scans[name].assert_called_once_with(full=False, wait=True, timeout=300)
-        repairs[name].assert_called_once_with(triggered_by='manual')
+    # Checks only Clyde's files (in the background), then repairs.
+    check_pass.assert_called_once_with(full=False, triggered_by='manual')
     cleanup.assert_called_once()
 
 

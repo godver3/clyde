@@ -383,3 +383,73 @@ def test_other_apps_nzb_job_is_not_removed_from_the_mount(db, monkeypatch):
     summary = repair_engine._run_repair_inner(triggered_by='scheduled', broken_entries=[entry])
     assert deleted == []
     assert summary['not_clyde'] == 1
+
+
+def test_only_clydes_releases_are_scanned_counted_and_listed(db, monkeypatch):
+    """Built-in mount entries carry a hash/job id; cli_mount's healthy entries only
+    a folder name. Other apps' entries are left out of every list."""
+    from utilities import repair
+    db.add(**dict(TORRENT_ROW, debrid_folder_name='The.Office.S04.1080p', filled_by_torrent_id='K4SDSHEV34C46'))
+    db.add(**dict(NZB_ROW, filled_by_torrent_id='nzb:9c3e8489-job', debrid_folder_name='Breaking.Bad.S05.1080p',
+                  original_path_for_symlink='/mnt/__all__/Breaking.Bad.S05.REPACK/e14.mkv'))
+    idx = repair.clyde_release_index(refresh=True)
+    ours = [
+        {'protocol': 'torrent', 'entry_name': 'x', 'info_hash': '6643F623B8EF54D91BCC9A64A4C930CB9F46AB73'},
+        {'protocol': 'torrent', 'entry_name': 'x', 'job_id': 'rd-K4SDSHEV34C46'},   # built-in debrid job
+        {'protocol': 'nzb', 'entry_name': 'x', 'job_id': '9c3e8489-job'},
+        {'protocol': '', 'entry_name': 'The.Office.S04.1080p'},                      # cli_mount, name only
+        {'protocol': '', 'entry_name': 'Breaking.Bad.S05.REPACK'},                    # folder on the mount
+        {'protocol': 'torrent', 'entry_name': 'Pack', 'broken_files': [{'cli_debrid_id': 3}]},
+    ]
+    theirs = [
+        {'protocol': 'torrent', 'entry_name': 'Cops Seasons 1-10', 'info_hash': OTHER_HASH, 'job_id': 'rd-OTHER'},
+        {'protocol': 'nzb', 'entry_name': 'Sonarr.Grab.S01E01', 'job_id': 'someone-elses-job'},
+        {'protocol': '', 'entry_name': 'Friends.S05E01-24.1080p'},
+    ]
+    assert all(repair.is_clydes(e, idx) for e in ours)
+    assert not any(repair.is_clydes(e, idx) for e in theirs)
+    assert repair.only_clydes(ours + theirs) == ours
+
+
+def test_counts_and_scan_snapshot_leave_other_apps_out(db, monkeypatch):
+    from usenet import repair_engine, debrid_repair_engine
+    db.add(**dict(TORRENT_ROW, filled_by_torrent_id='K4SDSHEV34C46'))
+    db.add(**dict(NZB_ROW, filled_by_torrent_id='nzb:our-job'))
+    from utilities import repair
+    repair.clyde_release_index(refresh=True)
+    listing = [
+        {'protocol': 'nzb', 'entry_name': 'Ours.NZB', 'job_id': 'our-job', 'status': 'healthy'},
+        {'protocol': 'nzb', 'entry_name': 'Theirs.NZB', 'job_id': 'their-job', 'status': 'unknown'},
+        {'protocol': 'torrent', 'entry_name': 'Ours.T', 'job_id': 'rd-K4SDSHEV34C46', 'status': 'broken'},
+        {'protocol': 'torrent', 'entry_name': 'Theirs.T', 'info_hash': OTHER_HASH, 'status': 'broken'},
+        {'protocol': 'torrent', 'entry_name': 'Theirs.T2', 'info_hash': OTHER_HASH[:-1] + 'e', 'status': 'unknown'},
+    ]
+
+    class Client:
+        def list_repair_health(self, timeout=60, status=''):
+            return [dict(e) for e in listing]
+    monkeypatch.setattr(repair_engine, '_client', lambda: Client())
+    monkeypatch.setattr(debrid_repair_engine, '_client', lambda: Client())
+    monkeypatch.setattr(debrid_repair_engine, '_backend_enabled', lambda: True)
+    monkeypatch.setattr(debrid_repair_engine, '_mount_entry_names', lambda c: set())
+    assert repair_engine.get_health_summary() == {'healthy': 1}
+    assert debrid_repair_engine.get_health_summary() == {'broken': 1}
+    assert [e['entry_name'] for e in debrid_repair_engine.fetch_broken_items()] == ['Ours.T']
+    assert set(repair_engine._scan_health_snapshot(Client())) == {('nzb', 'Ours.NZB'), ('torrent', 'Ours.T')}
+
+
+def test_check_pass_checks_only_stale_entries_and_writes_no_nightly_history(db, monkeypatch):
+    from usenet import repair_engine
+    seen = {}
+
+    def fake_run(self, sources, window_open, *, window_start, between_checks=None):
+        seen.update(sources=set(sources), cutoff=window_start, history=self._write_history(lambda: 'row'))
+        return True
+    monkeypatch.setattr(repair_engine.RollingRepairScan, 'run', fake_run)
+    monkeypatch.setattr(repair_engine, '_check_pass_sources', lambda: {'nzb': (object(), None)})
+    import time
+    assert repair_engine.run_check_pass(full=False)
+    assert abs(seen['cutoff'] - (time.time() - repair_engine.CHECK_PASS_STALE_SECONDS)) < 5
+    assert seen['history'] is None
+    repair_engine.run_check_pass(full=True)
+    assert abs(seen['cutoff'] - time.time()) < 5
