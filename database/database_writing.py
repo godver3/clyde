@@ -689,6 +689,11 @@ def update_media_item(item_id: int, **kwargs):
         if 'state' in kwargs:
             old_state_row = conn.execute('SELECT state FROM media_items WHERE id = ?', (item_id,)).fetchone()
         conn.execute(query, params)
+        if old_state_row is not None and old_state_row['state'] != kwargs['state']:
+            # Same who/why as update_media_item_state (the symlink-mode collect writes here)
+            from .state_history import caller_reason, current_reason, set_reason
+            caller, reason = caller_reason(), current_reason()
+            set_reason(conn, item_id, kwargs['state'], f"{caller}: {reason}" if caller and reason else (reason or caller))
         conn.commit()
         if old_state_row is not None:
             updated_row = conn.execute('SELECT * FROM media_items WHERE id = ?', (item_id,)).fetchone()

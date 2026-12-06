@@ -111,3 +111,17 @@ def test_send_back_for_replacement_records_why(tmp_path, monkeypatch):
                        "ORDER BY id DESC LIMIT 1").fetchone()
     assert row['new_state'] == 'Wanted'
     assert row['reason'].endswith('repair: missing usenet articles')
+
+
+def test_generic_item_update_records_who_changed_the_state(tmp_path, monkeypatch):
+    # update_media_item is how the symlink-mode collect (local_library_scan) sets Collected
+    from database.database_writing import update_media_item
+    conn = _real_schema(tmp_path, monkeypatch)
+    conn.execute("INSERT INTO media_items (id, imdb_id, type, title, state, version) "
+                 "VALUES (8, 'tt1', 'movie', 'M', 'Checking', '1080p')")
+    conn.commit()
+    assert update_media_item(8, state='Collected')
+    row = conn.execute("SELECT new_state, reason FROM item_state_history WHERE item_id = 8 "
+                       "ORDER BY id DESC LIMIT 1").fetchone()
+    assert row['new_state'] == 'Collected'
+    assert row['reason'] and 'test_release_fields_reset' in row['reason']
