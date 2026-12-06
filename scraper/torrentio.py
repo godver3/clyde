@@ -7,6 +7,7 @@ from database.database_reading import get_imdb_aliases
 import time
 import random
 from http.client import RemoteDisconnected
+from scraper.http_refusal import refusal_status, pause_after_rate_limit, paused_seconds
 
 DEFAULT_OPTS = "sort=qualitysize|qualityfilter=480p,scr,cam"
 TORRENTIO_BASE_URL = "https://torrentio.strem.fun"
@@ -65,6 +66,10 @@ def construct_url(imdb_id: str, content_type: str, season: int = None, episode: 
 def fetch_data(url: str) -> Dict:
     max_retries = 4
     base_backoff_seconds = 0.5
+    wait = paused_seconds(url)
+    if wait:
+        logging.debug(f"Torrentio paused after a 429 ({wait:.0f}s left); skipping {url}")
+        return {}
     try:
         headers = {
             'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
@@ -89,6 +94,15 @@ def fetch_data(url: str) -> Dict:
                 logging.warning(f"Non-200 status ({response.status_code}) for URL {url}")
                 return {}
             except (api.exceptions.RequestException, RemoteDisconnected) as e:
+                # A 4xx is the server's answer, not a glitch: asking again
+                # within seconds will not change it, and repeating a 429 is
+                # how a public instance ends up banning the IP.
+                status = refusal_status(e)
+                if status is not None:
+                    if status == 429:
+                        pause_after_rate_limit(url, e.response, "Torrentio")
+                    logging.error(f"Error fetching data: {str(e)}")
+                    return {}
                 if attempt < max_retries - 1:
                     sleep_seconds = base_backoff_seconds * (2 ** attempt) + random.uniform(0, 0.25)
                     logging.warning(

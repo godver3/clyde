@@ -47,6 +47,11 @@ in a specific way:
     being added is not imported half-populated.
   * No media yet: a run that found zero video files does not use up an attempt;
     it is retried every run until PENDING_GIVE_UP_SECONDS after first_seen.
+  * Late files: for FOLLOW_UP_SECONDS after an import the folder's video files
+    are counted every FOLLOW_UP_INTERVAL_SECONDS; if more have appeared, the
+    folder is imported again (only the new files are added) or, in Direct
+    Mount, the media server is asked to scan it again. Without this a folder
+    that was still filling at import time stayed half-imported for good.
   * Partial imports stay retryable (only an error-free run is 'imported'), and
     the pipeline is asked to skip files already in media_items so retries do not
     duplicate rows.
@@ -94,8 +99,20 @@ RETRY_AFTER_SECONDS = 6 * 60 * 60
 GONE_GRACE_SECONDS = 7 * 24 * 60 * 60
 
 # A new folder must have been first seen this long ago (and on an earlier run)
-# before it is imported, so a torrent still being populated isn't half-imported.
-SETTLE_SECONDS = 10 * 60
+# before it is imported, so a folder still being populated isn't half-imported.
+# Debrid and usenet folders appear on the mount already complete or within
+# seconds, so two sightings a couple of minutes apart are enough; it was 10 min,
+# which held a DMM add back that long even with the task set to every 60s.
+SETTLE_SECONDS = 2 * 60
+
+# After an import, a folder is re-counted this often, for this long, so files
+# that land after the import are imported too (see _follow_up_imports). Capped
+# per run: each check walks one folder on the mount.
+FOLLOW_UP_SECONDS = 24 * 60 * 60
+FOLLOW_UP_INTERVAL_SECONDS = 15 * 60
+MAX_FOLLOW_UPS_PER_RUN = 25
+_FALLBACK_VIDEO_EXTENSIONS = frozenset({'.mkv', '.mp4', '.avi', '.mov', '.wmv', '.flv', '.webm',
+                                        '.mpeg', '.mpg', '.m4v'})
 
 # A folder with no media files yet is retried every run for this long.
 PENDING_GIVE_UP_SECONDS = 24 * 60 * 60
@@ -596,6 +613,97 @@ def request_stop() -> None:
     _STOP.set()
 
 
+def _count_media_files(path: str) -> Optional[int]:
+    """Video files under path, by the importer's own extension list. None when
+    the folder can't be walked (a mount hiccup is not "the files went")."""
+    try:
+        from routes.debug_routes.rclone_scan import _video_extensions_for
+        extensions = _video_extensions_for(path)
+    except Exception:
+        extensions = _FALLBACK_VIDEO_EXTENSIONS
+    count = 0
+    try:
+        for _root, _dirs, files in os.walk(path, onerror=_raise):
+            count += sum(1 for f in files if os.path.splitext(f)[1].lower() in extensions)
+    except OSError as e:
+        logging.debug(f"[ExternalScan] Could not count media files in '{path}': {e}")
+        return None
+    return count
+
+
+def _raise(error: OSError) -> None:
+    raise error
+
+
+def _start_follow_up(entry: Dict, count: Optional[int], now: float) -> None:
+    """Watch a just-imported folder for files that land after the import.
+    count is taken before the import ran: a file landing during the import is
+    then counted as new and imported on the next check (skip_known_paths makes
+    a repeat harmless), instead of being counted as done without an import."""
+    if count is None:
+        return
+    entry['media_count'] = count
+    entry['follow_up_until'] = now + FOLLOW_UP_SECONDS
+    entry['follow_up_at'] = now
+
+
+def _stop_follow_up(entry: Dict) -> None:
+    for k in ('media_count', 'follow_up_until', 'follow_up_at', 'follow_up_failures'):
+        entry.pop(k, None)
+
+
+def _follow_up_imports(follow_ups: List[Tuple[str, str, str]], state: Dict, plex_mode: bool,
+                       symlink_base_path: str, summary: Dict, now: float) -> bool:
+    """Import files that appeared in a folder after it was imported. Returns
+    True when state changed."""
+    dirty = False
+    for key, name, path in follow_ups[:MAX_FOLLOW_UPS_PER_RUN]:
+        entry = state[key]
+        entry['follow_up_at'] = now
+        dirty = True
+        count = _count_media_files(path)
+        if count is None:
+            continue
+        before = entry.get('media_count', 0)
+        if count <= before:
+            # Same, or files went (a repair replaced them): nothing new to add.
+            entry['media_count'] = count
+            continue
+
+        logging.info(f"[ExternalScan] '{name}' has {count - before} more media file(s) since it was "
+                     f"imported; importing them.")
+        ok = False
+        if plex_mode:
+            if _media_server_busy() or not _scan_due(path):
+                continue  # ask on the next interval; the count stays put
+            try:
+                ok = _request_media_server_scan(path, name) == 'accepted'
+            except Exception as e:
+                logging.error(f"[ExternalScan] Scan request failed for '{name}': {e}", exc_info=True)
+        else:
+            try:
+                progress = _run_import(name, path, symlink_base_path)
+                if progress.get('busy'):
+                    continue  # the webhook is on it; check again next interval
+                problems = any(progress.get(k, 0) for k in
+                               ('parser_errors', 'metadata_errors', 'db_errors', 'symlink_errors'))
+                ok = progress.get('status') != 'error' and not problems
+            except Exception as e:
+                logging.error(f"[ExternalScan] Import of new files in '{name}' failed: {e}", exc_info=True)
+
+        if ok:
+            entry['media_count'] = count
+            entry.pop('follow_up_failures', None)
+            summary['followed_up'] += 1
+            continue
+        failures = entry.get('follow_up_failures', 0) + 1
+        entry['follow_up_failures'] = failures
+        if failures >= MAX_ATTEMPTS:
+            logging.warning(f"[ExternalScan] Giving up on the new files in '{name}' after {failures} attempts.")
+            _stop_follow_up(entry)
+    return dirty
+
+
 def _run_import(name: str, scan_path: str, symlink_base_path: str, deferred: Optional[Dict] = None):
     """Run the pipeline; returns its progress dict. With `deferred` (bulk
     import), media-server scans and notifications are collected there."""
@@ -706,6 +814,7 @@ def scan_mount_for_external_adds(include_existing: bool = False) -> Dict:
         'pending': 0,
         'ours': 0,
         'given_up': 0,
+        'followed_up': 0,
         'stopped': False,
     }
     if not _SCAN_LOCK.acquire(blocking=False):
@@ -786,6 +895,7 @@ def _scan(summary: Dict, include_existing: bool = False) -> None:
     meta['last_run'] = now
 
     candidates = []  # (key, name, abs path)
+    follow_ups = []  # imported folders due a re-count for late files
     for root in _resolve_roots(mount_path):
         entries = _list_root(root, state)
         rm = _root_meta(meta, root)
@@ -867,6 +977,12 @@ def _scan(summary: Dict, include_existing: bool = False) -> None:
 
         for key, name, path in entries:
             entry = state.get(key)
+            if entry is not None and entry.get('follow_up_until'):
+                if now >= entry['follow_up_until']:
+                    _stop_follow_up(entry)
+                    dirty = True
+                elif now - entry.get('follow_up_at', 0) >= FOLLOW_UP_INTERVAL_SECONDS:
+                    follow_ups.append((key, name, path))
             if entry is not None and not _should_retry(entry, now):
                 continue
             candidates.append((key, name, path))
@@ -874,6 +990,9 @@ def _scan(summary: Dict, include_existing: bool = False) -> None:
     def finish():
         if dirty:
             _save_state(state)
+
+    if follow_ups and not include_existing:
+        dirty = _follow_up_imports(follow_ups, state, plex_mode, symlink_base_path, summary, now) or dirty
 
     if not candidates:
         finish()
@@ -974,6 +1093,7 @@ def _scan(summary: Dict, include_existing: bool = False) -> None:
                 summary['stopped'] = True
                 break
             logging.info(f"[ExternalScan] Requesting media server scan of external add: {scan_path}")
+            count_before = None if include_existing else _count_media_files(scan_path)
             try:
                 outcome = _request_media_server_scan(scan_path, name)
             except Exception as e:
@@ -983,6 +1103,8 @@ def _scan(summary: Dict, include_existing: bool = False) -> None:
                 entry['imported'] = True
                 entry['media_server_scan'] = now
                 summary['imported'] += 1
+                if not include_existing:
+                    _start_follow_up(entry, count_before, now)
                 logging.info(f"[ExternalScan] Media server accepted a scan of '{name}'; "
                              f"the Plex library sync (task_plex_full_scan, every 30 min) collects it.")
             elif outcome == 'no_library':
@@ -1002,6 +1124,7 @@ def _scan(summary: Dict, include_existing: bool = False) -> None:
 
         logging.info(f"[ExternalScan] Importing external add: {scan_path}")
         attempt_used = True
+        count_before = None if include_existing else _count_media_files(scan_path)
         try:
             progress = _run_import(name, scan_path, symlink_base_path, deferred)
             if progress.get('busy'):
@@ -1032,6 +1155,8 @@ def _scan(summary: Dict, include_existing: bool = False) -> None:
                 entry.pop('no_media', None)
                 entry['imported'] = True
                 summary['imported'] += 1
+                if not include_existing:
+                    _start_follow_up(entry, count_before, now)
                 logging.info(f"[ExternalScan] Imported '{name}' - {added} item(s) added, "
                              f"{symlinks} symlink(s) created.")
             else:

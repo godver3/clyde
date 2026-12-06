@@ -404,6 +404,124 @@ class TestImportingNewFolders(ExternalMountScanTestBase):
         self.assertTrue(state['Tracked.Show.S01']['tracked_existing'])
 
 
+class TestLateFiles(ExternalMountScanTestBase):
+    """Files that land in a folder after it was imported are imported too.
+    Before, an imported folder was never looked at again, so one that was
+    still filling at import time stayed half-imported in Symlinked mode."""
+
+    NAME = 'New.Show.S01'
+
+    def _file(self, name):
+        path = os.path.join(self.mount_dir.name, self.NAME, name)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        open(path, 'w').close()
+
+    def _imported(self):
+        self._mkfolder('Old.Show.S01')
+        self._run_scan()  # baseline
+        self._file('New.Show.S01E01.mkv')
+        self._file('New.Show.S01E01.nfo')
+        self.import_result = {'items_added_to_db': 1, 'symlinks_created': 1, 'media_files_found': 1}
+        self._run_settled(self.NAME)
+        self.assertEqual(len(self.import_calls), 1)
+        self.import_calls.clear()
+
+    def _due(self, **changes):
+        state = self._state()
+        state[self.NAME]['follow_up_at'] = 0
+        state[self.NAME].update(changes)
+        self._write_state(state)
+
+    def test_import_records_the_media_count(self):
+        self._imported()
+        entry = self._state()[self.NAME]
+        self.assertEqual(entry['media_count'], 1)  # the .nfo is not media
+        self.assertGreater(entry['follow_up_until'], time.time() + ems.FOLLOW_UP_SECONDS - 60)
+
+    def test_new_file_after_import_is_imported(self):
+        self._imported()
+        self._file('Sub/New.Show.S01E02.mkv')
+        self._due()
+        summary = self._run_scan()
+        self.assertEqual(len(self.import_calls), 1)
+        self.assertTrue(self.import_calls[0].endswith(self.NAME))
+        self.assertTrue(self.import_kwargs[-1]['skip_known_paths'])
+        self.assertEqual(summary['followed_up'], 1)
+        self.assertEqual(self._state()[self.NAME]['media_count'], 2)
+        # Counted: the next check has nothing new.
+        self._due()
+        self._run_scan()
+        self.assertEqual(len(self.import_calls), 1)
+
+    def test_no_new_files_means_no_import(self):
+        self._imported()
+        self._due()
+        self._run_scan()
+        self.assertEqual(self.import_calls, [])
+        self.assertGreater(self._state()[self.NAME]['follow_up_at'], 0)
+
+    def test_not_rechecked_before_the_interval(self):
+        self._imported()
+        self._file('New.Show.S01E02.mkv')
+        self._run_scan()
+        self.assertEqual(self.import_calls, [])
+
+    def test_window_ends(self):
+        self._imported()
+        self._file('New.Show.S01E02.mkv')
+        self._due(follow_up_until=time.time() - 1)
+        self._run_scan()
+        self.assertEqual(self.import_calls, [])
+        entry = self._state()[self.NAME]
+        self.assertNotIn('follow_up_until', entry)
+        self.assertNotIn('media_count', entry)
+        self.assertTrue(entry['imported'])
+
+    def test_file_landing_during_the_import_is_not_lost(self):
+        self._mkfolder('Old.Show.S01')
+        self._run_scan()
+        self._file('New.Show.S01E01.mkv')
+        self.import_result = {'items_added_to_db': 1, 'symlinks_created': 1, 'media_files_found': 1}
+        self._run_scan()
+        self._age(self.NAME)
+        self.import_hook = lambda path: self._file('New.Show.S01E02.mkv')
+        self._run_scan()
+        self.import_hook = lambda path: None
+        self.assertEqual(self._state()[self.NAME]['media_count'], 1)
+        self._due()
+        self._run_scan()
+        self.assertEqual(len(self.import_calls), 2)
+
+    def test_failing_follow_up_gives_up(self):
+        self._imported()
+        self._file('New.Show.S01E02.mkv')
+        self.import_result = {'items_added_to_db': 0, 'metadata_errors': 1, 'media_files_found': 1}
+        for _ in range(ems.MAX_ATTEMPTS):
+            self._due()
+            self._run_scan()
+        self.assertEqual(len(self.import_calls), ems.MAX_ATTEMPTS)
+        self.assertNotIn('follow_up_until', self._state()[self.NAME])
+        self._run_scan()
+        self.assertEqual(len(self.import_calls), ems.MAX_ATTEMPTS)
+
+    def test_folder_that_cannot_be_walked_keeps_its_count(self):
+        self._imported()
+        self._due()
+        with patch.object(ems, '_count_media_files', return_value=None):
+            self._run_scan()
+        self.assertEqual(self.import_calls, [])
+        self.assertEqual(self._state()[self.NAME]['media_count'], 1)
+
+    def test_bulk_import_does_not_follow_up(self):
+        self._file('New.Show.S01E01.mkv')
+        self.import_result = {'items_added_to_db': 1, 'symlinks_created': 1, 'media_files_found': 1}
+        with patch.object(ems, 'get_setting',
+                          side_effect=_settings_for(self.mount_dir.name, self.symlink_dir.name, 'Symlinked/Local')):
+            ems.scan_mount_for_external_adds(include_existing=True)
+        self.assertTrue(self._state()[self.NAME]['imported'])
+        self.assertNotIn('follow_up_until', self._state()[self.NAME])
+
+
 class TestPruning(ExternalMountScanTestBase):
     def test_removed_folder_is_pruned_from_state(self):
         # A second, persistent folder keeps the mount non-empty after removing
@@ -602,6 +720,16 @@ class TestHardening(ExternalMountScanTestBase):
         self._run_scan()
         self.assertEqual(self.import_calls, [])
         self._age('New.Show.S01')
+        self._run_scan()
+        self.assertEqual(len(self.import_calls), 1)
+
+    def test_new_folder_imports_a_few_minutes_after_first_sight(self):
+        # A DMM add with the task on a short interval: seen, seen again three
+        # minutes later, imported then (not after ten).
+        self._baselined()
+        self._mkfolder('Dmm.Movie.2024.1080p')
+        self._run_scan()
+        self._age('Dmm.Movie.2024.1080p', seconds=3 * 60)
         self._run_scan()
         self.assertEqual(len(self.import_calls), 1)
 
@@ -1109,6 +1237,32 @@ class TestDirectMountScan(ExternalMountScanTestBase):
             summary = ems.scan_mount_for_external_adds()
         self.assertIn('library sync', summary['skipped_reason'])
         self.assertEqual(self.scan_calls, [])
+
+    def test_late_file_asks_for_another_scan(self):
+        self._mkfolder('Old.Show.S01')
+        self._run_scan()
+        folder = os.path.join(self.mount_dir.name, 'New.Show.S01')
+        os.makedirs(folder)
+        open(os.path.join(folder, 'New.Show.S01E01.mkv'), 'w').close()
+        self._run_settled('New.Show.S01')
+        self.assertEqual(len(self.scan_calls), 1)
+        open(os.path.join(folder, 'New.Show.S01E02.mkv'), 'w').close()
+        state = self._state()
+        state['New.Show.S01']['follow_up_at'] = 0
+        self._write_state(state)
+        self.due = False  # scanned moments ago by something else: wait
+        self._run_scan()
+        self.assertEqual(len(self.scan_calls), 1)
+        self.due = True
+        self._run_scan()  # checked moments ago: waits for the interval
+        self.assertEqual(len(self.scan_calls), 1)
+        state = self._state()
+        state['New.Show.S01']['follow_up_at'] = 0
+        self._write_state(state)
+        summary = self._run_scan()
+        self.assertEqual(len(self.scan_calls), 2)
+        self.assertEqual(summary['followed_up'], 1)
+        self.assertEqual(self._state()['New.Show.S01']['media_count'], 2)
 
     def test_new_folder_requests_scan_and_is_marked_imported(self):
         summary = self._new_settled('New.Show.S01')

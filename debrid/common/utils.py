@@ -1,3 +1,4 @@
+import functools
 import logging
 import os
 import re
@@ -93,9 +94,35 @@ def release_identity_has_episode_marker(*identity_fields: Optional[str]) -> bool
     checking a single field misses that.
     """
     for field in identity_fields:
-        if field and _SEASON_PACK_EPISODE_RE.search(field):
+        if field and (_SEASON_PACK_EPISODE_RE.search(field) or _names_single_episode(field)):
             return True
     return False
+
+
+# Numbers PTT reads as an episode in a pack's name: "S01.REPACK2" comes back as
+# episode 2, and "Part 2" (a cour pack, "Bleach TYBW Part 2") as episode 2 too.
+_NOT_EPISODE_NUMBER_RE = re.compile(
+    r"(?i)\b(?:(repack|proper|rerip|real)[\s._-]?\d+|part[\s._-]*\d+(?:[\s._+&-]+(?:and[\s._-]+)?\d+)*)\b")
+
+
+@functools.lru_cache(maxsize=4096)
+def _names_single_episode(field: str) -> bool:
+    """True if PTT reads one or two episode numbers in a name without SxxExx:
+    anime's "[DB]Show - 01 (...)", "Show.E02", "Show - Ep 05". Without this
+    such a single episode counted as a season pack, and the NZB health check
+    pulled the whole season onto episode 1's job (godver3/clyde#639). A batch
+    ("Show - 01-24", "Season 2 [01-12]") parses as many episodes and stays a pack.
+    REPACK2/PROPER2 and "Part N" numbers are dropped first: PTT reads them as
+    an episode, which turned "Show.S01.REPACK2" and cour packs into singles.
+    """
+    try:
+        from PTT import parse_title
+        name = os.path.basename(field.replace('\\', '/'))
+        name = _NOT_EPISODE_NUMBER_RE.sub(lambda m: m.group(1) or ' ', name)
+        episodes = parse_title(name).get('episodes') or []
+    except Exception:
+        return False
+    return 0 < len(episodes) <= 2
 
 
 def is_likely_season_pack(*identity_fields: Optional[str]) -> bool:

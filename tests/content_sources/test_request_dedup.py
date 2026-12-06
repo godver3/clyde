@@ -181,6 +181,46 @@ class TestSingleFlightGuardConcurrency(unittest.TestCase):
         self.assertIs(waiter_result['leader'], leader_object)
         self.assertEqual(waiter_value, leader_object)
 
+    def test_waiter_copy_is_not_the_object_the_leader_edits(self):
+        """The leader edits its result in place (scraper_manager's setdefault)
+        while a waiter copies it; the waiter now copies a snapshot taken
+        before the leader returned."""
+        guard = SingleFlightGuard()
+        guard.call('key-a', lambda: [{'title': 'Example'}], copy_fn=copy.deepcopy)
+        with guard._lock:
+            stored = guard._results['key-a'][1]
+        leader_list = [{'title': 'Example'}]
+        guard2 = SingleFlightGuard()
+        out = guard2.call('key-b', lambda: leader_list, copy_fn=copy.deepcopy)
+        out[0]['scraper_type'] = 'Torrentio'
+        with guard2._lock:
+            snapshot = guard2._results['key-b'][1]
+        self.assertIsNot(snapshot, leader_list)
+        self.assertNotIn('scraper_type', snapshot[0])
+        self.assertEqual(stored, [{'title': 'Example'}])
+
+    def test_on_wait_timeout_replaces_running_fn_again(self):
+        guard = SingleFlightGuard()
+        started = threading.Event()
+        release = threading.Event()
+        calls = []
+
+        def slow():
+            calls.append(1)
+            started.set()
+            release.wait(timeout=5)
+            return ['late']
+
+        t = threading.Thread(target=lambda: guard.call('k', slow))
+        t.start()
+        self.assertTrue(started.wait(timeout=5))
+        try:
+            self.assertEqual(guard.call('k', slow, wait_timeout=0.05, on_wait_timeout=lambda: []), [])
+            self.assertEqual(len(calls), 1)
+        finally:
+            release.set()
+            t.join(timeout=5)
+
     def test_leader_exception_lets_waiter_fall_back_instead_of_hanging(self):
         guard = SingleFlightGuard()
         started = threading.Event()

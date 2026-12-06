@@ -46,6 +46,7 @@ class SingleFlightGuard:
         fn: Callable[[], Any],
         wait_timeout: Optional[float] = None,
         copy_fn: Optional[Callable[[Any], Any]] = None,
+        on_wait_timeout: Optional[Callable[[], Any]] = None,
     ) -> Any:
         """
         Run fn() for this key, or wait for and reuse a concurrent caller's
@@ -54,7 +55,14 @@ class SingleFlightGuard:
         copy_fn, if given, is applied to a result handed to a *waiter* (not
         to the leader's own return value) — use it when fn() returns a
         mutable object that downstream code modifies in place, so a waiter
-        never shares mutable state with the leader or other waiters.
+        never shares mutable state with the leader or other waiters. The
+        copy waiters start from is taken before the leader returns, so the
+        leader editing its own result can't race a waiter's copy.
+
+        on_wait_timeout, if given, is what a waiter returns when the leader
+        is still running after wait_timeout, instead of running fn() itself
+        (a host slow enough to time out the waiter should not be asked again
+        by every waiter).
         """
         with self._lock:
             now = time.monotonic()
@@ -70,20 +78,23 @@ class SingleFlightGuard:
         if am_leader:
             try:
                 result = fn()
+                shared = copy_fn(result) if copy_fn else result
                 with self._lock:
-                    self._results[key] = (time.monotonic(), result)
+                    self._results[key] = (time.monotonic(), shared)
                 return result
             finally:
                 with self._lock:
                     self._inflight.pop(key, None)
                 event.set()
 
-        event.wait(timeout=wait_timeout)
+        finished = event.wait(timeout=wait_timeout)
         with self._lock:
             entry = self._results.get(key)
         if entry is not None:
             value = entry[1]
             return copy_fn(value) if copy_fn else value
+        if not finished and on_wait_timeout is not None:
+            return on_wait_timeout()
         # The leader's call errored before storing a result, or we timed out
         # waiting for it — fall back to doing the work ourselves rather than
         # returning nothing.
