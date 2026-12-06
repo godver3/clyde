@@ -129,6 +129,33 @@ def test_group_gets_tvdb_ids_once_and_keeps_them(battery):
     assert lookup.call_count == 1
 
 
+def test_episode_tmdb_has_no_tvdb_id_for_is_not_asked_every_hour(battery):
+    """A special TMDB has no TVDB ID for was looked up again on every hourly
+    mapping rebuild; the answer "none" is now kept (30 days) like a found ID."""
+    from cli_battery.app import tmdb_episode_groups as groups
+    order = 'tmdb_group:abc'
+    calls = []
+
+    def fake_get(path):
+        calls.append(path)
+        return {'tvdb_id': 311257} if path.endswith('/episode/1/external_ids') else {'tvdb_id': None}
+
+    with mock.patch('cli_battery.app.direct_api.DirectAPI.get_show_metadata', return_value=({'ids': {'tmdb': 13916}}, 'battery')), \
+            mock.patch.object(groups, '_get', side_effect=fake_get):
+        assert eo.fill_group_tvdb_ids('tt1', order, _group()) == 1
+        assert len(calls) == 2
+        # Hourly refetch (no IDs, no notes): the stored ID and the "none" note both come back
+        refetched = _group()
+        eo.save_ordering('tt1', order, refetched)
+        assert refetched[1]['episodes'][1]['tvdb_id'] == '311257'
+        assert groups.recently_checked(refetched[1]['episodes'][2])
+        assert eo.fill_group_tvdb_ids('tt1', order, refetched) == 0
+        assert eo.fill_group_tvdb_ids('tt1', order, eo.stored_ordering('tt1', order)[0]) == 0
+    assert len(calls) == 2
+    stale = {groups.NO_TVDB_ID_KEY: '2000-01-01'}
+    assert not groups.recently_checked(stale)
+
+
 def test_only_tmdb_groups_with_tvdb_aired_numbering_are_looked_up(battery):
     with mock.patch('cli_battery.app.tmdb_episode_groups.add_tvdb_ids') as lookup:
         assert eo.fill_group_tvdb_ids('tt1', 'tvdb:dvd', _group()) == 0

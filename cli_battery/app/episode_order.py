@@ -80,6 +80,7 @@ def _fetch_seasons_for_order(imdb_id: str, order: Optional[str]) -> Optional[dic
 # episode. Raw sqlite3 on purpose: fetches run inside battery's thread-scoped
 # SQLAlchemy session, and a nested managed_session() would close it.
 
+NO_TVDB_ID_KEY = 'tvdb_id_none_checked'   # same key as tmdb_episode_groups.NO_TVDB_ID_KEY
 STORED_ORDER_MAX_AGE = timedelta(hours=1)   # as fresh as the in-memory caches before it
 _WRITE_TIMEOUT = 5
 
@@ -112,7 +113,7 @@ def save_ordering(imdb_id: str, order: Optional[str], seasons: dict) -> bool:
         return False
     key = ordering_key(order)
     now = _utcnow().isoformat(sep=' ')
-    known_tvdb = _stored_tvdb_ids(imdb_id, key)
+    known_tvdb, known_none = _stored_tvdb_ids(imdb_id, key)
     rows = []
     for s_num, s_data in seasons.items():
         try:
@@ -132,6 +133,9 @@ def save_ordering(imdb_id: str, order: Optional[str], seasons: dict) -> bool:
                 # Looked up once (fill_group_tvdb_ids); a refetched group doesn't carry it.
                 # Set on the caller's copy too, so a fresh fetch comes back with it.
                 ep['tvdb_id'] = known_tvdb[_id_text(ep.get('tmdb_id'))]
+            elif not ep.get('tvdb_id') and known_none.get(_id_text(ep.get('tmdb_id'))):
+                # TMDB had no TVDB ID for it when last asked: keep that note too
+                ep.setdefault(NO_TVDB_ID_KEY, known_none[_id_text(ep.get('tmdb_id'))])
             rows.append((imdb_id, key, s_num, e_num, _id_text(ep.get('tvdb_id')), _id_text(ep.get('tmdb_id')),
                          json.dumps(ep, default=str), now))
     if not rows:
@@ -159,21 +163,33 @@ def save_ordering(imdb_id: str, order: Optional[str], seasons: dict) -> bool:
         conn.close()
 
 
-def _stored_tvdb_ids(imdb_id: str, key: str) -> dict:
-    """TMDB episode ID -> TVDB episode ID already stored for one order."""
+def _stored_tvdb_ids(imdb_id: str, key: str) -> Tuple[dict, dict]:
+    """For one stored order: (TMDB episode ID -> TVDB episode ID, TMDB episode ID ->
+    date TMDB last said it has no TVDB ID for it)."""
     path = _battery_db_path()
     if not os.path.exists(path):
-        return {}
+        return {}, {}
     try:
         conn = sqlite3.connect(f'file:{quote(path)}?mode=ro', uri=True, timeout=10)
     except sqlite3.Error:
-        return {}
+        return {}, {}
     try:
-        return dict(conn.execute(
-            'SELECT tmdb_id, tvdb_id FROM episode_orderings WHERE imdb_id = ? AND ordering = ? '
-            'AND tmdb_id IS NOT NULL AND tvdb_id IS NOT NULL', (imdb_id, key)).fetchall())
+        known, none = {}, {}
+        for tmdb_id, tvdb_id, data in conn.execute(
+                'SELECT tmdb_id, tvdb_id, data FROM episode_orderings WHERE imdb_id = ? AND ordering = ? '
+                'AND tmdb_id IS NOT NULL', (imdb_id, key)):
+            if tvdb_id:
+                known[tmdb_id] = tvdb_id
+            elif data and NO_TVDB_ID_KEY in data:
+                try:
+                    checked = json.loads(data).get(NO_TVDB_ID_KEY)
+                except (TypeError, ValueError, AttributeError):
+                    checked = None
+                if checked:
+                    none[tmdb_id] = checked
+        return known, none
     except sqlite3.Error:
-        return {}
+        return {}, {}
     finally:
         conn.close()
 
@@ -190,9 +206,12 @@ def fill_group_tvdb_ids(imdb_id: str, order: Optional[str], seasons: Optional[di
     from . import tvdb_client
     if not tvdb_client.is_available():
         return 0   # aired numbering is TMDB's own then: no TVDB IDs to join on
+    from .tmdb_episode_groups import recently_checked
+    # Episodes TMDB said it has no TVDB ID for (save_ordering keeps that note) are
+    # asked again only after a while, not on every hourly rebuild
     positions = [(s, e) for s, data in seasons.items() if isinstance(data, dict)
                  for e, ep in (data.get('episodes') or {}).items()
-                 if isinstance(ep, dict) and not ep.get('tvdb_id')]
+                 if isinstance(ep, dict) and not ep.get('tvdb_id') and not recently_checked(ep)]
     if not positions:
         return 0
     try:
@@ -206,8 +225,12 @@ def fill_group_tvdb_ids(imdb_id: str, order: Optional[str], seasons: Optional[di
     except Exception as e:
         logger.warning(f"TVDB ID lookup for {imdb_id}'s episode group failed: {e}")
         return 0
-    if added:
+    noted = sum(1 for s_num, e_num in positions
+                if NO_TVDB_ID_KEY in (((seasons.get(s_num) or {}).get('episodes') or {}).get(e_num) or {}))
+    if added or noted:
+        # Also when only "TMDB has none" notes are new, so they stick
         save_ordering(imdb_id, order, seasons)
+    if added:
         logger.info(f"Episode group {order} for {imdb_id}: added TVDB IDs to {added} of {len(positions)} episodes")
     return added
 
