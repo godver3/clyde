@@ -70,7 +70,8 @@ _SECTION_RULES = {
         'include_content_source_in_nzb_naming', 'disable_nzb_season_packs', 'ffprobe_all_nzbs'}},
     'File Management': {'group': 'library', 'only': {
         'symlink_organize_by_type', 'symlink_organize_by_resolution',
-        'symlink_organize_by_version', 'symlink_folder_order'}},
+        'symlink_organize_by_version', 'symlink_folder_order',
+        'separate_versions_as_editions'}},
     'Debug': {'group': 'library', 'only': {
         'symlink_movie_template', 'symlink_episode_template', 'filename_filter_out_list',
         'enable_separate_anime_folders', 'enable_separate_documentary_folders',

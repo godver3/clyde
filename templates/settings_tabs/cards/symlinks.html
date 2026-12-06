@@ -88,6 +88,13 @@
                    {% if settings.get('File Management', {}).get('symlink_organize_by_version') %}checked{% endif %}>
             <p class="settings-description">Organize symlinked files by version (e.g., Remux, WEB-DL) before media type folders. This is a new setting that will be used by symlink_folder_order.</p>
         </div>
+        <div class="settings-form-group">
+            <label for="additional-separate_versions_as_editions" class="settings-title">Separate Versions As Plex Editions:</label>
+            <input type="checkbox" id="additional-separate_versions_as_editions" name="File Management.separate_versions_as_editions"
+                   data-section="File Management" data-key="separate_versions_as_editions"
+                   {% if settings.get('File Management', {}).get('separate_versions_as_editions') %}checked{% endif %}>
+            <p class="settings-description">Movies only. When a second version of a movie you already have is collected (e.g. 4K next to 1080p), its file name gets a Plex edition tag like <code>{edition-4k}</code>, so Plex lists it as its own movie instead of stacking it under the first copy, and overlays badge each one by its own quality. The version collected first keeps its name. Needs Plex Pass.</p>
+        </div>
 
         <div class="settings-form-group">
             <label for="symlink-folder-order-list" class="settings-title">Symlink Folder Order:</label>

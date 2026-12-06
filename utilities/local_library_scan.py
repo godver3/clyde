@@ -520,6 +520,66 @@ def truncate_path_components(
     return sanitized
 
 
+def get_movie_edition_tag(item: Dict[str, Any]) -> str:
+    """Return ' {edition-<version>}' when this movie file should be its own Plex item.
+
+    With File Management > separate_versions_as_editions on, a movie version that
+    arrives after another version of the same movie was already collected gets a
+    Plex edition tag in its file name, so Plex lists it as a separate movie (and
+    overlays can badge each one) instead of stacking it under the first copy.
+
+    The first-collected version never gets a tag. "First" uses
+    COALESCE(original_collected_at, collected_at), which upgrades never move, so
+    recomputing either version's path later (upgrade, repair, verify) gives the
+    same name it got the first time.
+    """
+    try:
+        if not get_setting('File Management', 'separate_versions_as_editions', False):
+            return ''
+        if (item.get('type') or 'movie') != 'movie':
+            return ''
+        version = (item.get('version') or '').strip('*').strip()
+        label = re.sub(r'[{}]', '', version).strip()
+        imdb_id = item.get('imdb_id') or ''
+        tmdb_id = str(item.get('tmdb_id') or '')
+        if not label or not (imdb_id or tmdb_id):
+            return ''
+
+        from database.core import get_db_connection
+        conn = get_db_connection()
+        try:
+            item_id = item.get('id')
+            mine = None
+            if item_id:
+                row = conn.execute(
+                    "SELECT COALESCE(original_collected_at, collected_at) AS first FROM media_items WHERE id = ?",
+                    (item_id,)).fetchone()
+                mine = row['first'] if row else None
+            rows = conn.execute(
+                "SELECT id, version, COALESCE(original_collected_at, collected_at) AS first "
+                "FROM media_items WHERE type = 'movie' "
+                "AND ((? != '' AND imdb_id = ?) OR (? != '' AND CAST(tmdb_id AS TEXT) = ?)) "
+                "AND state IN ('Collected', 'Upgrading') AND id != ?",
+                (imdb_id, imdb_id, tmdb_id, tmdb_id, item_id or -1)).fetchall()
+        finally:
+            conn.close()
+
+        for row in rows:
+            other_version = (row['version'] or '').strip('*').strip()
+            if other_version == version or not row['first']:
+                continue
+            # Another version was collected before this one (or this one isn't yet).
+            if (not mine or row['first'] < mine
+                    or (row['first'] == mine and item_id and row['id'] < item_id)):
+                logging.info(f"[SymlinkPath] '{item.get('title')}' {version} joins already-collected "
+                             f"{other_version}: naming it as Plex edition '{label}'")
+                return f" {{edition-{label}}}"
+        return ''
+    except Exception as e:
+        logging.warning(f"[SymlinkPath] Edition check failed for item {item.get('id')}: {e}")
+        return ''
+
+
 def get_symlink_path(item: Dict[str, Any], original_file: str, skip_jikan_lookup: bool = False,
                      symlink_root: Optional[str] = None) -> str:
     """Get the full path for the symlink based on settings and metadata.
@@ -937,7 +997,9 @@ def get_symlink_path(item: Dict[str, Any], original_file: str, skip_jikan_lookup
         logging.debug(f"[SymlinkPath] Using template: '{template}'")
         logging.debug(f"[SymlinkPath] Template variables: {template_vars}")
         
-        final_filename = "" 
+        final_filename = ""
+        # Plex edition tag goes right before the extension, so truncation counts it.
+        filename_suffix = (get_movie_edition_tag(item) if media_type == 'movie' else '') + extension
 
         for i, part_template_segment in enumerate(path_parts_from_template):
             formatted_part = part_template_segment.format(**template_vars)
@@ -952,7 +1014,7 @@ def get_symlink_path(item: Dict[str, Any], original_file: str, skip_jikan_lookup
                     template_vars=template_vars,
                     base_path=final_symlinked_path_root,
                     directory_parts=parts,
-                    extension=extension,
+                    extension=filename_suffix,
                     max_path_length=max_path_length
                 )
             else: # This is a directory part from the template

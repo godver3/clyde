@@ -219,6 +219,11 @@ SECTIONS = {
             "description": "Defines the customizable order of organizational folders for symlinks. Use a comma-separated list containing 'type', 'version', and 'resolution' in your desired order (e.g., 'version,type,resolution'). The individual 'Organize by X' toggles still control if a specific folder component is included in the path.",
             "default": "type,version,resolution"
         },
+        "separate_versions_as_editions": {
+            "type": "boolean",
+            "description": "Symlink mode, movies only: when a second version of a movie you already have is collected (e.g. 4K next to 1080p), name its file with a Plex edition tag like {edition-4k} so Plex lists it as its own movie instead of stacking it under the first copy. Overlays then badge each one by its own quality. The version collected first keeps its name. Plex editions need Plex Pass.",
+            "default": False
+        },
         "scan_mount_for_external_adds": {
             "type": "boolean",
             "description": "Periodically scan the original files path for content added outside Clyde (e.g. via DMM or the debrid provider's own UI) and import it - symlink it and trigger a media server scan (Direct Mount: ask the media server to scan the new folder so its library sync collects it, using the Plex mounted file location). Use this when your mount provider has no library-update webhook (Decypharr, plain rclone); zurg users already get this via its on_library_update hook. The first run records existing mount content as a baseline without importing it; the \"Import what's already on the mount\" button below imports that too.",
