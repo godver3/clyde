@@ -22,7 +22,8 @@ from urllib.parse import quote_plus, urlsplit
 
 from database.database_reading import get_imdb_aliases
 from routes.api_tracker import api
-from scraper.http_refusal import pause_after_rate_limit, paused_seconds
+from scraper.http_refusal import (pause_after_rate_limit, paused_seconds, record_refusal,
+                                   tracked_fetch, note_failure)
 
 MAX_RETRIES = 4
 BASE_BACKOFF_SECONDS = 0.5
@@ -153,6 +154,7 @@ def _sleep_backoff(attempt: int) -> float:
     return BASE_BACKOFF_SECONDS * (2 ** attempt) + random.uniform(0, 0.25)
 
 
+@tracked_fetch
 def fetch_data(url: str) -> Dict:
     """GET a Comet JSON endpoint with the same retry/backoff as torrentio.
 
@@ -164,7 +166,7 @@ def fetch_data(url: str) -> Dict:
     safe = redact_url(url)
     wait = paused_seconds(url)
     if wait:
-        logging.debug(f"Comet: paused after a 429 ({wait:.0f}s left); skipping {safe}")
+        logging.debug(f"Comet: host paused (rate limited or blocked, {wait:.0f}s left); skipping {safe}")
         return {}
     for attempt in range(MAX_RETRIES):
         last = attempt == MAX_RETRIES - 1
@@ -191,6 +193,7 @@ def fetch_data(url: str) -> Dict:
                 time.sleep(wait)
                 continue
             if status in (401, 403):
+                record_refusal(url, status, "Comet")
                 logging.error(f"Comet: HTTP {status} from {safe} - the instance rejected the request (private instance or wrong config?)")
             elif status == 404:
                 logging.error(f"Comet: HTTP 404 from {safe} - check the URL points at a Comet instance (or its manifest.json)")
@@ -420,6 +423,7 @@ def _fetch_streams(url: str, instance: str) -> Optional[List[Any]]:
         notices = _notices(streams)
         real = [s for s in streams if isinstance(s, dict) and not _is_notice(s)]
         if notices and not real:
+            note_failure()  # Comet's own status message, not an answer to keep
             text = ' | '.join(notices)
             if 'Scraping in progress' in text and attempt < BUSY_RETRIES:
                 logging.info(f"Comet {instance}: scrape in progress, retrying in {BUSY_WAIT_SECONDS:.0f}s")
@@ -472,7 +476,9 @@ def scrape_comet_instance(instance: str, settings: Dict[str, Any], imdb_id: str,
         return unique_results
     except CometError as e:
         logging.error(f"Comet {instance}: {e}")
+        note_failure()
         return []
     except Exception as e:
         logging.error(f"Error in scrape_comet_instance for {instance}: {str(e)}", exc_info=True)
+        note_failure()
         return []

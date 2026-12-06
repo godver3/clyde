@@ -232,9 +232,12 @@ def run_scrape():
         
         logging.debug(f"[run_scrape_route] Calling scrape for original settings, title '{title}'.")
         # Run first scrape with current settings
-        original_results, original_filtered_out_results = scrape(
-            imdb_id, tmdb_id, title, year, media_type, version, season, episode, multi, genres, skip_cache_check
-        )
+        # Fresh addon answers for a person's test; the adjusted run below reuses them.
+        from scraper.scraper_manager import fresh_id_answers
+        with fresh_id_answers():
+            original_results, original_filtered_out_results = scrape(
+                imdb_id, tmdb_id, title, year, media_type, version, season, episode, multi, genres, skip_cache_check
+            )
         logging.debug(f"[run_scrape_route] Original scrape returned: passed={len(original_results)}, filtered_out={len(original_filtered_out_results if original_filtered_out_results else [])}")
 
         # Update version settings with modified settings

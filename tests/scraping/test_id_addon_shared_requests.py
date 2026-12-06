@@ -117,8 +117,8 @@ class IdAddonSharedRequestTests(unittest.TestCase):
         fake = mock.Mock(return_value=[{'title': 'x', 'info_hash': 'd' * 40}])
         _call(fake)
         key = next(iter(sm._id_result_cache))
-        ts, res = sm._id_result_cache[key]
-        sm._id_result_cache[key] = (ts - sm._ID_RESULT_TTL_SECONDS - 1, res)
+        ts, ttl, res = sm._id_result_cache[key]
+        sm._id_result_cache[key] = (ts - ttl - 1, ttl, res)
         _call(fake)
         self.assertEqual(fake.call_count, 2)
 

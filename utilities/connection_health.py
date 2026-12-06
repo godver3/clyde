@@ -135,6 +135,38 @@ def _ensure_started():
         _thread.start()
 
 
+def _with_live_blocks(items):
+    """Scrapers are re-checked every 6 h, but a scraper whose host blocked us
+    (or rate limits us) is down now: show that from scraper/http_refusal's
+    state, which costs no request. A lifted block shows on the next check."""
+    try:
+        from scraper.http_refusal import blocked_status, describe_block, scraper_url
+        from utilities.settings import get_setting
+        scrapers = get_setting('Scrapers') or {}
+    except Exception:
+        return items
+    live = {}
+    for sid, cfg in scrapers.items():
+        if not isinstance(cfg, dict) or not cfg.get('enabled'):
+            continue
+        stype = cfg.get('type') or sid
+        try:
+            status = blocked_status(scraper_url(stype, cfg))
+        except Exception:
+            status = None
+        if status:
+            live[f'{stype} ({sid})'] = describe_block(status)
+    if not live:
+        return items
+    out = []
+    for item in items:
+        if item['name'] in live:
+            item = {**item, 'connected': False, 'error': live.pop(item['name'])}
+        out.append(item)
+    out.extend({'name': name, 'connected': False, 'error': error} for name, error in live.items())
+    return out
+
+
 def summary():
     """What the tile shows: counts, what's down, and when it was last checked."""
     _ensure_started()
@@ -143,6 +175,7 @@ def summary():
         checked = 'system' in _checked_at
         last = max(_checked_at.values()) if _checked_at else None
         checking = bool(_running)
+    items = _with_live_blocks(items)
     down = [{'name': i['name'], 'error': i['error']} for i in items if not i['connected']]
     return {
         'checked': checked,

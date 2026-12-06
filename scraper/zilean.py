@@ -3,6 +3,9 @@ import logging
 from typing import List, Dict, Any
 from urllib.parse import urlencode
 
+from scraper.http_refusal import (refusal_status, pause_after_rate_limit, paused_seconds,
+                                   record_refusal, record_success)
+
 # Timeout for API requests in seconds
 TIMEOUT = 10
 
@@ -35,10 +38,16 @@ def scrape_zilean_instance(instance: str, settings: Dict[str, Any], imdb_id: str
     encoded_params = urlencode(params)
     full_url = f"{search_endpoint}?{encoded_params}"
     
+    wait = paused_seconds(full_url)
+    if wait:
+        logging.debug(f"Zilean {instance}: host paused (rate limited or blocked, {wait:.0f}s left); skipping")
+        return []
+
     try:
         response = api.get(full_url, headers={'accept': 'application/json'}, timeout=TIMEOUT)
         
         if response.status_code == 200:
+            record_success(full_url)
             try:
                 data = response.json()
                 return parse_zilean_results(data, instance)
@@ -49,6 +58,15 @@ def scrape_zilean_instance(instance: str, settings: Dict[str, Any], imdb_id: str
             logging.error(f"Zilean API error for {instance}: Status code {response.status_code}")
             return []
     except api.exceptions.RequestException as e:
+        status = refusal_status(e)
+        if status is not None:
+            # A refusal is the server's answer: no traceback, and a 403
+            # streak / 429 pauses the host (scraper/http_refusal.py).
+            if status == 429:
+                pause_after_rate_limit(full_url, e.response, "Zilean")
+            record_refusal(full_url, status, "Zilean")
+            logging.error(f"Zilean {instance}: HTTP {status} from the instance")
+            return []
         logging.error(f"Error in scrape_zilean_instance for {instance}: {str(e)}", exc_info=True)
         return []
 
