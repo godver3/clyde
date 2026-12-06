@@ -73,3 +73,25 @@ def test_every_fresh_scrape_reset_clears_the_release_once():
             columns = [c.split('=')[0].strip() for c in set_clause.split(',') if '=' in c]
             assert not set(columns) & set(RELEASE_FIELDS), f"{path}: sets a release field CLEAR_RELEASE_SQL clears"
             assert len(columns) == len(set(columns)), f"{path}: a column set twice"
+
+
+def test_replacement_reset_clears_the_release_and_remembers_it(tmp_path, monkeypatch):
+    """move_to_wanted_for_replacement (repairs, Replace, Plex reported issues):
+    every release field cleared, the old release kept in replaced_files and
+    its magnet in excluded_release_id for the next scrape."""
+    import json
+    conn = _real_schema(tmp_path, monkeypatch)
+    values = {f: f'old-{f}' for f in RELEASE_FIELDS}
+    conn.execute(
+        f"INSERT INTO media_items (id, imdb_id, title, type, state, version, collected_at, {', '.join(values)}) "
+        f"VALUES (1, 'tt1', 'Movie', 'movie', 'Collected', '1080p*', '2026-01-01', {', '.join('?' * len(values))})",
+        list(values.values()))
+    from database.database_writing import move_to_wanted_for_replacement
+    assert move_to_wanted_for_replacement(conn.cursor(), 'id = ?', [1]) == 1
+    row = conn.execute('SELECT * FROM media_items WHERE id = 1').fetchone()
+    assert row['state'] == 'Wanted' and row['version'] == '1080p'
+    assert all(row[f] is None for f in RELEASE_FIELDS), {f: row[f] for f in RELEASE_FIELDS if row[f] is not None}
+    assert row['excluded_release_id'] == 'old-filled_by_magnet'
+    saved = json.loads(row['replaced_files'])
+    assert saved[0]['filled_by_torrent_id'] == 'old-filled_by_torrent_id'
+    assert saved[0]['debrid_folder_name'] == 'old-debrid_folder_name'

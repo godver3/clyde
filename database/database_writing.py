@@ -67,16 +67,10 @@ def move_to_wanted_for_replacement(cursor, where_sql, params):
     cursor.execute(
         f"""UPDATE media_items
             SET state = 'Wanted',
-                filled_by_file = NULL,
-                filled_by_title = NULL,
-                filled_by_magnet = NULL,
-                filled_by_torrent_id = NULL,
-                {RESET_COLLECTION_STATE_SQL},
+                {CLEAR_RELEASE_SQL},
                 last_updated = ?,
                 disable_not_wanted_check = FALSE,
-                excluded_release_id = filled_by_magnet,
-                location_on_disk = NULL,
-                original_path_for_symlink = NULL,
+                excluded_release_id = filled_by_magnet,  -- SET reads the old row: the magnet being cleared
                 original_scraped_torrent_title = NULL,
                 upgrading_from = NULL,
                 version = TRIM(version, '*'),
