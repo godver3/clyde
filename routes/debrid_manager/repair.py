@@ -56,7 +56,7 @@ def _broken_row(protocol, entry):
         'broken_count': entry.get('broken_count') or len(files) or (broken_files if isinstance(broken_files, int) else 0),
         'job_id': entry.get('job_id') or '',
         'is_ghost': entry.get('is_ghost') is True,
-        'readd': protocol == 'debrid' and reason == 'missing_provider_link',
+        'readd': protocol == 'debrid' and reason in ('missing_provider_link', 'hoster_unavailable'),
     }
 
 

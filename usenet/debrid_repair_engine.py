@@ -8,7 +8,9 @@ Repair workflow:
   1. Fetch broken torrent entries from the mount's /api/repair/health
      (protocol=torrent, status=broken)
   2. failure_reason == 'missing_provider_link': re-add the same torrent to the
-     debrid once (REINSERT_ONCE_DAYS). If it breaks again, step 3.
+     debrid once (REINSERT_ONCE_DAYS). If it breaks again, every item on it goes
+     back. 'hoster_unavailable': the same one re-add first, but only for files a
+     library item plays; if it breaks again, only those items go back.
   3. Otherwise send only the flagged file's item back to Wanted
      (utilities.repair.send_broken_to_wanted). The torrent, symlink and
      media-server entry stay until a replacement is collected.
@@ -29,6 +31,8 @@ from utilities.repair import (
 # days, its items go back to Wanted instead (one torrent was re-added 1,157
 # times in two months before this limit).
 REINSERT_ONCE_DAYS = 7
+# Broken files whose items get one re-add of the same torrent before going to Wanted.
+READD_FIRST_REASONS = {'hoster_unavailable'}
 
 logger = logging.getLogger(__name__)
 
@@ -515,6 +519,18 @@ def reinsert_entry(entry_name: str, info_hash: str, force: bool = False, broken_
             db_items = []
 
         db_item = next((i for i in db_items if not _is_orphan_entry(i, info_hash)), {})
+        return _readd_torrent(entry_name, info_hash, db_item)
+    except Exception as e:
+        logger.error(f'[DebridRepair] reinsert_entry error for {entry_name!r}: {e}')
+        return {'outcome': 'error', 'message': str(e)}
+
+
+def _readd_torrent(entry_name: str, info_hash: str, db_item: dict) -> dict:
+    """Add the same torrent to the debrid account again and resync the mount. Nothing
+    in the library changes: every episode on the torrent gets its files back."""
+    try:
+        from database.nzb_repair_activity import log_repair_activity
+        db_item = db_item or {}
 
         # Re-add to the enabled debrid provider directly
         from debrid import get_debrid_provider
@@ -658,7 +674,7 @@ def reinsert_entry(entry_name: str, info_hash: str, force: bool = False, broken_
         msg = 'Already on RD, sync triggered' if already_existed else f'Re-inserted (new_id={new_id})'
         return {'outcome': outcome, 'success': True, 'message': msg}
     except Exception as e:
-        logger.error(f'[DebridRepair] reinsert_entry error for {entry_name!r}: {e}')
+        logger.error(f'[DebridRepair] re-add error for {entry_name!r}: {e}')
         return {'outcome': 'error', 'message': str(e)}
 
 
@@ -1035,7 +1051,7 @@ def _handle_unused_files(entry_name: str, info_hash: str, job_id: str, broken_fi
 # ---------------------------------------------------------------------------
 
 def replace_entry(entry_name: str, info_hash: str, broken_files=None, job_id: str = '',
-                  whole_torrent: bool = False) -> dict:
+                  whole_torrent: bool = False, readd_first: bool = False) -> dict:
     """
     Send the item(s) that play the broken file(s) of a torrent back to Wanted.
 
@@ -1044,6 +1060,9 @@ def replace_entry(entry_name: str, info_hash: str, broken_files=None, job_id: st
     collected. A torrent no live item plays is removed when nothing else uses it.
     whole_torrent: the torrent itself is gone from the debrid (its link went
     missing again after a re-add), so every item on it goes back.
+    readd_first: before sending anything back, add the same torrent to the debrid
+    again, once per REINSERT_ONCE_DAYS (a hoster_unavailable file often returns).
+    Only when a library item plays a broken file; the rest of the pack is untouched.
     """
     try:
         from database.nzb_repair_activity import log_repair_activity
@@ -1206,6 +1225,19 @@ def replace_entry(entry_name: str, info_hash: str, broken_files=None, job_id: st
                 'torrent_deleted': False,
             }
 
+        if readd_first and info_hash:
+            readd_id = f'debrid:{info_hash}'
+            if logged_recently(readd_id, 'reinserted', hours=1):
+                # The mount rechecks a re-added torrent within minutes; until then its
+                # old broken record is still listed.
+                return {'outcome': 'waiting', 'message': 'Re-added within the hour; waiting for the mount to recheck it'}
+            if not logged_recently(readd_id, 'reinserted', hours=REINSERT_ONCE_DAYS * 24):
+                logger.info(f'[DebridRepair] {entry_name!r}: re-adding the torrent before sending '
+                            f'{len(repairable)} item(s) back to Wanted')
+                return _readd_torrent(entry_name, info_hash, repairable[0])
+            logger.info(f'[DebridRepair] {entry_name!r} was re-added already and broke again — '
+                        f'sending only its broken item(s) back to Wanted')
+
         reason = (broken_files[0].get('reason') or broken_files[0].get('failure_reason')
                   if broken_files else '') or 'reported broken'
         # The torrent, symlink and media-server entry stay until a replacement is
@@ -1237,6 +1269,8 @@ def run_repair(triggered_by: str = 'scheduled') -> dict:
     """
     Full repair cycle for broken torrent entries.
     - missing_provider_link → reinsert_entry (re-add the same torrent, once)
+    - hoster_unavailable → one re-add of the same torrent first, then the broken
+      file's item back to Wanted if it breaks again within REINSERT_ONCE_DAYS
     - Other reasons → replace_entry (send the broken file's item back to Wanted)
     """
     if not _repair_lock.acquire(blocking=False):
@@ -1284,10 +1318,13 @@ def run_repair(triggered_by: str = 'scheduled') -> dict:
                 if failure_reason == 'missing_provider_link':
                     result = reinsert_entry(entry_name, info_hash, broken_files=broken_files)
                 else:
+                    # An unavailable hoster file often comes back when the torrent is
+                    # added again: try that once before sending the episode back.
                     result = replace_entry(
                         entry_name, info_hash,
                         broken_files=broken_files,
                         job_id=entry.get('job_id') or '',
+                        readd_first=failure_reason in READD_FIRST_REASONS,
                     )
                 outcome = result.get('outcome', 'error')
                 if outcome == 'unused_file':

@@ -238,6 +238,54 @@ class TestReplaceEntrySendsToWanted(_EngineStubs):
         self.assertEqual([k['outcome'] for k in self.logged], ['ambiguous'])
 
 
+class TestHosterUnavailableReaddsFirst(_EngineStubs):
+    FLAGGED = [{'file_name': 'S04E01 Fun Run Part 1 (Extended Cut).mkv', 'cli_debrid_id': 23651,
+                'reason': 'hoster_unavailable'}]
+
+    def setUp(self):
+        super().setUp()
+        self.readds = []
+        self.stub('_readd_torrent', lambda name, h, item: self.readds.append(item['id']) or {'outcome': 'reinserted'})
+        self.rows = [_ep(23794, 9, 23), _ep(23651, 4, 1), _ep(23600, 2, 1)]
+
+    def test_first_break_re_adds_the_torrent_and_sends_nothing_back(self):
+        result = eng.replace_entry(PACK, HASH, broken_files=self.FLAGGED, readd_first=True)
+        self.assertEqual(result['outcome'], 'reinserted')
+        self.assertEqual(self.readds, [23651])
+        self.assertEqual(self.sent, [])
+
+    def test_still_listed_right_after_a_re_add_waits(self):
+        self.recent = {('reinserted', 1), ('reinserted', eng.REINSERT_ONCE_DAYS * 24)}
+        self.assertEqual(eng.replace_entry(PACK, HASH, broken_files=self.FLAGGED, readd_first=True)['outcome'],
+                         'waiting')
+        self.assertEqual((self.readds, self.sent), ([], []))
+
+    def test_broken_again_this_week_sends_only_the_broken_episode(self):
+        self.recent = {('reinserted', eng.REINSERT_ONCE_DAYS * 24)}
+        result = eng.replace_entry(PACK, HASH, broken_files=self.FLAGGED, readd_first=True)
+        self.assertEqual(result['outcome'], 'sent_to_wanted')
+        self.assertEqual([[r['id'] for r in rows] for rows, _ in self.sent], [[23651]])
+        self.assertEqual(self.readds, [])
+
+    def test_a_leftover_nobody_plays_is_not_re_added(self):
+        self.rows = []
+        files = [{'file_name': 'x.mkv', 'reason': 'hoster_unavailable'}]
+        result = eng.replace_entry('Ted.Lasso.S01.1080p', HASH, broken_files=files, readd_first=True)
+        self.assertEqual(result['outcome'], 'not_found')
+        self.assertEqual(self.readds, [])
+
+    def test_run_repair_re_adds_first_only_for_hoster_unavailable(self):
+        calls = []
+        self.stub('replace_entry', lambda *a, **k: calls.append(k['readd_first']) or {'outcome': 'reinserted'})
+        self.stub('fetch_broken_items', lambda: [
+            {'entry_name': 'A', 'info_hash': HASH, 'failure_reason': 'hoster_unavailable'},
+            {'entry_name': 'B', 'info_hash': HASH, 'failure_reason': 'media_probe_failed'},
+        ])
+        self.stub('time', types.SimpleNamespace(sleep=lambda s: None))
+        eng.run_repair()
+        self.assertEqual(calls, [True, False])
+
+
 class TestReinsertOnce(_EngineStubs):
     def test_torrent_re_added_this_week_goes_to_wanted_instead(self):
         self.recent = {('reinserted', eng.REINSERT_ONCE_DAYS * 24)}
