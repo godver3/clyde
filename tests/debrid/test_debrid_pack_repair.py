@@ -210,6 +210,17 @@ class TestReplaceEntrySendsToWanted(_EngineStubs):
         self.assertEqual(seen, [set()])  # the junk row still counts as using the torrent
         self.assertEqual(self.sent, [])
 
+    def test_second_copy_whose_item_plays_another_torrent_is_a_leftover(self):
+        # Live box: "The.Westies.S01.1080p (2)" is still registered to item 27969, which
+        # plays a different torrent; the copy is left on the mount, nothing is sent back.
+        self.rows = []
+        other = _ep(27969, 1, 1, magnet='magnet:?xt=urn:btih:059f977b66da1df1e93f5ad1ce2764d8dd05ca3e')
+        self.stub('_fetch_media_item', lambda item_id: other if item_id == 27969 else None)
+        result = eng.replace_entry('The.Westies.S01.1080p (2)', HASH,
+                                   broken_files=[{'file_name': 'The.Westies.S01E01.1080p.mkv', 'cli_debrid_id': 27969}])
+        self.assertEqual(result['outcome'], 'not_found')
+        self.assertEqual((self.sent, self.deleted), ([], []))
+
     def test_double_episode_file_sends_both_episodes(self):
         e1, e2, e3 = _ep(1, 1, 1), _ep(2, 1, 2), _ep(3, 1, 3)
         e1['filled_by_file'] = e2['filled_by_file'] = 'Show.S01E01E02.mkv'

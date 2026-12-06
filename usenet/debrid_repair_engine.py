@@ -900,13 +900,16 @@ def _file_played_anywhere(conn, base: str, info_hash: str) -> bool:
     """A live row that may sit on this torrent (no magnet recorded, or one
     naming this hash) plays a file with this name (recorded file, real symlink
     source or original name). Rows whose magnet names another torrent or an
-    NZB play their own copy, even under the same file name."""
+    NZB (by magnet or by job id) play their own copy, even under the same file name."""
     esc = base.replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_')
     return conn.execute(
         f"SELECT 1 FROM media_items WHERE state IN {_LIVE_STATES!r} AND ("
         "lower(filled_by_file) = ? OR lower(original_filename) = ? "
         "OR lower(original_path_for_symlink) LIKE ? ESCAPE '\\') "
-        "AND (filled_by_magnet IS NULL OR filled_by_magnet = '' OR lower(filled_by_magnet) LIKE ?) LIMIT 1",
+        "AND (filled_by_magnet IS NULL OR filled_by_magnet = '' OR lower(filled_by_magnet) LIKE ?) "
+        # An NZB row has no magnet but plays its own copy (it may still carry the pack
+        # file's name from before it was replaced).
+        "AND COALESCE(filled_by_torrent_id, '') NOT LIKE 'nzb:%' LIMIT 1",
         (base, base, f'%/{esc}', f'%{info_hash.lower()}%'),
     ).fetchone() is not None
 
@@ -1064,7 +1067,17 @@ def replace_entry(entry_name: str, info_hash: str, broken_files=None, job_id: st
                 return done
 
         db_items = _find_db_items_by_entry_name(entry_name, info_hash)
-        if not db_items and not any(isinstance(b, dict) and b.get('cli_debrid_id') for b in broken_files or []):
+        def _registered_rows_play_this():
+            # The mount still links a copy (e.g. "Name (2)") to items that have
+            # since been collected from another torrent: that copy is a leftover.
+            for b in broken_files or []:
+                cli_id = _as_int(b.get('cli_debrid_id')) if isinstance(b, dict) else None
+                row = _fetch_media_item(cli_id) if cli_id is not None else None
+                if row and _magnet_allows(row.get('filled_by_magnet'), info_hash):
+                    return True
+            return False
+
+        if not db_items and not _registered_rows_play_this():
             # No library item, live or not, matches (and the mount names none): another
             # app's torrent, or one of Clyde's whose items all moved on. Only listed here.
             other = _not_clydes(entry_name, info_hash, broken_files)

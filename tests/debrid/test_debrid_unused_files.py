@@ -49,8 +49,9 @@ class _DB:
         conn = sqlite3.connect(self.path)
         conn.execute("CREATE TABLE media_items (id INTEGER PRIMARY KEY, state TEXT, season_number INT, "
                      "episode_number INT, filled_by_magnet TEXT, filled_by_file TEXT, original_filename TEXT, "
-                     "original_path_for_symlink TEXT)")
-        conn.executemany("INSERT INTO media_items VALUES (?,?,?,?,?,?,?,?)", rows)
+                     "original_path_for_symlink TEXT, filled_by_torrent_id TEXT)")
+        conn.executemany("INSERT INTO media_items VALUES (?,?,?,?,?,?,?,?,?)",
+                         [tuple(r) + (None,) * (9 - len(r)) for r in rows])
         conn.commit()
         conn.close()
 
@@ -121,6 +122,14 @@ class TestSplitUnused(unittest.TestCase):
         # Live box: S22E01 plays from an NZB whose recorded name matches this pack's file.
         rows = [_row(1, 5, 1, S05E01),
                 (2, 'Collected', 22, 1, 'https://indexer/getnzb/abc', S22E01, S22E01, '/mnt/__all__/nzb/other.mkv')]
+        unused, rest = self.split(rows, _broken(S22E01))
+        self.assertEqual((len(unused), rest), (1, []))
+
+    def test_nzb_row_still_carrying_the_pack_file_name_does_not_block(self):
+        # Live box: Supernatural S01E07 was replaced by an NZB; its row keeps the pack
+        # file's name in original_filename but has no magnet (NZB rows never do).
+        rows = [_row(1, 5, 1, S05E01),
+                (2, 'Collected', 22, 1, None, 'other.mkv', S22E01, '/mnt/__all__/nzb/other.mkv', 'nzb:job')]
         unused, rest = self.split(rows, _broken(S22E01))
         self.assertEqual((len(unused), rest), (1, []))
 
