@@ -94,8 +94,11 @@ RETRY_AFTER_SECONDS = 6 * 60 * 60
 GONE_GRACE_SECONDS = 7 * 24 * 60 * 60
 
 # A new folder must have been first seen this long ago (and on an earlier run)
-# before it is imported, so a torrent still being populated isn't half-imported.
-SETTLE_SECONDS = 10 * 60
+# before it is imported, so a folder still being populated isn't half-imported.
+# Debrid and usenet folders appear on the mount already complete or within
+# seconds, so two sightings a couple of minutes apart are enough; it was 10 min,
+# which held a DMM add back that long even with the task set to every 60s.
+SETTLE_SECONDS = 2 * 60
 
 # A folder with no media files yet is retried every run for this long.
 PENDING_GIVE_UP_SECONDS = 24 * 60 * 60
