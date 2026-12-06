@@ -1,0 +1,50 @@
+{
+  "why": "The default 1080p version takes 1080p only.",
+  "item": {
+    "imdb_id": "tt0816692",
+    "tmdb_id": "1",
+    "title": "Interstellar",
+    "year": 2014,
+    "type": "movie",
+    "genres": [
+      "Drama"
+    ]
+  },
+  "metadata": {
+    "title": "Interstellar",
+    "year": 2014,
+    "runtime": 169
+  },
+  "releases": [
+    {
+      "title": "Interstellar.2014.1080p.BluRay.x264-SPARKS",
+      "size": 12,
+      "seeders": 50
+    },
+    {
+      "title": "Interstellar.2014.2160p.UHD.BluRay.x265.HDR-TERMiNAL",
+      "size": 50,
+      "seeders": 50
+    },
+    {
+      "title": "Interstellar.2014.720p.BluRay.x264-SPARKS",
+      "size": 6,
+      "seeders": 50
+    },
+    {
+      "title": "Interstellar.2014.480p.DVDRip.XviD-GRP",
+      "size": 1.4,
+      "seeders": 50
+    }
+  ],
+  "expect": {
+    "accepted": [
+      "Interstellar.2014.1080p.BluRay.x264-SPARKS"
+    ],
+    "rejected": {
+      "Interstellar.2014.2160p.UHD.BluRay.x265.HDR-TERMiNAL": "Resolution mismatch",
+      "Interstellar.2014.720p.BluRay.x264-SPARKS": "Resolution mismatch",
+      "Interstellar.2014.480p.DVDRip.XviD-GRP": "Resolution mismatch"
+    }
+  }
+}

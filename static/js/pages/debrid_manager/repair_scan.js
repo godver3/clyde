@@ -1,5 +1,5 @@
 // Page script for templates/debrid_manager.html.
-// ── NIGHTLY REPAIR SCAN HISTORY (shared by Usenet and Debrid Repair tabs) ──
+// ── NIGHTLY REPAIR SCAN HISTORY (Repairs tab) ──
 (function () {
     'use strict';
 
@@ -134,8 +134,10 @@
         const pagination = root.querySelector('[data-rs="pagination"]');
         if (!container) return;
 
-        const protoKey = root.getAttribute('data-rs-root') === 'torrent' ? 'torrent' : 'nzb';
-        const protoLabel = protoKey === 'torrent' ? 'torrent' : 'NZB';
+        // 'all' (the Repairs tab) shows usenet and debrid under each total.
+        const rootKind = root.getAttribute('data-rs-root');
+        const protoKeys = rootKind === 'all' ? ['nzb', 'torrent'] : [rootKind === 'torrent' ? 'torrent' : 'nzb'];
+        const protoLabels = {nzb: 'usenet', torrent: 'debrid'};
 
         if (!runs || runs.length === 0) {
             container.innerHTML = '<p style="color:var(--text-secondary,#666);padding:14px 0;margin:0">No nightly scan has run yet.</p>';
@@ -171,30 +173,32 @@
             const resultBadge = `<span class="rs-badge ${meta.cls}"${badgeTip}>${_rsEsc(meta.label)}</span>`;
 
             const bp = (r.by_protocol && typeof r.by_protocol === 'object') ? r.by_protocol : {};
-            const pStats = (bp[protoKey] && typeof bp[protoKey] === 'object') ? bp[protoKey] : null;
+            const pStats = protoKeys
+                .map(k => [k, (bp[k] && typeof bp[k] === 'object') ? bp[k] : null])
+                .filter(([, v]) => v);
             const nzbStats = (bp.nzb && typeof bp.nzb === 'object') ? bp.nzb : null;
             const torStats = (bp.torrent && typeof bp.torrent === 'object') ? bp.torrent : null;
 
             const tipParts = [];
             if (r.total != null) tipParts.push(`Total listed: ${Number(r.total || 0).toLocaleString()}`);
             if (nzbStats) {
-                tipParts.push(`NZB: ${Number(nzbStats.checked || 0).toLocaleString()} checked, ${Number(nzbStats.broken || 0).toLocaleString()} broken`);
+                tipParts.push(`Usenet: ${Number(nzbStats.checked || 0).toLocaleString()} checked, ${Number(nzbStats.broken || 0).toLocaleString()} broken`);
             }
             if (torStats) {
-                tipParts.push(`Torrent: ${Number(torStats.checked || 0).toLocaleString()} checked, ${Number(torStats.broken || 0).toLocaleString()} broken`);
+                tipParts.push(`Debrid: ${Number(torStats.checked || 0).toLocaleString()} checked, ${Number(torStats.broken || 0).toLocaleString()} broken`);
             }
             const protoTipAttr = tipParts.length ? ` title="${_rsEsc(tipParts.join(' \u00b7 '))}"` : '';
 
             const checkedNum = Number(r.checked || 0).toLocaleString();
-            const checkedSub = pStats
-                ? `<span class="rs-proto-sub">${Number(pStats.checked || 0).toLocaleString()} ${_rsEsc(protoLabel)}</span>`
+            const checkedSub = pStats.length
+                ? `<span class="rs-proto-sub">${pStats.map(([k, v]) => `${Number(v.checked || 0).toLocaleString()} ${_rsEsc(protoLabels[k])}`).join(' · ')}</span>`
                 : '';
 
             const brokenVal = Number(r.broken || 0);
             const brokenColor = brokenVal > 0 ? '#ff6b6b' : 'var(--text-secondary,#888)';
             const brokenWeight = brokenVal > 0 ? '600' : '400';
-            const brokenSub = pStats
-                ? `<span class="rs-proto-sub">${Number(pStats.broken || 0).toLocaleString()} ${_rsEsc(protoLabel)}</span>`
+            const brokenSub = pStats.length
+                ? `<span class="rs-proto-sub">${pStats.map(([k, v]) => `${Number(v.broken || 0).toLocaleString()} ${_rsEsc(protoLabels[k])}`).join(' · ')}</span>`
                 : '';
 
             const leftText = r.remaining != null ? Number(r.remaining).toLocaleString() : '—';
@@ -315,13 +319,8 @@
     window.repairScanPage = repairScanPage;
     window.repairScanLoad = repairScanFetch;
 
-    // Self-initialise when Usenet or Debrid Health & Repair tab opens (including initial dmOpenInitialTab() click).
-    document.querySelectorAll('.dm-tab').forEach(btn => {
-        btn.addEventListener('click', () => {
-            const tab = btn.dataset.tab;
-            if (tab === 'usenet' || tab === 'debrid-repair') {
-                repairScanFetch();
-            }
-        });
+    // Load when the Repairs tab opens (including the initial dmOpenInitialTab() click).
+    document.querySelectorAll('.dm-tab[data-tab="repairs"]').forEach(btn => {
+        btn.addEventListener('click', () => repairScanFetch());
     });
 })();

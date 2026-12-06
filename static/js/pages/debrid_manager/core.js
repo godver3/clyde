@@ -57,7 +57,8 @@ function status_class(s) {
 
 // ── shared state (declared early — tab handler runs before section declarations) ──
 let _libPollTimer  = null;
-// Debrid Manager and the cli_mount page share this template; each shows its own tabs.
+// 'debrid' when a debrid account is configured (its account tabs and audits show),
+// else 'climount' (usenet only).
 const DM_MODE = TPL_DEBRID_MANAGER.dm_mode;
 // Set by the first tab click, which waits until every page script has loaded.
 let _dmActiveTab   = '';
@@ -75,7 +76,7 @@ document.querySelectorAll('.dm-tab').forEach(btn => {
         document.querySelectorAll('.dm-panel').forEach(p => p.classList.remove('active'));
         btn.classList.add('active');
         document.getElementById(btn.dataset.tab + '-tab').classList.add('active');
-        sessionStorage.setItem('dm_tab_' + DM_MODE, btn.dataset.tab);
+        sessionStorage.setItem('dm_tab', btn.dataset.tab);
         // Pause active polling when leaving active tab, resume when returning
         if (prevTab === 'active' && btn.dataset.tab !== 'active') {
             clearTimeout(_pollTimer);
@@ -88,20 +89,18 @@ document.querySelectorAll('.dm-tab').forEach(btn => {
         if (btn.dataset.tab === 'history' && !window._historyLoaded) loadHistory();
         if (btn.dataset.tab === 'library' && !window._libLoaded) loadLibrary(false);
         if (btn.dataset.tab === 'maintenance' && !_bkLoaded) loadMaintenance();
-        if (btn.dataset.tab === 'usenet' && !window._usenetLoaded) loadUsenetTab();
-        if (btn.dataset.tab === 'debrid-repair' && !window._debridLoaded) loadDebridTab();
-        if (btn.dataset.tab === 'usenet') afStartPolling();
-        if (btn.dataset.tab !== 'usenet') afStopPolling();
+        if (btn.dataset.tab === 'repairs' && !window._repairsLoaded) loadRepairsTab();
+        if (btn.dataset.tab === 'repairs' && document.getElementById('af-widget')) afStartPolling();
+        if (btn.dataset.tab !== 'repairs') afStopPolling();
         if (btn.dataset.tab === 'reconcile' && !window._rcLoaded) { loadReconcile(false); loadBatteryAudit(false); }
         if (btn.dataset.tab === 'reconcile' && typeof _slInitAudit === 'function') _slInitAudit();
     });
 });
 // Opens the first tab. debrid_manager.html calls this after the last page
-// script: the tab loaders live in the later files (repair.js, library.js,
-// usenet.js ...), so clicking from here threw and left the tab on "Loading…".
+// script: the tab loaders live in the later files (repairs.js, library.js ...), so clicking from here threw and left the tab on "Loading…".
 function dmOpenInitialTab() {
     const saved = new URLSearchParams(window.location.search).get('tab')
-        || sessionStorage.getItem('dm_tab_' + DM_MODE);
+        || sessionStorage.getItem('dm_tab');
     const pick = name => name && document.querySelector(`.dm-tab[data-tab="${name}"]`);
     const btn = pick(saved) || pick(TPL_DEBRID_MANAGER.dm_default_tab) || document.querySelector('.dm-tab');
     if (btn) btn.click();

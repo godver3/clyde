@@ -450,7 +450,7 @@ def order_mapping(imdb_id: Optional[str]) -> Optional[OrderMapping]:
     if hit and now - hit[0] < _ORDER_TTL:
         return hit[3]
 
-    from cli_battery.app.episode_order import fetch_seasons_for_order, show_episode_order
+    from cli_battery.app.episode_order import fill_group_tvdb_ids, seasons_for_order, show_episode_order
     order = show_episode_order(imdb_id)
     mapping = None
     built_at = now
@@ -461,8 +461,10 @@ def order_mapping(imdb_id: Optional[str]) -> Optional[OrderMapping]:
             built_at = hit[2]
         else:
             try:
-                order_seasons = fetch_seasons_for_order(imdb_id, order)
-                aired_seasons = fetch_seasons_for_order(imdb_id, 'default')
+                order_seasons = seasons_for_order(imdb_id, order)
+                aired_seasons = seasons_for_order(imdb_id, 'default')
+                # A TMDB group shares no IDs with TVDB's aired order until it's given TVDB IDs
+                fill_group_tvdb_ids(imdb_id, order, order_seasons)
                 if order_seasons and aired_seasons:
                     mapping = OrderMapping(order_seasons, aired_seasons)
                     logging.info(f"Episode order {order} for {imdb_id}: "

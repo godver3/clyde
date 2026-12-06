@@ -79,3 +79,39 @@ def test_stopped_program_updates_enabled_tasks_directly(db):
     assert runner.enabled_tasks == set()
     repair_window.sync_legacy_repair_toggles(WINDOW, {}, runner, _settings)
     assert runner.enabled_tasks == {NZB, DEBRID}
+
+
+@pytest.mark.parametrize(('saved', 'debrid_on'), [
+    ({'task_repair_broken_files': False}, False),
+    ({'task_repair_broken_files': True}, True),
+    ({'task_repair_broken_files': True, DEBRID: False}, False),  # its own value wins
+])
+def test_merged_task_from_a_pre_release_build_hands_its_switch_back(db, saved, debrid_on):
+    # A pre-release build merged both repair tasks into task_repair_broken_files
+    # (debrid's switch carried over); they are separate again.
+    task_registry._write_toggles_file(dict(saved))
+    overrides = task_registry.load_overrides()
+    assert 'task_repair_broken_files' not in overrides
+    assert overrides.get(DEBRID, True) is debrid_on
+    assert NZB not in overrides
+
+
+def test_each_repair_task_keeps_its_own_interval():
+    assert task_registry.spec_for(NZB).interval == 30 * task_registry.DAY
+    assert task_registry.spec_for(DEBRID).interval == 6 * task_registry.HOUR
+
+
+def test_interval_saved_for_the_merged_task_goes_back_to_the_debrid_task(db, monkeypatch):
+    from queues.runner.task_control import TaskControlMixin
+    path = db / 'task_intervals.json'
+    path.write_text(json.dumps({'task_repair_broken_files': 12 * 3600, NZB: 14 * 86400}))
+    monkeypatch.setattr('routes.program_operation_routes._get_task_intervals_file_path', lambda: str(path))
+
+    class Runner(TaskControlMixin):
+        task_intervals = {NZB: 30 * 86400, DEBRID: 6 * 3600}
+
+        def _normalize_task_name(self, name):
+            return name
+    runner = Runner()
+    runner._apply_saved_intervals()
+    assert runner.task_intervals == {NZB: 14 * 86400, DEBRID: 12 * 3600}

@@ -206,15 +206,19 @@ def _title_numbers(normalized):
 
 
 def _drops_title_number(parsed_title, target_title):
-    """True when exactly one of the two titles carries a number (years aside):
-    'nashville' against '9-1-1.nashville'. Fuzzy scores barely notice a short
-    number — token_set_ratio rates 'nashville' 1.0 against the alias '911 Nashville'
-    and the squashed acronym check rates it 0.86 — so Nashville (2012) season packs
-    passed for 9-1-1: Nashville. The number is what tells those shows apart; it
-    can be spelled differently ('911' / '9-1-1') but not be missing."""
+    """True when the two titles' numbers differ (years aside): one has a number
+    the other lacks ('nashville' against '9-1-1.nashville'), or both have one
+    and it isn't the same ('toy story 4' against 'toy story 3').
+
+    Fuzzy scores barely notice a short number — token_set_ratio rates
+    'nashville' 1.0 against the alias '911 Nashville' and the squashed acronym
+    check rates it 0.86 — so Nashville (2012) season packs passed for 9-1-1:
+    Nashville, and a Toy Story 4 release without a year passed for Toy Story 3.
+    The number is what tells those titles apart; it can be spelled differently
+    ('911' / '9-1-1': only the digits are compared) but not be missing or other."""
     if not parsed_title or not target_title:
         return False
-    return bool(_title_numbers(parsed_title)) != bool(_title_numbers(target_title))
+    return _title_numbers(parsed_title) != _title_numbers(target_title)
 
 
 def _swaps_a_title_word(parsed_title, target_title):
@@ -262,6 +266,29 @@ def _episode_words_after_title(parsed_title, target_titles, episode_title):
                 any(w in ('reunion', 'reunie', 'reünie') for w in extra):
             return ' '.join(extra)
         if ep_words and fuzz.token_set_ratio(' '.join(extra), ' '.join(ep_words)) >= 85:
+            return ' '.join(extra)
+    return ''
+
+
+def _titled_special_words(parsed_title, target_titles, episode_title):
+    """The special's title after the full show title, for a release that names a
+    special by title alone: 'Sherlock.The.Abominable.Bride.2016.1080p' is S00E09.
+    Stricter than _episode_words_after_title: the added words must be the whole
+    episode title ('Sherlock Uncovered' isn't 'Sherlock Uncovered: The Return'),
+    and a one-word title is too common to say which special it is.
+    Returns the added words, or '' when the release doesn't qualify."""
+    parsed = [w for w in re.split(r'[^a-z0-9]+', parsed_title or '') if w]
+    ep_words = [w for w in re.split(r'[^a-z0-9]+', normalize_title(episode_title or '').lower()) if w]
+    if len(ep_words) < 2:
+        return ''
+    for target in target_titles:
+        tw = [w for w in re.split(r'[^a-z0-9]+', target or '') if w]
+        if not tw or len(parsed) <= len(tw) or parsed[:len(tw)] != tw:
+            continue
+        extra = parsed[len(tw):]
+        # The episode title may repeat the show's name ('Sherlock Uncovered')
+        wanted = ep_words[len(tw):] if ep_words[:len(tw)] == tw else ep_words
+        if wanted and fuzz.token_sort_ratio(' '.join(extra), ' '.join(wanted)) >= 90:
             return ' '.join(extra)
     return ''
 
@@ -501,7 +528,7 @@ def filter_results(
     
     # --- Cache for API fallback results within this filter_results call ---
     _fetched_detailed_seasons_data_cache = None
-    _episode_title_cache = {'loaded': False, 'title': ''}  # the searched episode's title, fetched on first need
+    _episode_title_cache = {'loaded': False, 'title': '', 'aired_year': None}  # the searched episode's title and air year, fetched on first need
     season_title_words = None  # Computed once from the metadata already loaded for the show.
     _absolute_season_counts = None  # full season counts, loaded on the first absolute-numbered batch
     _order_map = False  # aired numbering -> the show's episode order; loaded on the first season pack
@@ -1190,6 +1217,8 @@ def filter_results(
                             eps = ((seasons_data or {}).get(season) or (seasons_data or {}).get(str(season)) or {}).get('episodes') or {}
                             ep = eps.get(episode) or eps.get(str(episode)) or {}
                             _episode_title_cache['title'] = ep.get('title') or ''
+                            aired = str(ep.get('first_aired') or '')[:4]
+                            _episode_title_cache['aired_year'] = int(aired) if aired.isdigit() else None
                     except Exception as ep_err:
                         logging.debug(f"Episode title lookup failed for {imdb_id} S{season}E{episode}: {ep_err}")
                 label_targets = [normalized_query_title]
@@ -1203,6 +1232,34 @@ def filter_results(
                     logging.info(f"Title match: '{original_title}' is '{normalized_query_title}' with the episode label "
                                  f"'{label}' before S{season:02d}E{episode:02d} (similarity was {best_sim:.2f})")
                     best_sim = result_similarity_threshold
+
+            if (best_sim < result_similarity_threshold and is_episode and season == 0 and episode is not None
+                    and normalized_parsed_title and not parsed_info.get('seasons') and not parsed_info.get('episodes')):
+                # A special named by its title alone: 'Sherlock.The.Abominable.Bride.2016'
+                if _episode_title_cache['loaded'] is False:
+                    _episode_title_cache['loaded'] = True
+                    try:
+                        if direct_api is not None and imdb_id:
+                            seasons_data, _ = direct_api.get_show_seasons(imdb_id=imdb_id)
+                            eps = ((seasons_data or {}).get(season) or (seasons_data or {}).get(str(season)) or {}).get('episodes') or {}
+                            ep = eps.get(episode) or eps.get(str(episode)) or {}
+                            _episode_title_cache['title'] = ep.get('title') or ''
+                            aired = str(ep.get('first_aired') or '')[:4]
+                            _episode_title_cache['aired_year'] = int(aired) if aired.isdigit() else None
+                    except Exception as ep_err:
+                        logging.debug(f"Episode title lookup failed for {imdb_id} S{season}E{episode}: {ep_err}")
+                special_words = _titled_special_words(
+                    normalized_parsed_title, [normalized_query_title, *normalized_aliases], _episode_title_cache['title'])
+                aired_year = _episode_title_cache['aired_year']
+                release_years = parsed_info.get('year')
+                release_years = release_years if isinstance(release_years, list) else ([release_years] if release_years else [])
+                year_ok = not release_years or aired_year is None or any(
+                    str(y).isdigit() and abs(int(y) - aired_year) <= 1 for y in release_years)
+                if special_words and year_ok:
+                    logging.info(f"Title match: '{original_title}' names special S00E{episode:02d} "
+                                 f"'{_episode_title_cache['title']}' by its title (similarity was {best_sim:.2f})")
+                    best_sim = result_similarity_threshold
+                    result['titled_special'] = True
 
             if best_sim < result_similarity_threshold:
                 # Log the failure reason including all comparison scores
@@ -1791,7 +1848,13 @@ def filter_results(
                         # For Formula 1, the 'season' parameter to this function is the event year.
                         # We match if the torrent's parsed year equals this event year.
                         # We also expect PTT to parse "Formula.1" as S01 or no season.
-                        if actual_torrent_year and actual_torrent_year == season:
+                        # TVDB-numbered releases ("Formula1.S2025E86") say the event year as
+                        # the season: parsett 1.8 reads S2025 as a season, not a year, and
+                        # the year check alone rejected all of them.
+                        if season in result_seasons:
+                            season_match = True
+                            logging.info(f"Formula 1: season {season} named in '{original_title}'")
+                        elif actual_torrent_year and actual_torrent_year == season:
                             if not result_seasons or result_seasons == [1]: # Common for F1 torrents named like "Formula.1.2024..."
                                 season_match = True
                                 logging.info(f"Formula 1: Matched event year {season} with torrent's parsed year {actual_torrent_year}. Parsed seasons from PTT: {result_seasons}. Title: '{original_title}'")
@@ -1874,7 +1937,7 @@ def filter_results(
                         if is_formula_1 and actual_torrent_year and actual_torrent_year != season:
                             reason = f"Formula 1 season/event year mismatch: expected event year S{season} (to match torrent's content year), torrent's parsed year was {actual_torrent_year}"
                         elif is_formula_1 and (result_seasons and result_seasons != [1]):
-                             reason = f"Formula 1 season parsing mismatch: expected S1 from torrent title, PTT parsed {result_seasons}"
+                             reason = f"Formula 1 event year mismatch: expected S{season}, release says {result_seasons}"
 
 
                         if explicit_season_mismatch and not is_formula_1: # Add original_title context for non-F1
@@ -1908,8 +1971,12 @@ def filter_results(
                                 continue
 
                         # Allow multi-episode files (e.g. S01E01E02) if target episode is included
-                        # Reject only if target episode is NOT in the file
-                        if len(result_episodes) > 1:
+                        # Reject only if target episode is NOT in the file. Not for a
+                        # complete-series pack: its episode list is only 1..largest season
+                        # count, filled in above, and it holds every episode. A request
+                        # translated to aired numbering (Death Note arc S02E03 = aired 29,
+                        # largest arc season 26) failed that made-up list.
+                        if len(result_episodes) > 1 and season_pack != 'Complete':
                             if episode is not None and episode not in result_episodes:
                                 result['filter_reason'] = f"Multi-episode file {result_episodes} does not contain episode {episode}"
                                 logging.info(f"Rejected: Multi-episode file {result_episodes} missing episode {episode} for '{original_title}'")
@@ -2071,6 +2138,9 @@ def filter_results(
                             episode_match = True
                             logging.info(f"Episode matched via original episode number {original_episode} found in title for '{original_title}'")
                     # --- End original episode fallback ---
+
+                    if not episode_match and result.get('titled_special'):
+                        episode_match = True   # named by the special's title, matched above
 
                     if not episode_match and (result.get('pack_for_single_episode') or (
                             torrent_pack_for_episode and is_potential_single_season_pack)):

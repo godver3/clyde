@@ -61,6 +61,48 @@ def _accepts_kwarg(func, name: str) -> bool:
 _DEBRID_FUSE_TYPES = frozenset({'fuse', 'fuse.clid', 'fuse.rclone', 'fuse.decypharr', 'fuse.zurg'})
 
 
+def debrid_mount_roots(mount_location: str = '') -> List[str]:
+    """Every root a debrid/usenet mount can sit under: the configured mount
+    settings (any of them can be stale) plus every FUSE mount point."""
+    # Not File Management.original_files_path: in Local mode that is the
+    # user's own download folder, whose files a delete does remove.
+    roots = [mount_location, get_setting('Plex', 'mounted_file_location', '')]
+    try:
+        from utilities import builtin_engine
+        roots.append(builtin_engine.mount_path(get_setting('Built-in Mount') or {}))
+    except Exception:
+        pass
+    try:
+        with open('/proc/mounts') as f:
+            for line in f:
+                parts = line.split()
+                # Debrid/usenet mounts only: fuseblk (NTFS/exFAT) and mergerfs
+                # pools are real disks a Local-mode user's downloads live on.
+                if len(parts) >= 3 and parts[2] in _DEBRID_FUSE_TYPES:
+                    roots.append(parts[1].replace('\\040', ' '))
+    except OSError:
+        pass
+    return [os.path.normpath(r) for r in roots if r and str(r).strip()]
+
+
+def _under_any_root(path: str, roots: List[str]) -> bool:
+    p = os.path.normpath(path)
+    for root in roots:
+        if root in ('/', '.'):
+            continue
+        if p == root or p.startswith(root.rstrip(os.sep) + os.sep):
+            return True
+    return False
+
+
+def is_on_debrid_mount(path: str, mount_location: str = '') -> bool:
+    """True when path is on a debrid/usenet mount (cli_mount, built-in engine,
+    rclone/zurg). Such a file is removed through its provider, never with
+    os.remove: on cli_mount an unlink drops the whole release, other
+    episodes of a pack included."""
+    return bool(path) and _under_any_root(path, debrid_mount_roots(mount_location))
+
+
 def remove_sidecar_subtitles(video_path, check_show_nfo: bool = True):
     """Delete only the Clyde-written subtitle files that belong to a library
     file being removed (recorded in subtitle_history, regular files only).
@@ -1792,9 +1834,12 @@ class DeletionManager:
                     if not path_for_plex_api:
                         path_for_plex_api = original_file_path
 
-                    # Check if original_file_path is actually on the debrid mount (can't be deleted)
+                    # Check if original_file_path is actually on the debrid mount (can't be deleted).
+                    # Same check as the batch delete: the configured mount settings can be stale
+                    # (a prefix match on mounted_file_location alone deleted files out of shared
+                    # packs on cli_mount), so the built-in engine path and FUSE mounts count too.
                     mount_location = get_setting('Plex', 'mounted_file_location', '')
-                    is_on_mount = mount_location and original_file_path.startswith(mount_location)
+                    is_on_mount = self._on_debrid_mount(original_file_path, mount_location)
 
                     if is_on_mount:
                         logging.debug(f"[DELETE_ITEM] Skipping deletion of {original_file_path} - file is on debrid mount (removed via debrid API)")
@@ -1862,7 +1907,7 @@ class DeletionManager:
                 # Clean up original file folders
                 if delete_files and original_file_path:
                     mount_location = get_setting('Plex', 'mounted_file_location', '')
-                    is_on_mount = mount_location and original_file_path.startswith(mount_location)
+                    is_on_mount = self._on_debrid_mount(original_file_path, mount_location)
 
                     # Only clean up folders if original file is NOT on the mount
                     if not is_on_mount:
@@ -1996,12 +2041,27 @@ class DeletionManager:
                         try:
                             _sib_row = _conn_sd.execute(
                                 "SELECT COUNT(*) FROM media_items "
-                                "WHERE filled_by_torrent_id = ? AND state IN ('Collected','Upgrading','Checking') AND id != ?",
+                                "WHERE filled_by_torrent_id = ? AND state IN ('Collected','Upgrading','Checking','Adding') AND id != ?",
                                 (torrent_id, item_id)
                             ).fetchone()
                             _has_sibling = (_sib_row[0] if _sib_row else 0) > 0
+                            if not _has_sibling and not is_nzb:
+                                # A pack's episodes can carry the same torrent under its hash or
+                                # folder without the same debrid id (external adds, older rows).
+                                import re as _re_sd
+                                from usenet.debrid_repair_engine import count_torrent_siblings
+                                _hash_m = _re_sd.search(r'btih:([0-9a-fA-F]{40})', item.get('filled_by_magnet') or '')
+                                _has_sibling = count_torrent_siblings(
+                                    _conn_sd, _hash_m.group(1) if _hash_m else '',
+                                    item.get('debrid_folder_name') or '', [item_id]) > 0
                         finally:
                             _conn_sd.close()
+                        if not _has_sibling:
+                            # Items sent back to Wanted off this job (a repair, Replace or Plex
+                            # report) still play their old file from it until their own
+                            # replacement is collected.
+                            from utilities.repair import rows_waiting_on
+                            _has_sibling = any(rid != item_id for rid in rows_waiting_on(torrent_id))
                     except Exception as _sib_err:
                         logging.warning(f"[DEBRID_REMOVAL] Sibling check failed for {torrent_id!r}, skipping removal to be safe: {_sib_err}")
                         _has_sibling = True
@@ -2112,42 +2172,13 @@ class DeletionManager:
 
 
     def _mount_roots(self, mount_location: str) -> List[str]:
-        """Every root a debrid/usenet mount can sit under: the configured mount
-        settings (any of them can be stale) plus every FUSE mount point."""
         roots = getattr(self, '_mount_roots_cache', None)
-        if roots is not None:
-            return roots
-        # Not File Management.original_files_path: in Local mode that is the
-        # user's own download folder, whose files a delete does remove.
-        roots = [mount_location,
-                 get_setting('Plex', 'mounted_file_location', '')]
-        try:
-            from utilities import builtin_engine
-            roots.append(builtin_engine.mount_path(get_setting('Built-in Mount') or {}))
-        except Exception:
-            pass
-        try:
-            with open('/proc/mounts') as f:
-                for line in f:
-                    parts = line.split()
-                    # Debrid/usenet mounts only: fuseblk (NTFS/exFAT) and mergerfs
-                    # pools are real disks a Local-mode user's downloads live on.
-                    if len(parts) >= 3 and parts[2] in _DEBRID_FUSE_TYPES:
-                        roots.append(parts[1].replace('\\040', ' '))
-        except OSError:
-            pass
-        roots = [os.path.normpath(r) for r in roots if r and str(r).strip()]
-        self._mount_roots_cache = roots
+        if roots is None:
+            roots = self._mount_roots_cache = debrid_mount_roots(mount_location)
         return roots
 
     def _on_debrid_mount(self, path: str, mount_location: str) -> bool:
-        p = os.path.normpath(path)
-        for root in self._mount_roots(mount_location):
-            if root in ('/', '.'):
-                continue
-            if p == root or p.startswith(root.rstrip(os.sep) + os.sep):
-                return True
-        return False
+        return _under_any_root(path, self._mount_roots(mount_location))
 
     def _remove_original_file_for_batch(self, item: dict, mount_location: str):
         """Cheap local removal of an item's file, as the single-item delete route did.
@@ -2372,12 +2403,16 @@ class DeletionManager:
                 try:
                     _rows = _conn_dm.execute(
                         "SELECT id FROM media_items "
-                        "WHERE filled_by_torrent_id = ? AND state IN ('Collected','Upgrading','Checking')",
+                        "WHERE filled_by_torrent_id = ? AND state IN ('Collected','Upgrading','Checking','Adding')",
                         (_torrent_or_nzb_id,)
                     ).fetchall()
-                    return any(r[0] not in _batch_id_set for r in _rows)
+                    if any(r[0] not in _batch_id_set for r in _rows):
+                        return True
                 finally:
                     _conn_dm.close()
+                # Items sent back to Wanted off this job still play their old file from it.
+                from utilities.repair import rows_waiting_on
+                return any(rid not in _batch_id_set for rid in rows_waiting_on(_torrent_or_nzb_id))
             except Exception as _sib_err:
                 logging.warning(f"[DELETE_MULTIPLE] Sibling check failed for {_torrent_or_nzb_id!r}, skipping removal to be safe: {_sib_err}")
                 return True

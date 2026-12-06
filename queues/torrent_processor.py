@@ -468,6 +468,50 @@ class TorrentProcessor:
         logging.warning(f"[{item_identifier}] {prefix} Skipping: its video files are "
                         f"{', '.join('.' + e for e in exts)}, which the built-in mount doesn't list "
                         "(Built-in Mount > Allowed file extensions)")
+        self._drop_added_release(info, item_identifier, prefix, "Built-in mount hides its video files")
+        return True
+
+    def _skip_hidden_language(self, info: Dict, result: Dict, item: Optional[Dict],
+                              item_identifier: str, prefix: str) -> bool:
+        """True when the torrent's own file names show only an audio language the
+        version penalises and its scraped name showed none (an indexer that trims
+        names: LimeTorrents' 'My Name Is Earl S01 Web Dl 1080p AC3' was Italian).
+        Marked not wanted and the next result is tried, as ranking would have
+        put it behind the others had the name said so."""
+        if not item or (item or {}).get('disable_not_wanted_check'):
+            return False
+        try:
+            from debrid.common.utils import is_unwanted_file, is_video_file
+            from scraper.functions.rank_results import hidden_foreign_audio
+            from queues.config_manager import apply_version_defaults
+            version = (item.get('version') or '').rstrip('*')
+            settings = apply_version_defaults(dict((get_setting('Scraping', 'versions', {}) or {}).get(version) or {}))
+            names = [f.get('path') or f.get('name') or f.get('filename') or ''
+                     for f in info.get('files') or [] if isinstance(f, dict)]
+            # Samples and extras aren't the release's audio
+            videos = [n for n in names if n and is_video_file(n)
+                      and not is_unwanted_file(os.path.basename(n.replace('\\', '/')))]
+            original = None
+            if settings.get('language_code'):
+                from utilities.anime_detection import original_language
+                original = original_language(item.get('tmdb_id'), item.get('type'))
+            title = result.get('original_title') or result.get('title') or ''
+            langs = hidden_foreign_audio(videos, title, settings, original)
+        except Exception as e:
+            logging.debug(f"[{item_identifier}] {prefix} Hidden-language check skipped: {e}")
+            return False
+        if not langs:
+            return False
+        logging.warning(f"[{item_identifier}] {prefix} Skipping '{title}': its files are "
+                        f"{'/'.join(langs)} audio, which its name didn't say "
+                        f"(version '{item.get('version')}' prefers {settings.get('language_code')})")
+        self._drop_added_release(info, item_identifier, prefix,
+                                 f"Files are {'/'.join(langs)} audio; the release name didn't say")
+        return True
+
+    def _drop_added_release(self, info: Dict, item_identifier: str, prefix: str, reason: str) -> None:
+        """Mark a just-added torrent not wanted and remove it from the account,
+        unless an item already uses it or it was on the account before."""
         h, tid = (info.get('hash') or '').lower(), info.get('id')
         if h:
             add_to_not_wanted(h)
@@ -489,10 +533,9 @@ class TorrentProcessor:
                     # provider), not whichever one self.debrid_provider is now
                     from debrid import provider_for_item
                     provider = provider_for_item(info.get('_provider'), self.debrid_provider)
-                    provider.remove_torrent(tid, removal_reason="Built-in mount hides its video files")
+                    provider.remove_torrent(tid, removal_reason=reason)
             except Exception as e:
-                logging.error(f"[{item_identifier}] {prefix} Error removing hidden-extension torrent {tid}: {e}")
-        return True
+                logging.error(f"[{item_identifier}] {prefix} Error removing skipped torrent {tid}: {e}")
 
     def add_to_account(self, magnet_or_url: str, preferred_provider: Optional[DebridProvider] = None,
                        blocked_providers: Optional[List[str]] = None) -> Optional[Dict]:
@@ -1967,6 +2010,8 @@ class TorrentProcessor:
                     info['downloading'] = not is_cached
                     logging.debug(f"[{item_identifier}] [Result {idx}/{len(results)}] Full torrent info response: {info}")
                     if self._skip_hidden_release(info, item_identifier, f"[Result {idx}/{len(results)}]"):
+                        continue
+                    if self._skip_hidden_language(info, result, item, item_identifier, f"[Result {idx}/{len(results)}]"):
                         continue
                     if len(info.get('files', [])) > 0:
                         definitive_hash = info.get('hash')

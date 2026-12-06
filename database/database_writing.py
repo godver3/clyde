@@ -19,7 +19,7 @@ import sqlite3
 # notification (see queue_manager.move_to_collected and local_library_scan.py,
 # which both key off original_collected_at being unset). Interpolate this
 # into each reset UPDATE's SET clause instead of hand-typing the two columns.
-RESET_COLLECTION_STATE_SQL = "collected_at = NULL, original_collected_at = NULL"
+from utilities.release_fields import RESET_COLLECTION_STATE_SQL, RELEASE_FIELDS, CLEAR_RELEASE_SQL  # noqa: F401
 
 # Columns saved for a row's old files when they're about to be replaced; once the
 # replacement is Collected, post_processing.cleanup_files_replaced_by_move_to_wanted
@@ -28,6 +28,9 @@ REPLACED_FILE_FIELDS = (
     'id', 'imdb_id', 'tmdb_id', 'type', 'title', 'episode_title', 'season_number',
     'episode_number', 'version', 'state', 'location_on_disk', 'original_path_for_symlink',
     'filled_by_torrent_id', 'filled_by_file', 'filled_by_title', 'location_basename',
+    # Torrent rows keep the debrid's own id in filled_by_torrent_id; the hash a mount
+    # reports a broken torrent by is in the magnet (utilities.repair.rows_waiting_on).
+    'filled_by_magnet', 'debrid_folder_name',
 )
 
 
@@ -59,21 +62,15 @@ def move_to_wanted_for_replacement(cursor, where_sql, params):
     caller commits.
     """
     where_sql = f"({where_sql}) AND state NOT IN ('Wanted', 'Scraping', 'Adding')"
-    stashed = stash_replaced_files(
-        cursor.execute(f"SELECT * FROM media_items WHERE {where_sql}", params).fetchall())
+    selected = cursor.execute(f"SELECT * FROM media_items WHERE {where_sql}", params).fetchall()
+    stashed = stash_replaced_files(selected)
     cursor.execute(
         f"""UPDATE media_items
             SET state = 'Wanted',
-                filled_by_file = NULL,
-                filled_by_title = NULL,
-                filled_by_magnet = NULL,
-                filled_by_torrent_id = NULL,
-                {RESET_COLLECTION_STATE_SQL},
+                {CLEAR_RELEASE_SQL},
                 last_updated = ?,
                 disable_not_wanted_check = FALSE,
-                excluded_release_id = filled_by_magnet,
-                location_on_disk = NULL,
-                original_path_for_symlink = NULL,
+                excluded_release_id = filled_by_magnet,  -- SET reads the old row: the magnet being cleared
                 original_scraped_torrent_title = NULL,
                 upgrading_from = NULL,
                 version = TRIM(version, '*'),
@@ -84,6 +81,12 @@ def move_to_wanted_for_replacement(cursor, where_sql, params):
     updated = cursor.rowcount
     for row_id, replaced_files in stashed:
         cursor.execute("UPDATE media_items SET replaced_files = ? WHERE id = ?", (replaced_files, row_id))
+    # This SQL bypasses update_media_item_state, so the history rows the trigger
+    # just wrote get their reason here (state_change_reason of a repair or Replace)
+    from .state_history import caller_reason, current_reason, set_reasons
+    reason, caller = current_reason(), caller_reason()
+    set_reasons(cursor.connection, [dict(r)['id'] for r in selected], 'Wanted',
+                f"{caller}: {reason}" if caller and reason else (reason or caller))
     return updated
 
 
@@ -341,7 +344,7 @@ def update_release_date_and_state(
         if conn:
             conn.close()
     
-def update_media_item_state(item_id, state, skip_state_change_hook=False, **kwargs):
+def update_media_item_state(item_id, state, skip_state_change_hook=False, reason=None, **kwargs):
     # The DB write is retried on lock errors; the post-processing hooks
     # (scripts, subtitles, CineSync) are not. They used to run inside the retried
     # function, so a lock error raised from a hook re-ran the write and the hooks.
@@ -358,6 +361,11 @@ def update_media_item_state(item_id, state, skip_state_change_hook=False, **kwar
         'original_filename',
         'debrid_provider',
     ]
+    # Who asked, and why when the caller says: kept with the state change (database/state_history.py)
+    from .state_history import caller_reason, current_reason
+    caller = caller_reason()
+    reason = reason or current_reason()
+    kwargs['_history_reason'] = f"{caller}: {reason}" if caller and reason else (reason or caller)
     written = _write_media_item_state(item_id, state, optional_fields, kwargs)
     if written is None:
         return None
@@ -424,6 +432,9 @@ def _write_media_item_state(item_id, state, optional_fields, kwargs):
 
         # Execute the query
         conn.execute(query, params)
+        if old_state_row and old_state_row['state'] != state:
+            from .state_history import set_reason
+            set_reason(conn, item_id, state, kwargs.get('_history_reason'))
 
         # Get updated item for post-processing (while still in transaction)
         updated_item_row = conn.execute('SELECT * FROM media_items WHERE id = ?', (item_id,)).fetchone()
@@ -678,6 +689,11 @@ def update_media_item(item_id: int, **kwargs):
         if 'state' in kwargs:
             old_state_row = conn.execute('SELECT state FROM media_items WHERE id = ?', (item_id,)).fetchone()
         conn.execute(query, params)
+        if old_state_row is not None and old_state_row['state'] != kwargs['state']:
+            # Same who/why as update_media_item_state (the symlink-mode collect writes here)
+            from .state_history import caller_reason, current_reason, set_reason
+            caller, reason = caller_reason(), current_reason()
+            set_reason(conn, item_id, kwargs['state'], f"{caller}: {reason}" if caller and reason else (reason or caller))
         conn.commit()
         if old_state_row is not None:
             updated_row = conn.execute('SELECT * FROM media_items WHERE id = ?', (item_id,)).fetchone()

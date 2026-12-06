@@ -209,7 +209,9 @@ class SleepingQueue:
             item_identifier = queue_manager.generate_identifier(item)
 
             # Call the new method in queue_manager
-            queue_manager.initiate_final_check_or_blacklist(item, "Sleeping")
+            from database.state_history import state_change_reason
+            with state_change_reason("wake limit reached while sleeping"):
+                queue_manager.initiate_final_check_or_blacklist(item, "Sleeping")
 
             # REMOVE ITEM IS NO LONGER NEEDED HERE - initiate_final_check_or_blacklist handles removal via _move_item_to_queue or move_to_blacklisted
 

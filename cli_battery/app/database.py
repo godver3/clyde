@@ -162,7 +162,7 @@ def init_db():
         inspector = sa_inspect(engine)
         existing_tables = inspector.get_table_names()
         required_tables = {'items', 'metadata', 'seasons', 'episodes', 'posters',
-                           'tmdb_to_imdb_mapping', 'tvdb_to_imdb_mapping'}
+                           'tmdb_to_imdb_mapping', 'tvdb_to_imdb_mapping', 'episode_orderings'}
 
         if not all(table in existing_tables for table in required_tables):
             logger.info("Some required tables are missing. Creating all tables...")
@@ -382,6 +382,28 @@ class TVDBToIMDBMapping(Base):
     tvdb_id = Column(String, unique=True, index=True)
     imdb_id = Column(String, unique=True, index=True)
     media_type = Column(String)
+
+
+class EpisodeOrdering(Base):
+    """One episode of a show in one episode order, as last fetched.
+
+    `ordering` is an episode_order key ('tvdb:default', 'trakt:default',
+    'tvdb:dvd', 'tmdb_group:<id>', ...). `data` is the episode exactly as the
+    fetch returned it; tvdb_id/tmdb_id are copied out so orders can be joined
+    by episode. See episode_order.seasons_for_order()."""
+    __tablename__ = 'episode_orderings'
+    __table_args__ = (UniqueConstraint('imdb_id', 'ordering', 'season_number', 'episode_number',
+                                       name='uix_ordering_position'),)
+
+    id = Column(Integer, primary_key=True)
+    imdb_id = Column(String, nullable=False, index=True)
+    ordering = Column(String, nullable=False)
+    season_number = Column(Integer, nullable=False)
+    episode_number = Column(Integer, nullable=False)
+    tvdb_id = Column(String, nullable=True)
+    tmdb_id = Column(String, nullable=True)
+    data = Column(Text, nullable=False)
+    fetched_at = Column(DateTime, nullable=False)
 
 
 # ─── DatabaseManager ─────────────────────────────────────────────────────────

@@ -212,9 +212,10 @@ class PreviewOrderChangeTests(unittest.TestCase):
         import utilities.episode_order_change as oc
         self.eo, self.oc = eo, oc
 
-    def _row(self, rid, s, e, version='1080p', state='Wanted', file=None):
+    def _row(self, rid, s, e, version='1080p', state='Wanted', file=None, tvdb=None, tmdb=None):
         return {'id': rid, 'season_number': s, 'episode_number': e, 'version': version, 'state': state,
-                'episode_title': '', 'filled_by_file': file, 'location_on_disk': None, 'ms_item_id': None}
+                'episode_title': '', 'filled_by_file': file, 'location_on_disk': None, 'ms_item_id': None,
+                'episode_tvdb_id': tvdb, 'episode_tmdb_id': tmdb}
 
     def _preview(self, rows, order='tvdb:dvd', current=None):
         orders = {'default': self.AIRED, 'tvdb:dvd': self.DVD}
@@ -244,6 +245,28 @@ class PreviewOrderChangeTests(unittest.TestCase):
         # DVD S01E02 "B" has no library entry before or after the change
         self.assertEqual(p['missing_episodes'], 1)
         self.assertEqual([(m['season'], m['episode'], m['title']) for m in p['missing']], [(1, 2, 'B')])
+
+    def test_row_episode_id_places_the_row(self):
+        # The row's numbers say aired S01E02 ("B"), but it is episode 4 ("C")
+        rows = [self._row(1, 1, 2, state='Collected', file='c.mkv', tvdb='4')]
+        p = self._preview(rows)
+        self.assertEqual([(m['id'], m['new']) for m in p['moves']], [(1, [2, 1])])
+        self.assertEqual(p['joined_by']['row_episode_id'], 1)
+
+    def test_row_episode_id_absent_from_new_order_is_removed_when_only_wanted(self):
+        # Episode 3 ("Movie") has no place in the DVD order; the row sits at an odd position
+        rows = [self._row(1, 9, 9, tvdb='3'), self._row(2, 9, 8, state='Collected', file='m.mkv', tvdb='3')]
+        p = self._preview(rows)
+        self.assertEqual([r['id'] for r in p['removes']], [1])
+        self.assertEqual([u['id'] for u in p['unmappable']], [2])
+
+    def test_position_map_wins_over_an_unknown_row_id(self):
+        # A merged two-parter can get a new ID: the map still places S01E01
+        rows = [self._row(1, 1, 1, tvdb='99')]
+        p = self._preview(rows)
+        self.assertEqual(p['unchanged'], 1)
+        self.assertEqual(p['removes'], [])
+        self.assertNotIn('row_episode_id', p['joined_by'])
 
     def test_missing_skips_specials_and_occupied(self):
         target = {0: {'episodes': {1: _ep('Special')}},

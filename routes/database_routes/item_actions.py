@@ -9,10 +9,11 @@ from utilities.settings import get_setting
 from ..models import admin_required, non_requester_required
 from utilities.plex_functions import remove_file_from_plex, scan_and_empty_plex_trash
 from database.database_reading import get_media_item_by_id
+from utilities.deletion_manager import is_on_debrid_mount
 import os
 from datetime import datetime
 from time import sleep
-from database.database_writing import RESET_COLLECTION_STATE_SQL
+from database.database_writing import CLEAR_RELEASE_SQL
 from ._common import database_bp, queue_plex_removal_for_item, sync_queues_after_rescrape, translate_plex_path_to_local
 
 def rescrape_single_item(item_id):
@@ -99,18 +100,7 @@ def rescrape_single_item(item_id):
         cursor.execute(
             f"""UPDATE media_items
                SET state = 'Wanted',
-                   location_on_disk = NULL,
-                   original_path_for_symlink = NULL,
-                   filled_by_file = NULL,
-                   filled_by_title = NULL,
-                   filled_by_magnet = NULL,
-                   filled_by_torrent_id = NULL,
-                   debrid_folder_name = NULL,
-                   scrape_results = NULL,
-                   nzb_segment_id = NULL,
-                   real_debrid_original_title = NULL,
-                   location_basename = NULL,
-                   {RESET_COLLECTION_STATE_SQL},
+                   {CLEAR_RELEASE_SQL},
                    rescrape_original_torrent_title = ?,
                    original_scraped_torrent_title = NULL,
                    upgrading_from = NULL,
@@ -126,6 +116,8 @@ def rescrape_single_item(item_id):
             conn.rollback()
             return {'success': False, 'error': f'Expected to update 1 row for item {item_id}, DB reported {cursor.rowcount}'}
 
+        from database.state_history import set_reason
+        set_reason(conn, item_id, 'Wanted', 'rescrape requested')
         conn.commit()
         logging.info(f"Rescrape: Successfully reset item {item_id} to Wanted.")
         sync_queues_after_rescrape([item_id])
@@ -195,6 +187,25 @@ def _find_rescrape_candidates(ms_item_id, item_type, season_number=None, episode
         return rows
     finally:
         conn.close()
+
+@database_bp.route('/item_history/<int:item_id>', methods=['GET'])
+@non_requester_required
+def item_history(item_id):
+    """The item's state changes and grabs (with why each release won), newest first."""
+    from database.state_history import item_history as _item_history, history_started_at
+    from database.scraper_grabs import get_item_grabs
+    try:
+        try:
+            grabs = get_item_grabs(item_id)
+        except Exception as e:
+            logging.warning(f"Reading grabs of item {item_id} failed: {e}")
+            grabs = []
+        return jsonify({'success': True, 'item_id': item_id, 'history': _item_history(item_id),
+                        'kept_since': history_started_at(), 'grabs': grabs})
+    except Exception as e:
+        logging.error(f"Reading state history of item {item_id} failed: {e}", exc_info=True)
+        return jsonify({'success': False, 'error': 'Could not read the item history'}), 500
+
 
 @database_bp.route('/rescrape_item', methods=['POST'])
 @non_requester_required
@@ -365,7 +376,9 @@ def delete_item():
                     if not path_for_plex_api_call: # Fallback if symlink path wasn't set
                         path_for_plex_api_call = original_file_path_to_remove_disk
                     # Only delete original files if not in limited environment mode
-                    if not limited_env:
+                    if is_on_debrid_mount(original_file_path_to_remove_disk):
+                        logging.info(f"Delete item: Left {original_file_path_to_remove_disk} on the debrid mount (removed through the provider, not deleted from the mount).")
+                    elif not limited_env:
                         try:
                             if os.path.exists(original_file_path_to_remove_disk):
                                 os.remove(original_file_path_to_remove_disk)

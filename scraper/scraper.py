@@ -96,6 +96,9 @@ def scrape(imdb_id: str, tmdb_id: str, title: str, year: int, content_type: str,
     from scraper.functions.filter_results import filter_results
     from scraper.functions.rank_results import rank_result_key
     from scraper.functions.similarity_checks import provider_title_search_key
+    # All-digit titles (24, 1408, 1917) can come from metadata as ints; the
+    # alias and search code below needs text (24 crashed at title.lower()).
+    title = str(title) if title is not None else ''
     logging.info(f"Scraping with parameters: imdb_id={imdb_id}, tmdb_id={tmdb_id}, title={title}, year={year}, content_type={content_type}, version={version}, season={season}, episode={episode}, multi={multi}, genres={genres}, skip_cache_check={skip_cache_check}, check_pack_wantedness={check_pack_wantedness}")
     logging.debug(f"[scrape_main] Initializing for '{title}' ({year}).")
 

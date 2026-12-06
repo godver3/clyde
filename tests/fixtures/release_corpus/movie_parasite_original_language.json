@@ -1,0 +1,37 @@
+{
+  "why": "Korean is Parasite's own language: not a foreign release. A Polish dub is.",
+  "item": {
+    "imdb_id": "tt6751668",
+    "tmdb_id": "1",
+    "title": "Parasite",
+    "year": 2019,
+    "type": "movie",
+    "genres": [
+      "Thriller"
+    ]
+  },
+  "metadata": {
+    "title": "Parasite",
+    "year": 2019,
+    "runtime": 132
+  },
+  "releases": [
+    {
+      "title": "Parasite.2019.KOREAN.1080p.BluRay.x264.DTS-FGT",
+      "size": 10,
+      "seeders": 50
+    },
+    {
+      "title": "Parasite.2019.PL.1080p.BluRay.x264.AC3-KRT",
+      "size": 9,
+      "seeders": 50
+    }
+  ],
+  "expect": {
+    "best": "Parasite.2019.KOREAN.1080p.BluRay.x264.DTS-FGT",
+    "order": [
+      "Parasite.2019.KOREAN.1080p.BluRay.x264.DTS-FGT",
+      "Parasite.2019.PL.1080p.BluRay.x264.AC3-KRT"
+    ]
+  }
+}

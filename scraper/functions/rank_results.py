@@ -95,6 +95,62 @@ def release_has_audio_language(result: Dict[str, Any], language: str) -> bool:
     return language.lower() in _audio_languages(title, parsed_info, detected)
 
 
+_HIDDEN_AUDIO_SAMPLE = 200
+
+
+def hidden_foreign_audio(file_names, release_title: str, version_settings: Dict[str, Any],
+                         original_language: Optional[str] = None) -> List[str]:
+    """Audio languages a release's own video file names show that its scraped name
+    didn't, when they are ones the version penalises (the ranking's foreign-language
+    rule): LimeTorrents lists 'My Name Is Earl S01 Web Dl 1080p AC3' for a pack whose
+    files are all '...AC3.ITA.mkv', so it ranked as an English pack and won.
+
+    Returns the languages (e.g. ['it']) when at least half the video files name
+    audio, none of them the preferred language, the title's original language or a
+    MULTi/DUAL track; [] otherwise (also when the scraped name already named a
+    language: ranking dealt with it, or when the penalty is off)."""
+    from PTT import parse_title
+    import os
+    try:
+        if not abs(float(version_settings.get('foreign_language_penalty', 30))):
+            return []
+    except (TypeError, ValueError):
+        pass
+    codes = [c.strip().lower() for c in str(version_settings.get('language_code') or '').split(',') if c.strip()]
+    if not codes:
+        return []
+    preferred = next((c for c in codes if c != 'en'), codes[0])
+
+    def audio(name):
+        parsed = parse_title(name)
+        langs = [str(l).lower() for l in (parsed.get('languages') or [])]
+        found = _audio_languages(name, parsed, langs) if langs else []
+        if _MULTI_AUDIO_RE.search(_release_tags(name, parsed.get('title') or '')):
+            found = found + ['multi']
+        return found
+
+    if audio(release_title or ''):
+        return []
+    # Languages the scraped name gives only as subtitles (Chicago.PD...NL-Subs) are
+    # subtitles in the file names too, however mangled ('NL-Subs69f7f9...')
+    subtitle_only = {str(l).lower() for l in (parse_title(release_title or '').get('languages') or [])}
+    names = [os.path.basename(str(n).replace('\\', '/')) for n in file_names or [] if n]
+    if len(names) > _HIDDEN_AUDIO_SAMPLE:
+        # Parsing every name of a 4,000-file pack took 5 s on the Adding queue; an
+        # evenly spread sample says the same thing
+        step = len(names) / _HIDDEN_AUDIO_SAMPLE
+        names = [names[int(i * step)] for i in range(_HIDDEN_AUDIO_SAMPLE)]
+    if not names:
+        return []
+    tagged = [a for a in ([l for l in audio(n) if l not in subtitle_only] for n in names) if a]
+    if len(tagged) * 2 < len(names):
+        return []
+    allowed = {preferred, 'multi'} | ({original_language.lower()} if original_language else set())
+    if any(set(a) & allowed for a in tagged):
+        return []
+    return sorted({l for a in tagged for l in a})
+
+
 def rank_result_key(
     result: Dict[str, Any], all_results: List[Dict[str, Any]],
     query: str, query_year: int, query_season: int, query_episode: int,

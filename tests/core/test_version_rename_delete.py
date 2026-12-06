@@ -87,7 +87,6 @@ def client(items, app_settings):
         'Reverse Parser': {'default_version': '1080p', 'version_terms': {'1080p': ['1080']},
                            'version_order': ['2160p', '1080p']},
         'Plex Movie Box Sets': {'grab_version': '1080p'},
-        'Usenet Provider': {'repair_version': '1080p'},
     })
     from flask import Flask
     import routes.models as models
@@ -116,7 +115,6 @@ def test_rename_updates_every_reference_and_keeps_order(client):
     assert config['Reverse Parser'] == {'default_version': 'HD', 'version_terms': {'HD': ['1080']},
                                         'version_order': ['2160p', 'HD']}
     assert config['Plex Movie Box Sets']['grab_version'] == 'HD'
-    assert config['Usenet Provider']['repair_version'] == 'HD'
     assert _versions(client.db)[4] == '1080p Remux'
 
 
@@ -158,7 +156,6 @@ def test_delete_without_target_resets_references(client):
     assert config['Scraping']['versions']['2160p']['fallback_version'] == 'None'
     assert config['Content Sources']['Watchlist_1']['versions'] == {'2160p': False}
     assert config['Plex Movie Box Sets']['grab_version'] == 'Default'
-    assert config['Usenet Provider']['repair_version'] == ''
     assert config['Reverse Parser']['version_terms'] == {}
 
 

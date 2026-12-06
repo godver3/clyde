@@ -3,7 +3,6 @@ from .core import get_db_connection, initialize_notifications_table
 from .torrent_tracking import create_torrent_tracking_table
 from .content_source_retry import create_retry_queue_table
 from .nzb_repair_activity import create_nzb_repair_activity_table
-from .nzb_playback_repair import create_nzb_playback_repair_table
 from .repair_scan import create_repair_scan_table
 from .scraper_grabs import create_scraper_grabs_table
 from .plex_reported_issues import create_plex_reported_issues_table
@@ -284,6 +283,10 @@ def migrate_schema():
         if 'debrid_folder_name' not in columns:
             conn.execute('ALTER TABLE media_items ADD COLUMN debrid_folder_name TEXT')
             logging.info("Successfully added debrid_folder_name column to media_items table.")
+        from .episode_identity import ensure_episode_identity_columns
+        ensure_episode_identity_columns(conn)
+        from .state_history import ensure_state_history
+        ensure_state_history(conn)
 
         # ============================================
         # Overlay System Tables
@@ -870,16 +873,26 @@ def migrate_schema():
     finally:
         conn.close()
 
+def _drop_table_if_exists(name):
+    conn = get_db_connection()
+    try:
+        conn.execute(f'DROP TABLE IF EXISTS {name}')
+        conn.commit()
+    except Exception as e:
+        logging.warning(f"[Migration] Could not drop {name}: {e}")
+    finally:
+        conn.close()
+
+
 def verify_database():
     create_tables()
     migrate_schema()
     create_torrent_tracking_table()
     create_retry_queue_table()
     create_nzb_repair_activity_table()
-    # verify_database() is the startup path for existing installations.
-    # create_database() is only used for a brand-new database, so keeping the
-    # playback table solely there leaves upgraded databases without it.
-    create_nzb_playback_repair_table()
+    # Playback repairs now go back to Wanted like every other repair; their
+    # tracking table is gone.
+    _drop_table_if_exists('nzb_playback_repairs')
     create_repair_scan_table()
     create_scraper_grabs_table()
     create_plex_reported_issues_table()
@@ -908,6 +921,19 @@ def verify_database():
 
     # Library page covering index for GROUP BY query performance
     add_library_covering_index()
+
+    # Stable episode IDs for rows that have none yet (database/episode_identity.py)
+    try:
+        from .episode_identity import fill_missing_episode_ids, log_renumbered
+        fill_missing_episode_ids()
+        log_renumbered()
+    except Exception as e:
+        logging.error(f"Error filling episode IDs: {e}")
+    try:
+        from .state_history import prune_state_history
+        prune_state_history()
+    except Exception as e:
+        logging.error(f"Error pruning item state history: {e}")
 
     # Initialize overlay system tables
     try:

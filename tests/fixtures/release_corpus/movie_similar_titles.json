@@ -1,0 +1,38 @@
+{
+  "why": "Fling is not Flinger.",
+  "item": {
+    "imdb_id": "tt9999002",
+    "tmdb_id": "1",
+    "title": "Fling",
+    "year": 2019,
+    "type": "movie",
+    "genres": [
+      "Drama"
+    ]
+  },
+  "metadata": {
+    "title": "Fling",
+    "year": 2019,
+    "runtime": 90
+  },
+  "releases": [
+    {
+      "title": "Fling.2019.1080p.WEB.x264-GRP",
+      "size": 3,
+      "seeders": 50
+    },
+    {
+      "title": "Flinger.2019.1080p.WEB.x264-GRP",
+      "size": 3,
+      "seeders": 50
+    }
+  ],
+  "expect": {
+    "accepted": [
+      "Fling.2019.1080p.WEB.x264-GRP"
+    ],
+    "rejected": {
+      "Flinger.2019.1080p.WEB.x264-GRP": "similarity"
+    }
+  }
+}

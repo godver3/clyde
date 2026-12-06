@@ -12,6 +12,7 @@ from scraper.scraper import scrape
 from scraper.functions.rank_results import release_has_audio_language
 from scraper.functions.anime_utils import absolute_episode_for
 from database.core import retry_on_db_lock
+from database.state_history import state_change_reason
 from database.not_wanted_magnets import is_magnet_not_wanted, is_url_not_wanted, is_nzb_guid_not_wanted, get_base_filename
 from cli_battery.app.direct_api import DirectAPI
 from routes.notifications import send_upgrade_failed_notification
@@ -473,21 +474,9 @@ class ScrapingQueue:
                 # logging.info(f"[DEBUG_ITEM_{DEBUG_ITEM_ID}] PASSED alternate scrape window check.")
                 pass
 
-            # A manual retry (usenet/repair_engine.retry_exhausted_item) skips
-            # coalescing on its very next scrape pass — it was retried
-            # specifically to get away from a broken job, and blindly
-            # coalescing into a sibling that still points at that same (or
-            # another dead) job can loop it forever. Every other item's
-            # coalescing behavior below is completely unchanged.
-            _skip_coalesce_manual_retry = False
-            try:
-                from usenet.repair_engine import _manual_retry_pending, _manual_retry_pending_lock
-                with _manual_retry_pending_lock:
-                    if item_to_process.get('id') in _manual_retry_pending:
-                        _manual_retry_pending.discard(item_to_process.get('id'))
-                        _skip_coalesce_manual_retry = True
-            except Exception:
-                pass
+            # An item sent back to replace its file (repair, Replace, Plex reported
+            # issue) skips coalescing: a sibling's job may be the same broken pack.
+            _skip_coalesce_manual_retry = bool(item_to_process.get('replaced_files'))
 
             # --- NZB season pack coalescing: if another episode of the same show/season
             # is already in Adding or Checking with an NZB job, reuse that job directly
@@ -1487,6 +1476,8 @@ class ScrapingQueue:
                             return True
 
                         logging.info(f"Moving {item_identifier} to Adding queue with {len(filtered_results)} results")
+                        from database.scraper_grabs import note_scrape
+                        note_scrape(item_to_process.get('id'), filtered_results, filtered_out_results)
                         try:
                             queue_manager.move_to_adding(item_to_process, "Scraping", best_result['title'], filtered_results)
                             self.reset_not_wanted_check(item_to_process['id'])
@@ -2244,17 +2235,20 @@ class ScrapingQueue:
                 if is_formula_1_item or is_ufc_item:
                     content_type = "Formula 1" if is_formula_1_item else "UFC"
                     logging.info(f"No results found for old {content_type} item {item_identifier}. Blacklisting this specific item.")
-                    queue_manager.move_to_blacklisted(item, "Scraping") # Blacklist only this F1/UFC item
+                    with state_change_reason(f"no results for an old {content_type} item"):
+                        queue_manager.move_to_blacklisted(item, "Scraping") # Blacklist only this F1/UFC item
                 else:
                     logging.info(f"No results found for old episode {item_identifier}. Blacklisting item and related season items.")
-                    queue_manager.queues["Blacklisted"].blacklist_old_season_items(
-                        item, queue_manager, exempt_episodes=season_episodes_seen)
+                    with state_change_reason("no results for an old episode; its season blacklisted with it"):
+                        queue_manager.queues["Blacklisted"].blacklist_old_season_items(
+                            item, queue_manager, exempt_episodes=season_episodes_seen)
                 
                 self.reset_not_wanted_check(item['id'])
                 self.remove_item(item) # Remove from current queue
             elif item['type'] == 'movie': # Movies (including F1 if ever classified as such) are blacklisted individually
                 logging.info(f"No results found for old movie {item_identifier}. Blacklisting item.")
-                queue_manager.move_to_blacklisted(item, "Scraping") # Direct blacklist
+                with state_change_reason("no results for an old movie"):
+                    queue_manager.move_to_blacklisted(item, "Scraping") # Direct blacklist
                 self.reset_not_wanted_check(item['id'])
                 self.remove_item(item) # Remove from current queue
             else: # Unknown types
@@ -2270,7 +2264,8 @@ class ScrapingQueue:
             if in_release_day_window(item):
                 logging.info(f"No results yet for {item_identifier} on its release day. "
                              f"Moving to Sleeping to retry hourly (not counted toward the wake limit).")
-                queue_manager.move_to_sleeping(item, "Scraping")
+                with state_change_reason("no results yet on its release day; retried hourly"):
+                    queue_manager.move_to_sleeping(item, "Scraping")
                 self.reset_not_wanted_check(item['id'])
                 if self.contains_item_id(item.get('id')):
                     self.remove_item(item)
@@ -2293,15 +2288,18 @@ class ScrapingQueue:
             moved = False # Flag to track if moved
             if max_wake_count <= 0:
                 logging.info(f"Item {item_identifier} version '{item.get('version')}' has max_wake_count <= 0 ({max_wake_count}). Initiating final check or blacklist.")
-                queue_manager.initiate_final_check_or_blacklist(item, "Scraping") 
+                with state_change_reason(f"no results; version wake limit is {max_wake_count}"):
+                    queue_manager.initiate_final_check_or_blacklist(item, "Scraping")
                 moved = True
             elif current_wake_count >= max_wake_count:
                 logging.info(f"Item {item_identifier} reached max wake count ({current_wake_count}/{max_wake_count}). Initiating final check or blacklist.")
-                queue_manager.initiate_final_check_or_blacklist(item, "Scraping") 
+                with state_change_reason(f"no results; wake limit reached ({current_wake_count}/{max_wake_count})"):
+                    queue_manager.initiate_final_check_or_blacklist(item, "Scraping")
                 moved = True
             else:
                 logging.info(f"Item {item_identifier} (Wake count: {current_wake_count}/{max_wake_count}) moving to Sleeping queue.")
-                queue_manager.move_to_sleeping(item, "Scraping")
+                with state_change_reason(f"no results; wake {current_wake_count}/{max_wake_count}"):
+                    queue_manager.move_to_sleeping(item, "Scraping")
                 moved = True
 
             self.reset_not_wanted_check(item['id'])

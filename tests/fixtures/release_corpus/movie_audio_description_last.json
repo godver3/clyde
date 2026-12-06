@@ -1,0 +1,37 @@
+{
+  "why": "Audio-described releases rank last (audio_description_penalty).",
+  "item": {
+    "imdb_id": "tt9999001",
+    "tmdb_id": "1",
+    "title": "By Any Means",
+    "year": 2026,
+    "type": "movie",
+    "genres": [
+      "Drama"
+    ]
+  },
+  "metadata": {
+    "title": "By Any Means",
+    "year": 2026,
+    "runtime": 95
+  },
+  "releases": [
+    {
+      "title": "By.Any.Means.2026.with.Audio.Description.1080p.AMZN.WEB-DL.DDP5.1.H.264-Kitsune",
+      "size": 6,
+      "seeders": 50
+    },
+    {
+      "title": "By.Any.Means.2026.1080p.AMZN.WEB-DL.DDP5.1.H.264-FLUX",
+      "size": 6,
+      "seeders": 50
+    }
+  ],
+  "expect": {
+    "best": "By.Any.Means.2026.1080p.AMZN.WEB-DL.DDP5.1.H.264-FLUX",
+    "order": [
+      "By.Any.Means.2026.1080p.AMZN.WEB-DL.DDP5.1.H.264-FLUX",
+      "By.Any.Means.2026.with.Audio.Description.1080p.AMZN.WEB-DL.DDP5.1.H.264-Kitsune"
+    ]
+  }
+}

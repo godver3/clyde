@@ -50,6 +50,34 @@ def _write_size_cache(size_str: str):
     except Exception as e:
         logging.error(f"Failed to write library size cache to {SIZE_CACHE_FILE}: {e}")
 
+# /torrents/info answers for repair checks (mount_check), per (key, torrent id).
+# The check itself (/unrestrict/check per file) is never cached; a torrent's file
+# list and links don't change within minutes, and a file that went missing is
+# still caught on the next check after the TTL.
+MOUNT_INFO_TTL = 300
+_MOUNT_INFO_MAX = 256
+_mount_info_cache: Dict[Tuple[str, str], Tuple[float, Any]] = {}
+_mount_info_lock = __import__('threading').Lock()
+
+
+def _mount_torrent_info(api_key: str, torrent_id: str):
+    key = (api_key or '', str(torrent_id))
+    now = time.monotonic()
+    with _mount_info_lock:
+        hit = _mount_info_cache.get(key)
+        if hit and now - hit[0] < MOUNT_INFO_TTL:
+            return hit[1]
+    info = make_request('GET', f'/torrents/info/{torrent_id}', api_key)
+    if info:
+        with _mount_info_lock:
+            if len(_mount_info_cache) >= _MOUNT_INFO_MAX:
+                for k in [k for k, (at, _) in _mount_info_cache.items() if now - at >= MOUNT_INFO_TTL] \
+                        or list(_mount_info_cache)[:_MOUNT_INFO_MAX // 4]:
+                    _mount_info_cache.pop(k, None)
+            _mount_info_cache[key] = (now, info)
+    return info
+
+
 class RealDebridProvider(DebridProvider):
     """Real-Debrid implementation of the DebridProvider interface"""
 
@@ -900,11 +928,13 @@ class RealDebridProvider(DebridProvider):
         return info.get('filename') or info.get('original_filename') or str(torrent_id), [
             {'name': f.get('path', ''), 'size': int(f.get('bytes') or 0), 'file_id': str(f.get('id'))} for f in sel]
 
-    def _mount_rd_link(self, torrent_id: str, file_id: str) -> str:
+    def _mount_rd_link(self, torrent_id: str, file_id: str, cached: bool = False) -> str:
         """The file's RD hoster link. MountFileGone(missing_provider_link)
-        when the torrent no longer has the file; other errors prove nothing."""
+        when the torrent no longer has the file; other errors prove nothing.
+        cached: reuse the torrent's info for MOUNT_INFO_TTL (repair checks)."""
         from debrid.mount_proof import MountFileGone, MISSING_PROVIDER_LINK
-        info = make_request('GET', f'/torrents/info/{torrent_id}', self.api_key)
+        info = _mount_torrent_info(self.api_key, torrent_id) if cached else \
+            make_request('GET', f'/torrents/info/{torrent_id}', self.api_key)
         sel, links = self._mount_selected(info or {}), (info or {}).get('links') or []
         ids = [str(f.get('id')) for f in sel]
         if info and str(file_id) not in ids:
@@ -987,7 +1017,10 @@ class RealDebridProvider(DebridProvider):
         """cli_mount's RD CheckFile: /unrestrict/check answering 404 = gone."""
         from debrid.mount_proof import MountFileGone, BROKEN, HEALTHY, UNKNOWN, HOSTER_UNAVAILABLE
         try:
-            link = self._mount_rd_link(torrent_id, file_id)
+            # A repair scan checks a pack file by file: without the cache every
+            # file re-downloaded the whole torrent's info (a complete-series pack
+            # was fetched 4,466 times in one repair window)
+            link = self._mount_rd_link(torrent_id, file_id, cached=True)
         except MountFileGone as gone:
             return BROKEN, gone.reason
         except Exception as exc:

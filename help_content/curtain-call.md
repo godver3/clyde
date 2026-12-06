@@ -3,7 +3,7 @@
 Curtain Call retires movies and shows nobody is watching. Titles that match a rule go into a **Leaving Soon** collection first; if they still match after the grace period, Clyde deletes them everywhere and blacklists them so they aren't downloaded again.
 
 !!! warning "Beta: it deletes for real"
-    A delete removes the title from your media server, deletes its files and symlinks, and removes the torrent from debrid or the NZB from the mount. Back up Clyde (Maintenance), your media server and your debrid library (Debrid Manager → Debrid Backup) first, and run **Preview**.
+    A delete removes the title from your media server, deletes its files and symlinks, and removes the torrent from debrid or the NZB from the mount. Back up Clyde (Maintenance), your media server and your debrid library (Repair Manager → Maintenance → Debrid Backup) first, and run **Preview**.
 
 Works with Plex, Jellyfin, Emby and Silo, in Direct Mount and Symlinked/Local modes. Only titles Clyde added itself are ever touched.
 

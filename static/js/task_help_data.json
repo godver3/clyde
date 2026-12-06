@@ -60,28 +60,18 @@
       "action": "Check the status of the pending NZB jobs.",
       "runs": "Always on. Does nothing unless usenet items are in Adding."
     },
-    "task_nzb_playback_repair_completion": {
-      "description": "Finishes NZB playback repairs that have already started. When a usenet file fails to play (missing segments, unreadable video), a replacement is grabbed. This task confirms the replacement is healthy, switches the library to it, and removes the broken file. It never looks for new broken files.",
-      "action": "Confirm and finish the in-progress playback repairs.",
-      "runs": "Always on."
-    },
-    "task_nzb_playback_cleanup_retry": {
-      "description": "Some playback repairs finish before the old broken file can be removed, usually because the mount hasn't caught up yet. This task retries those removals on a slower schedule (15 minutes up to 2 hours apart) and gives up after 48 hours.",
-      "action": "Retry the old-file removals left over from finished playback repairs.",
-      "runs": "Always on."
-    },
     "task_repair_broken_nzbs": {
-      "description": "Once a month, asks the usenet provider (cli_mount) to re-check every file, then repairs the ones it reports as broken. You don't need this for everyday repairs: the NZB health check already repairs anything the provider marks broken within about 5 minutes, and stuck playback starts its own repair. This scan catches old files whose articles have expired since they were last checked. For each broken file it blacklists the release and scrapes for a usenet replacement; the old file is only deleted after the replacement is confirmed. If no replacement is found, the file stays, the item goes back to Wanted and the repair tries again later. Auto-repair gives up after 3 failed attempts.",
-      "action": "Re-check every usenet file now and repair the broken ones.",
-      "runs": "On by default. Needs cli_mount as the usenet provider."
+      "description": "Once a month, checks every one of Clyde's usenet files on the mount (cli_mount or the built-in mount), one at a time, then repairs the ones that turn out broken. Other apps' NZBs on the same mount are left alone. A repair sends the item back to Wanted so the normal search finds a different release; the old file stays in the library until the replacement is collected. You don't need this for everyday repairs: Watch usenet downloads sends files the mount reports broken back to Wanted within about 5 minutes. This catches old files whose articles have expired since they were last checked. Change the interval to check more or less often. With a repair window set, this task stays off and the rolling repair scan does the checking inside the window.",
+      "action": "Check every usenet file now and repair the broken ones.",
+      "runs": "On by default when no repair window is set. Needs cli_mount or the built-in mount."
     },
     "task_repair_broken_debrids": {
-      "description": "Asks cli_mount for a health scan of its debrid torrents and repairs the broken ones. A torrent missing its provider link is re-inserted. Otherwise, only the item whose file is broken goes back to Wanted, and the torrent is deleted only when no other item (for example the rest of a season pack) still uses it. Leftover health records with nothing behind them are cleaned up first.",
-      "action": "Run a health scan and repair the broken debrid torrents.",
-      "runs": "On by default. Needs cli_mount."
+      "description": "Every 6 hours, checks Clyde's debrid files on the mount that weren't checked in the last week, then repairs the ones that turn out broken. Other apps' torrents on the same debrid account are left alone. A torrent whose link went missing is added to the debrid account again once; otherwise only the item whose file broke goes back to Wanted, and its old file stays until the replacement is collected. A torrent other episodes still play is never deleted. Leftover health records with nothing behind them are cleaned up first. With a repair window set, this task stays off and the rolling repair scan does the checking inside the window.",
+      "action": "Check the debrid files not checked this week and repair the broken ones.",
+      "runs": "On by default when no repair window is set. Needs cli_mount or the built-in mount."
     },
     "task_rolling_repair_scan": {
-      "description": "Controlled by the repair window (Settings → Library & Files → Repairs); there is nothing to set here. This task only wakes up to see whether the window is open. Inside the window it re-checks mount files one at a time, never-checked first, then the ones checked longest ago, and repairs any that come back broken. It covers both usenet and debrid files on the built-in mount or cli_mount. It stops when the window closes or every file has been checked once, and continues where it left off next window. Setting a window switches off Scheduled repair scan and Repair broken debrid files (and they skip themselves while it is set); clearing it switches them back to how they were.",
+      "description": "Controlled by the repair window (Settings → Library & Files → Repairs); there is nothing to set here. This task only wakes up to see whether the window is open. Inside the window it re-checks mount files one at a time, never-checked first, then the ones checked longest ago, and repairs any that come back broken. It covers both usenet and debrid files on the built-in mount or cli_mount. It stops when the window closes or every file has been checked once, and continues where it left off next window. Setting a window switches off Scheduled repair scan and Repair broken debrid files (and they skip themselves while a window is set); clearing it switches them back to how they were.",
       "action": "Start the rolling check now if the repair window is open.",
       "runs": "Internal. Runs inside the repair window; clear the window to turn it off."
     },

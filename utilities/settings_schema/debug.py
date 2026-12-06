@@ -148,7 +148,7 @@ SECTIONS = {
         },
         "nas_paths": {
             "type": "list",
-            "description": "List of path prefixes that identify NAS or network drive locations (e.g. /MySamsungNAS_Movies/). Used to detect and optionally filter NAS items in Debrid Manager and other tools. Falls back to smart detection if not configured.",
+            "description": "List of path prefixes that identify NAS or network drive locations (e.g. /MySamsungNAS_Movies/). Used to detect and optionally filter NAS items in Repair Manager and other tools. Falls back to smart detection if not configured.",
             "default": []
         },
         "ignore_wanted_queue_throttling": {

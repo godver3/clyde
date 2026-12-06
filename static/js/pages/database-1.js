@@ -159,6 +159,7 @@ const DB_STATE_LABELS = {
     'Final_Check': 'Final Scrape',
     'ghostlisted': 'Ghostlisted',
     'all_blacklisted': 'All Versions Blacklisted',
+    'renumbered': 'Renumbered',
 };
 
 // One cell's text, escaped. Titles and file names come from indexers.
@@ -182,6 +183,7 @@ window.dbSelection = new Set();
 // infinite scroll) goes through here so they match the server-rendered rows.
 const DB_DELETE_SVG = `<svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><use href="#dbi-trash"/></svg>`;
 const DB_REFRESH_SVG = `<svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><use href="#dbi-refresh"/></svg>`;
+const DB_HISTORY_SVG = `<svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><use href="#dbi-history"/></svg>`;
 
 function dbRowCells(item, rowNumber, selectedColumns) {
     const id = dbEscape(item.id);
@@ -191,6 +193,7 @@ function dbRowCells(item, rowNumber, selectedColumns) {
     html += `<td><span style="display:flex;gap:4px;align-items:center">` +
         `<button class="db-action-btn db-action-btn-delete delete-item" data-item-id="${id}" title="Delete">${DB_DELETE_SVG}</button>` +
         `<button class="db-action-btn db-action-btn-refresh rescrape-item" data-item-id="${id}" title="Rescrape">${DB_REFRESH_SVG}</button>` +
+        `<button class="db-action-btn db-action-btn-history item-history" data-item-id="${id}" title="State history">${DB_HISTORY_SVG}</button>` +
         window.dbQuickSlot(item) +
         `</span></td>`;
     selectedColumns.forEach(column => { html += renderCell(column, dbDisplayValue(item, column)); });
@@ -413,6 +416,8 @@ document.addEventListener('DOMContentLoaded', function() {
                         displayVal = 'Ghostlisted';
                     } else if (column === 'state' && val === 'all_blacklisted') {
                         displayVal = 'All Versions Blacklisted';
+                    } else if (column === 'state' && val === 'renumbered') {
+                        displayVal = 'Renumbered';
                     }
                     const option = document.createElement('option');
                     option.value = val;
@@ -1694,6 +1699,18 @@ document.addEventListener('DOMContentLoaded', function() {
                 showRescrapeConfirmation(btn.getAttribute('data-item-id'));
             }
         });
+        document.addEventListener('click', function(e) {
+            const btn = e.target.closest('.item-history');
+            if (btn) {
+                e.preventDefault();
+                showItemHistory(btn.getAttribute('data-item-id'));
+            }
+        });
+    }
+
+    // State changes of one item, newest first (static/js/item_history.js)
+    function showItemHistory(itemId) {
+        window.showItemHistory([itemId]);
     }
 
     function attachRescrapeListeners() {

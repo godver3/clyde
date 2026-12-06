@@ -375,23 +375,6 @@ class TestSourceShapeRegression(unittest.TestCase):
         sibling_region = src[sibling_success_start:sibling_success_start + 300]
         self.assertIn("_nzb_ghost_repeat_counts.pop(_sib['id'], None)", sibling_region)
 
-    def test_playback_repair_short_circuit_precedes_ghost_counting(self):
-        """The 2026-08-XX NZB playback repair feature's reject_active_candidate
-        check must still run - and short-circuit via continue - before this
-        fix's counter logic in both branches, so a playback-repair candidate
-        never gets miscounted as a plain ghost/failure repeat."""
-        src = runner_source()
-        ghost_branch_start = src.index("# Ghost job — never existed in cli_mount")
-        fail_branch_start = src.index("failed in cli_mount — adding to not-wanted")
-        playback_marker = 'reject_active_candidate'
-        # nearest preceding playback-repair check must come before the ghost-counting code
-        ghost_playback_idx = src.rfind(playback_marker, 0, ghost_branch_start)
-        fail_playback_idx = src.rfind(playback_marker, 0, fail_branch_start)
-        self.assertNotEqual(ghost_playback_idx, -1)
-        self.assertNotEqual(fail_playback_idx, -1)
-        self.assertLess(ghost_playback_idx, ghost_branch_start)
-        self.assertLess(fail_playback_idx, fail_branch_start)
-
 
 if __name__ == '__main__':
     unittest.main(verbosity=2)

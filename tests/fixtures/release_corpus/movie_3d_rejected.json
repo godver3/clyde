@@ -1,0 +1,39 @@
+{
+  "why": "The built-in presets block 3D releases (THREE_D_FILTER) but not films with 3D in the title.",
+  "item": {
+    "imdb_id": "tt0499549",
+    "tmdb_id": "1",
+    "title": "Avatar",
+    "year": 2009,
+    "type": "movie",
+    "genres": [
+      "Science Fiction"
+    ]
+  },
+  "metadata": {
+    "title": "Avatar",
+    "year": 2009,
+    "runtime": 162
+  },
+  "releases": [
+    {
+      "title": "Avatar.2009.3D.1080p.BluRay.Half-OU.DTS-x264",
+      "size": 10,
+      "seeders": 50
+    },
+    {
+      "title": "Avatar.2009.EXTENDED.1080p.BluRay.x264-SPARKS",
+      "size": 12,
+      "seeders": 50
+    }
+  ],
+  "expect": {
+    "accepted": [
+      "Avatar.2009.EXTENDED.1080p.BluRay.x264-SPARKS"
+    ],
+    "rejected": {
+      "Avatar.2009.3D.1080p.BluRay.Half-OU.DTS-x264": "filter_out"
+    }
+  },
+  "version_preset": "1080p BEST"
+}

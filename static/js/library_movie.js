@@ -707,6 +707,24 @@ function createFileRow(file, rowNumber, movie) {
         actions.appendChild(downsubBtn);
     }
 
+    // State history of this file's item (static/js/item_history.js)
+    if (document.getElementById('has_user_permissions')?.value === 'True' && file.id) {
+        const historyBtn = document.createElement('button');
+        historyBtn.className = 'file-action-btn history-btn';
+        historyBtn.title = 'State history';
+        historyBtn.style.cssText = `
+            display: flex; align-items: center; justify-content: center;
+            padding: 0.5rem; background: transparent;
+            border: 1px solid rgba(255,255,255,0.2); border-radius: 0.375rem;
+            color: rgba(255,255,255,0.7); cursor: pointer; transition: all 0.2s ease;
+        `;
+        historyBtn.innerHTML = `<i class="fa-solid fa-clock-rotate-left" style="font-size:14px;"></i>`;
+        historyBtn.addEventListener('click', () => {
+            window.showItemHistory([file.id], [movie && movie.title, file.version].filter(Boolean).join(' · '));
+        });
+        actions.appendChild(historyBtn);
+    }
+
     // Individual file delete button - only for admins
     const hasAdminPermissions = document.getElementById('has_admin_permissions')?.value === 'True';
     if (hasAdminPermissions) {

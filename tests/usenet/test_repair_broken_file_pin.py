@@ -110,16 +110,21 @@ class TestResolveBrokenFile(_Base):
 
 class TestSweepUsesPinnedFile(_Base):
     def setUp(self):
-        self.activity, self.acks, self.scrapes = [], [], []
-        self.patch('PLAYBACK_REPAIR_REASONS', {'usenet_segment_missing'})  # media_header_invalid isn't one
-        self.patch('has_active_exact_repair', lambda *a: False)
-        self.patch('has_ended_exact_repair', lambda *a: False)
-        self.patch('_blacklist_broken_nzb', lambda *a, **k: None)
-        self.patch('begin_playback_repair', lambda *a, **k: None)
-        self.patch('log_repair_activity', lambda **kw: self.activity.append(kw))
+        self.activity, self.acks, self.sent = [], [], []
+        seen = set()
+
+        def log_once(**kw):
+            # The real one skips an outcome already logged for the release today.
+            key = (kw['broken_id'], kw['outcome'])
+            if key not in seen:
+                seen.add(key)
+                self.activity.append(kw)
+
+        self.patch('log_once', log_once)
+        self.patch('rows_waiting_on', lambda *a, **k: [])
         self.patch('acknowledge_stale_target', lambda t: self.acks.append(t) or True)
-        self.patch('_scrape_for_replacement', lambda *a, **k: self.scrapes.append(a) or [])
-        self.addCleanup(re_mod._unused_reported.clear)
+        self.patch('send_broken_to_wanted', lambda rows, **kw: self.sent.append(rows) or [r['id'] for r in rows])
+        self.patch('_junk_nzb_source_reason', lambda item, loc: None)
 
     def test_unused_pack_file_is_hidden_and_logged_once(self):
         self.use_db(_pack_rows([1, 2, 10]))
@@ -137,7 +142,7 @@ class TestSweepUsesPinnedFile(_Base):
         self.assertEqual(ack['file_name'], broken[0]['file_name'])
         self.assertEqual(ack['info_hash'], JOB)
         self.assertIn(ack['cli_debrid_id'], (7001, 7002, 7010))
-        self.assertEqual(self.scrapes, [])
+        self.assertEqual(self.sent, [])
 
     def test_pinned_duplicate_row_is_repaired_not_ambiguous(self):
         self.use_db([
@@ -149,15 +154,11 @@ class TestSweepUsesPinnedFile(_Base):
         original = re_mod._find_db_item_by_info_hash
         self.patch('_find_db_item_by_info_hash', lambda h: pinned.append(h) or original(h))
 
-        # Stop at the attempt-limit step: it logs the rows the repair would act on.
-        self.patch('get_repair_state', lambda key: {'attempts': 5, 'give_up': True})
-
         re_mod._run_repair_inner(triggered_by='auto_detected')
 
         self.assertEqual(pinned, [])  # job-level lookup no longer needed
         self.assertEqual(self.acks, [])
-        self.assertEqual([(a['outcome'], a.get('item_id')) for a in self.activity],
-                         [('skipped_max_attempts', 39430)])
+        self.assertEqual([[r['id'] for r in rows] for rows in self.sent], [[39430]])
 
 
 class TestRecordedNameDrift(_Base):

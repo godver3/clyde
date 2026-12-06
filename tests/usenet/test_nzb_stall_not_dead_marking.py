@@ -110,7 +110,6 @@ class StallNotDeadMarkingTests(unittest.TestCase):
         with mock.patch('usenet.get_usenet_client', return_value=client), \
              mock.patch('usenet.get_setting', side_effect=lambda s: settings), \
              mock.patch('utilities.settings.get_setting', side_effect=gs), \
-             mock.patch('database.nzb_playback_repair.reject_active_candidate', return_value=False), \
              mock.patch('database.not_wanted_magnets.add_to_not_wanted_nzb_guid') as nw, \
              mock.patch('database.database_writing.update_media_item') as umi, \
              mock.patch('database.get_db_connection') as gdb:

@@ -1,0 +1,50 @@
+{
+  "why": "A sequel's number must match: Toy Story 3 is not 4 or 2, even when the release has no year (the title-number check only caught a missing number).",
+  "item": {
+    "imdb_id": "tt0435761",
+    "tmdb_id": "1",
+    "title": "Toy Story 3",
+    "year": 2010,
+    "type": "movie",
+    "genres": [
+      "Animation"
+    ]
+  },
+  "metadata": {
+    "title": "Toy Story 3",
+    "year": 2010,
+    "runtime": 103
+  },
+  "releases": [
+    {
+      "title": "Toy.Story.3.2010.1080p.BluRay.x264-SPARKS",
+      "size": 8,
+      "seeders": 50
+    },
+    {
+      "title": "Toy.Story.4.2019.1080p.BluRay.x264-SPARKS",
+      "size": 8,
+      "seeders": 50
+    },
+    {
+      "title": "Toy.Story.2.1999.1080p.BluRay.x264-GRP",
+      "size": 7,
+      "seeders": 50
+    },
+    {
+      "title": "Toy.Story.4.1080p.BluRay.x264-GRP",
+      "size": 8,
+      "seeders": 50
+    }
+  ],
+  "expect": {
+    "accepted": [
+      "Toy.Story.3.2010.1080p.BluRay.x264-SPARKS"
+    ],
+    "rejected": {
+      "Toy.Story.4.2019.1080p.BluRay.x264-SPARKS": "",
+      "Toy.Story.2.1999.1080p.BluRay.x264-GRP": "",
+      "Toy.Story.4.1080p.BluRay.x264-GRP": "similarity"
+    }
+  }
+}

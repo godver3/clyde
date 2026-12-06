@@ -1,73 +1,37 @@
 """
-NZB Repair Engine
+NZB repair: find the items whose usenet file the mount reports broken and send
+them back to Wanted (utilities.repair.send_broken_to_wanted).
 
-Correct repair workflow (modelled after altmount/nzbdav):
+  1. Read the mount's broken list (/api/repair/health or the built-in engine).
+  2. Match each broken file to the row that plays it: the exact id the engine
+     reports, the job id, then (only when the id isn't authoritative) the name.
+  3. Skip what isn't proof: junk sources, and plain health-check marks on a
+     file that still reads.
+  4. Block the NZB and send the rows back to Wanted. The old file stays in the
+     library until the normal pipeline collects a replacement; post-processing
+     then removes it and its dead media-server version.
 
-  1. Fetch broken NZB details from provider /api/repair/health
-  2. Match to CLI DB item via filled_by_torrent_id = 'nzb:{info_hash}'
-  3. Check repair backoff/attempt limit — skip if too soon or too many failures
-  4. Blacklist broken NZB URL/segment so it won't be re-grabbed
-  5. Targeted re-scrape for replacement (NZB-only, broken title filtered out)
-  6. IF no replacement found:
-       - Move item to Wanted (keep Plex/cli_mount intact — file still playable)
-       - Log 'no_replacement', schedule backoff retry
-  7. IF replacement found:
-       a. Submit replacement to provider → get new job_id
-       b. Confirm replacement is in provider queue (poll up to 30s)
-       c. IF confirmed:
-            - Delete from Plex FIRST (ms_item_id → location_on_disk fallback)
-            - Delete broken from provider
-            - Update DB: state=Adding, new torrent_id, clear location_on_disk
-            - Log 'replaced'
-       d. IF not confirmed:
-            - Move to Wanted, NO deletions
-            - Log 'submission_failed', increment backoff
-  8. After MAX_REPAIR_ATTEMPTS failures → stop auto-repairing, log 'skipped_max_attempts'
-
-Key differences from previous implementation:
-  - Replacement is CONFIRMED before any deletion (never delete-before-confirm)
-  - Plex deleted BEFORE cli_mount (Plex first so no orphaned Plex entries)
-  - Exponential backoff: 1h, 2h, 4h... capped at 24h
-  - Failure breaker: give up after MAX_REPAIR_ATTEMPTS, require manual intervention
+Broken entries no live row plays are removed from the mount when nothing else
+uses their job. Releases already sent back are skipped until their
+replacement's cleanup removes them.
 """
 
-import json
 import logging
 import os
 import re
+import sys
 import time
 from time import time as wall_time
-from typing import NamedTuple, Optional, Tuple
+from typing import NamedTuple, Optional
 
 import requests
 
 from database.core import get_db_connection
-from database.nzb_repair_activity import (
-    log_repair_activity,
-    get_repair_state,
-    calculate_next_repair_at,
-    is_in_backoff,
-    MAX_REPAIR_ATTEMPTS,
-)
-from database.not_wanted_magnets import (
-    is_nzb_segment_not_wanted,
-    is_magnet_not_wanted,
-    is_url_not_wanted,
-    is_nzb_guid_not_wanted,
-)
 from utilities.settings import get_setting
-from database.nzb_playback_repair import (
-    ELIGIBLE_REASONS as PLAYBACK_REPAIR_REASONS,
-    acknowledge_stale_target,
-    begin_playback_repair,
-    candidate_is_excluded,
-    candidate_keys,
-    end_repair_all_excluded,
-    has_active_exact_repair,
-    has_ended_exact_repair,
-    playback_candidate_search_blocked,
-    record_failed_candidate,
-    set_playback_candidate,
+from utilities.repair import (
+    REPAIRABLE_STATES, activity_id, added_by_clyde, log_once, only_clydes, protocol_of, rows_waiting_on,
+    note_waiting_given_up,
+    send_broken_to_wanted,
 )
 
 logger = logging.getLogger(__name__)
@@ -76,9 +40,6 @@ logger = logging.getLogger(__name__)
 import threading as _threading
 _repair_lock = _threading.Lock()
 
-# Old UUIDs of superseded items already deleted from the provider while their
-# cli_mount health record is still pending an exact ack.
-_stale_provider_deleted: set = set()
 
 
 # ---------------------------------------------------------------------------
@@ -109,34 +70,52 @@ def _find_db_item_by_id(item_id):
         conn.close()
 
 
-def _has_pending_exact_playback_repair(playback_target, info_hash):
-    """Whether a changed media row is already tracked by the exact repair lifecycle."""
-    if not playback_target:
-        return False
-    return has_active_exact_repair(
-        playback_target.get('cli_debrid_id'), info_hash,
-        playback_target.get('file_name'),
-    )
+# Reasons the mount gives with the exact file and the id of the row that plays it.
+_EXACT_REASONS = {
+    'usenet_segment_missing', 'media_probe_failed', 'media_no_playable_stream',
+    'usenet_manifest_missing', 'usenet_manifest_invalid',
+}
 
 
-def _exact_playback_target(entry):
-    """Return the exact cli_mount file identity, or None for legacy repairs."""
+def _exact_target(entry, info_hash=''):
+    """The mount's exact identity for a broken file (entry, file, job, row id),
+    or None when the report doesn't name all of them."""
     reason = entry.get('failure_reason') or entry.get('reason') or ''
+    if reason not in _EXACT_REASONS:
+        return None
     target = {
         'entry_name': _entry_name(entry),
         'file_name': entry.get('file_name') or '',
-        'info_hash': entry.get('info_hash') or entry.get('hash') or '',
+        'info_hash': entry.get('info_hash') or entry.get('hash') or info_hash or '',
         'cli_debrid_id': entry.get('cli_debrid_id'),
         'reason': reason,
-        'segment_id': entry.get('nzb_segment_id') or '',
     }
-    if reason not in PLAYBACK_REPAIR_REASONS:
-        return None
-    if not all((target['entry_name'], target['file_name'], target['info_hash'],
-                target['cli_debrid_id'])):
-        logger.warning('[NZBPlayback] Ignoring incomplete exact target: %r', target)
+    if not all((target['entry_name'], target['file_name'], target['info_hash'], target['cli_debrid_id'])):
         return None
     return target
+
+
+def acknowledge_stale_target(target) -> bool:
+    """Clear the mount's broken-health record for one exact file nothing plays
+    any more. Deleting the job alone leaves the record (it is keyed by entry
+    name), so every sweep would report it again."""
+    payload = {
+        'entry_name': target['entry_name'], 'file_name': target['file_name'],
+        'info_hash': target['info_hash'], 'cli_debrid_id': int(target['cli_debrid_id']),
+        'reason': target.get('reason') or '', 'status': 'pending',
+    }
+    try:
+        code, body, error = _client().post_repair_replacement('ack', payload, timeout=20)
+    except Exception as exc:
+        code, body, error = 0, {}, str(exc)
+    if code == 200 and (body or {}).get('status') in ('removed', 'already_removed'):
+        return True
+    logger.info(
+        '[NZBRepair] Broken-record clear not accepted uuid=%s file=%s code=%s http=%s error=%s',
+        target.get('info_hash') or '', target.get('file_name') or '',
+        (body or {}).get('code') or '', code, error or '',
+    )
+    return False
 
 
 # ---------------------------------------------------------------------------
@@ -178,6 +157,8 @@ def fetch_broken_items(annotate_mount: bool = False) -> list:
     items = [e for e in items if (e.get('protocol') or '').lower() != 'torrent']
     if len(items) < before:
         logger.info(f'[NZBRepair] Skipped {before - len(items)} debrid torrent entries')
+    # Other apps' NZBs on the same mount are never Clyde's to repair.
+    items = only_clydes(items)
 
     if not annotate_mount or not items:
         return items
@@ -213,9 +194,12 @@ def _health_check_active(entry):
 
 
 def _scan_health_snapshot(client):
+    """Clyde's entries on the mount, keyed by (protocol, name). Other apps' releases
+    on the same debrid account or mount are never checked."""
     entries = client.list_repair_health(timeout=60, status='all')
     if entries is None:
         return None
+    entries = only_clydes(entries)
     return {
         ((entry.get('protocol') or '').lower(), _entry_name(entry)): entry
         for entry in entries if _entry_name(entry)
@@ -563,21 +547,164 @@ class RollingRepairScan:
         return complete
 
 
-def trigger_health_scan(full: bool = False, wait: bool = False, timeout: int = 300) -> bool:
-    """Trigger a health scan on the active provider.
-    full=True scans all files; full=False scans only unchecked files.
-    wait=True blocks until the scan completes."""
-    try:
-        return _client().trigger_health_scan(full=full, wait=wait, timeout=timeout)
-    except Exception as e:
-        logger.warning(f'[NZBRepair] trigger_health_scan error: {e}')
+class _CheckPass(RollingRepairScan):
+    """RollingRepairScan outside the repair window (Run Health Scan, the repair
+    task): same one-at-a-time checks of Clyde's entries, no nightly history."""
+
+    @staticmethod
+    def _write_history(operation, *args):
+        return None
+
+
+# Partial passes skip entries Clyde checked this recently (the engine's own
+# "stale" age for its health runs).
+CHECK_PASS_STALE_SECONDS = 7 * 86400
+_check_pass_lock = _threading.Lock()
+_check_pass = {'thread': None, 'stop': None, 'full': False, 'pending': {}}
+
+# Which repair engine a check-pass source's broken files go to.
+_PROTOCOLS = ('nzb', 'torrent')
+
+
+def _check_pass_sources(protocols=None):
+    from usenet import debrid_repair_engine
+    from usenet.base import REPAIR_API, supports
+    sources = {}
+    for protocol, get_client in (('nzb', _client), ('torrent', debrid_repair_engine._client)):
+        if protocols is not None and protocol not in protocols:
+            continue
+        try:
+            client = get_client()
+        except Exception as exc:
+            logger.debug('[RepairScan] No %s client: %s', protocol, exc)
+            continue
+        if client is not None and supports(client, REPAIR_API) and client.is_enabled():
+            sources[protocol] = (client, None)
+    return sources
+
+
+def run_check_pass(full: bool = False, should_continue=lambda: True, protocols=None) -> bool:
+    """Check Clyde's own mount entries one at a time (never other apps').
+    full: every entry; otherwise those Clyde hasn't checked in a week.
+    protocols: 'nzb' and/or 'torrent' (default both).
+    Returns True when every candidate was checked."""
+    sources = _check_pass_sources(protocols)
+    if not sources:
+        logger.info('[RepairScan] No mount with health checks is set up')
         return False
+    cutoff = wall_time() if full else wall_time() - CHECK_PASS_STALE_SECONDS
+    logger.info('[RepairScan] %s check of Clyde\'s %s files started', 'Full' if full else 'Partial',
+                ' and '.join('usenet' if p == 'nzb' else 'debrid' for p in sources))
+    return _CheckPass().run(sources, should_continue, window_start=cutoff)
+
+
+def start_check_pass(full: bool = False, triggered_by: str = 'manual', protocols=None,
+                     queue: bool = False) -> bool:
+    """run_check_pass in the background, then repair what turned up broken
+    (only the protocols checked). False when a pass is already running, unless
+    queue: then this pass runs right after it (the monthly usenet check must not
+    be lost to a debrid pass that happens to be running)."""
+    protocols = tuple(p for p in (protocols or _PROTOCOLS) if p in _PROTOCOLS)
+    with _check_pass_lock:
+        if check_pass_running():
+            if not queue:
+                return False
+            pending = _check_pass['pending']
+            for p in protocols:
+                pending[p] = (pending.get(p, (False, triggered_by))[0] or full, triggered_by)
+            logger.info('[RepairScan] A check is running; %s check queued after it',
+                        '/'.join('usenet' if p == 'nzb' else 'debrid' for p in protocols))
+            return True
+        stop = _threading.Event()
+
+        def work(protocols, full, triggered_by):
+            try:
+                while True:
+                    run_check_pass(full, lambda: not stop.is_set(), protocols=protocols)
+                    if stop.is_set():
+                        return
+                    from usenet import debrid_repair_engine
+                    engines = {'nzb': sys.modules[__name__], 'torrent': debrid_repair_engine}
+                    for protocol in protocols:
+                        try:
+                            logger.info('[RepairScan] After the check: %s',
+                                        engines[protocol].run_repair(triggered_by=triggered_by))
+                        except Exception as exc:
+                            logger.error('[RepairScan] Repair after the check failed: %s', exc, exc_info=True)
+                    with _check_pass_lock:
+                        pending = _check_pass['pending']
+                        if not pending:
+                            # Under the lock: a pass asked for from now on starts its own thread
+                            _check_pass['thread'] = None
+                            return
+                        protocols = tuple(p for p in _PROTOCOLS if p in pending)
+                        full = any(pending[p][0] for p in protocols)
+                        triggered_by = pending[protocols[0]][1]
+                        pending.clear()
+                        _check_pass['full'] = full
+            except Exception:
+                logger.exception('[RepairScan] Check pass failed')
+            finally:
+                with _check_pass_lock:
+                    if _check_pass['thread'] is _threading.current_thread():
+                        _check_pass['thread'] = None
+                        _check_pass['pending'] = {}
+
+        thread = _threading.Thread(target=work, args=(protocols, full, triggered_by),
+                                   name='repair-check-pass', daemon=True)
+        _check_pass.update(thread=thread, stop=stop, full=full, pending={})
+        thread.start()
+        return True
+
+
+def check_pass_running() -> bool:
+    thread = _check_pass.get('thread')
+    return bool(thread and thread.is_alive())
+
+
+def stop_check_pass() -> bool:
+    stop = _check_pass.get('stop')
+    if stop is None or not check_pass_running():
+        return False
+    stop.set()
+    return True
+
+_listing_cache = {}
+_listing_lock = _threading.Lock()
+LISTING_CACHE_SECONDS = 20
+
+
+def health_listing(client):
+    """Every health entry on a mount (status='all'), shared for up to 20 s by the
+    usenet and debrid counts: on a 11k-job mount one listing takes ~2 s. The rolling
+    scan and repairs read their own fresh lists."""
+    key = (type(client).__name__, getattr(client, 'base_url', None))
+    now = time.monotonic()
+    with _listing_lock:
+        hit = _listing_cache.get(key)
+        if hit and now - hit[0] < LISTING_CACHE_SECONDS:
+            return hit[1]
+    entries = client.list_repair_health(timeout=60, status='all')
+    if entries is not None:
+        with _listing_lock:
+            _listing_cache[key] = (time.monotonic(), entries)
+    return entries
 
 
 def get_health_summary() -> dict:
-    """Return health-state counts from the active provider."""
+    """Health-state counts for Clyde's usenet entries (unchecked ones as unknown).
+    Other apps' NZBs on the same mount aren't counted."""
     try:
-        return _client().get_health_summary()
+        entries = health_listing(_client())
+        if entries is None:
+            return {}
+        counts: dict = {}
+        for e in only_clydes(entries):
+            if (e.get('protocol') or '').lower() == 'torrent':
+                continue
+            st = (e.get('status') or 'unknown').lower()
+            counts[st] = counts.get(st, 0) + 1
+        return counts
     except Exception as e:
         logger.debug(f'[NZBRepair] get_health_summary error: {e}')
         return {}
@@ -596,93 +723,6 @@ def _resolve_info_hash_from_provider(entry_name: str) -> str:
     except Exception as e:
         logger.debug(f'[NZBRepair] resolve_job_id error: {e}')
         return ''
-
-
-def _backfill_hash_for_item(item: dict) -> str:
-    """
-    Targeted hash backfill for a single DB item when _resolve_info_hash_from_provider fails.
-    Mirrors the logic in task_backfill_nzb_torrent_ids: tries folder name, original names,
-    filled_by_file, and original_scraped_torrent_title against the provider's entry list.
-    Returns the resolved hash string, or '' if not found.
-    Also updates filled_by_torrent_id in DB if a match is found.
-    """
-    if not item:
-        return ''
-    try:
-        from utilities.settings import get_setting
-        from database.database_writing import update_media_item
-        from usenet.base import supports, QUEUE
-
-        if not get_setting('Usenet Provider', 'url', default='').rstrip('/'):
-            return ''
-        client = _client()
-        # cli_mount job lookup only; SAB-style backends already store native ids.
-        if not supports(client, QUEUE):
-            return ''
-
-        # Build candidate names from the DB item
-        candidates = []
-        loc = item.get('location_on_disk', '') or ''
-        parts = loc.split('/')
-        if len(parts) >= 4:
-            folder_name = parts[3]
-            if folder_name:
-                candidates.append(folder_name)
-                # Extract original from {imdb-...} formatted folder
-                if '{imdb-' in folder_name:
-                    m = re.search(r'\(([^)]+)\)\s*$', folder_name)
-                    if m:
-                        candidates.append(m.group(1))
-
-        fbf = item.get('filled_by_file', '') or ''
-        if fbf:
-            candidates.append(fbf)
-            fbf_noext = fbf.rsplit('.', 1)[0] if '.' in fbf else fbf
-            if fbf_noext != fbf:
-                candidates.append(fbf_noext)
-            if '{imdb-' in fbf_noext:
-                m = re.search(r'\(([^)]+)\)\s*$', fbf_noext)
-                if m:
-                    candidates.append(m.group(1))
-
-        orig = item.get('original_scraped_torrent_title', '') or ''
-        if orig:
-            candidates.append(orig)
-
-        # Deduplicate while preserving order
-        seen = set()
-        unique_candidates = []
-        for c in candidates:
-            if c and c not in seen:
-                seen.add(c)
-                unique_candidates.append(c)
-
-        if not unique_candidates:
-            return ''
-
-        # Search provider for each candidate
-        for candidate in unique_candidates:
-            try:
-                # resolve_job_id: search=<candidate[:60]> + exact (stripped) name match.
-                found_hash = client.resolve_job_id(candidate)
-                if found_hash:
-                    logger.info(
-                        f'[NZBRepair] Targeted backfill resolved hash {found_hash!r} '
-                        f'via candidate {candidate!r} for item id={item.get("id")}'
-                    )
-                    # Update DB so future lookups work
-                    try:
-                        update_media_item(item['id'], filled_by_torrent_id=f'nzb:{found_hash}')
-                    except Exception:
-                        pass
-                    return found_hash
-            except Exception as _e:
-                logger.debug(f'[NZBRepair] backfill candidate {candidate!r} error: {_e}')
-
-    except Exception as e:
-        logger.debug(f'[NZBRepair] _backfill_hash_for_item error: {e}')
-    return ''
-
 
 def _count_live_items_for_hash(info_hash: str) -> int:
     """How many live media_items rows use nzb:{info_hash}. -1 when the lookup fails."""
@@ -1405,67 +1445,8 @@ def _delete_from_plex(item: dict) -> bool:
     return False
 
 
-def _bulk_delete_from_plex(items: list) -> dict:
-    """
-    Delete multiple items from Plex in a single API call using comma-separated ratingKeys.
-    Items with ms_item_id are batched into one DELETE request.
-    Items without ms_item_id fall back to individual _delete_from_plex calls.
-    Returns dict mapping item id → True/False deletion result.
-    """
-    results = {}
-    if not items:
-        return results
-
-    plex_url, plex_token, disabled = _plex_cfg()
-    if disabled or not plex_url or not plex_token:
-        for item in items:
-            results[item['id']] = False
-        return results
-
-    params = {'X-Plex-Token': plex_token}
-
-    # Split into items with and without ms_item_id
-    with_key = [(item['id'], str(item['ms_item_id'])) for item in items if item.get('ms_item_id')]
-    without_key = [item for item in items if not item.get('ms_item_id')]
-
-    # Bulk delete items that have ratingKeys — retry once before falling back
-    if with_key:
-        ids = [k for _, k in with_key]
-        keys_str = ','.join(ids)
-        bulk_ok = False
-        for _attempt in range(2):
-            try:
-                r = requests.delete(
-                    f'{plex_url}/library/metadata/{keys_str}',
-                    params=params, timeout=45,
-                )
-                if r.status_code in (200, 204, 404):
-                    logger.info(f'[NZBRepair] Bulk Plex delete: {len(ids)} item(s) via ratingKeys ({r.status_code})')
-                    for item_id, _ in with_key:
-                        results[item_id] = True
-                    bulk_ok = True
-                    break
-                else:
-                    logger.warning(f'[NZBRepair] Bulk Plex delete returned {r.status_code} (attempt {_attempt+1})')
-            except Exception as e:
-                logger.warning(f'[NZBRepair] Bulk Plex delete error (attempt {_attempt+1}): {e}')
-                if _attempt == 0:
-                    time.sleep(5)
-        if not bulk_ok:
-            logger.warning(f'[NZBRepair] Bulk Plex delete failed after retries — falling back to individual deletes')
-            for item in items:
-                if item.get('ms_item_id'):
-                    results[item['id']] = _delete_from_plex(item)
-
-    # Individual fallback for items without ratingKey
-    for item in without_key:
-        results[item['id']] = _delete_from_plex(item)
-
-    return results
-
-
 # ---------------------------------------------------------------------------
-# Segment blacklisting
+# Junk sources
 # ---------------------------------------------------------------------------
 
 def _resolve_repair_mount_path(location_on_disk: str) -> str:
@@ -1535,1525 +1516,309 @@ def _junk_nzb_source_reason(item: dict, location_on_disk: str) -> Optional[str]:
 
     return None
 
-
-def _parse_item_genres(raw):
-    """Genres as a list from a media_items row: JSON array, comma-separated or a list.
-
-    Some rows store a plain string ("Animation, Anime"); json.loads() on those
-    raised and every repair scrape for the item failed before it started.
-    """
-    if not raw:
-        return None
-    if isinstance(raw, (list, tuple)):
-        return list(raw)
-    try:
-        parsed = json.loads(raw)
-        if isinstance(parsed, list):
-            return parsed
-        if isinstance(parsed, str):
-            raw = parsed
-    except (ValueError, TypeError):
-        pass
-    genres = [g.strip() for g in str(raw).split(',') if g.strip()]
-    return genres or None
-
-
-def _is_junk_replacement_result(result: dict) -> bool:
-    """True when a scrape candidate must not be submitted as a repair replacement."""
-    from debrid.common.utils import is_unwanted_file
-    for key in ('title', 'original_title'):
-        if is_unwanted_file(result.get(key) or ''):
-            return True
-    return False
-
-
-def _skip_junk_in_repair(
-    db_items: list,
-    *,
-    info_hash: str,
-    nzb_url: str,
-    entry_name: str,
-    junk_reason: str,
-    triggered_by: str,
-    summary: dict,
-) -> None:
-    """Drop a junk source from the repair pipeline without touching item state."""
-    from database.not_wanted_magnets import add_to_not_wanted
-
-    _broken_segment_id = db_items[0].get('nzb_segment_id', '') if db_items else ''
-    _blacklist_broken_nzb(nzb_url, segment_id=_broken_segment_id)
-    if info_hash:
-        try:
-            add_to_not_wanted(info_hash)
-        except Exception:
-            pass
-
-    rep = db_items[0]
-    log_repair_activity(
-        item_id=rep.get('id'),
-        title=rep.get('title'),
-        media_type=rep.get('type'),
-        season_number=rep.get('season_number'),
-        episode_number=rep.get('episode_number'),
-        broken_nzb_id=info_hash or entry_name,
-        broken_nzb_title=entry_name,
-        replacement_title=junk_reason,
-        outcome='skipped_junk_source',
-        triggered_by=triggered_by,
-    )
-    summary.setdefault('skipped_junk_source', 0)
-    summary['skipped_junk_source'] += 1
-    logger.info(
-        f'[NZBRepair] {entry_name!r} — junk source ({junk_reason}); '
-        f'skipping repair ({len(db_items)} matched item(s), no state change)'
-    )
-
-
-def _blacklist_broken_nzb(nzb_url: str, segment_id: str = '') -> None:
-    """Add broken NZB URL/guid and segment ID to not-wanted lists.
-    segment_id should be passed from the DB item's nzb_segment_id column —
-    no extra HTTP fetch needed."""
-    try:
-        from database.not_wanted_magnets import (
-            add_to_not_wanted_nzb_guid,
-            add_to_not_wanted_nzb_segment,
-            add_to_not_wanted_urls,
-        )
-        if nzb_url:
-            add_to_not_wanted_nzb_guid(nzb_url)
-            # Also blacklist the raw URL as a backstop for indexers whose NZB
-            # links extract_nzb_guid() can't cleanly parse (e.g. malformed
-            # query strings missing '?') — is_url_not_wanted() does an exact
-            # base-filename match, which works as long as the indexer serves
-            # a stable URL for the same content (true for static-API-key
-            # indexers), independent of guid extraction succeeding.
-            add_to_not_wanted_urls(nzb_url)
-            logger.info(f'[NZBRepair] Blacklisted NZB URL: {nzb_url[:80]}')
-        if segment_id:
-            add_to_not_wanted_nzb_segment(segment_id)
-            logger.info(f'[NZBRepair] Blacklisted NZB segment ID: {segment_id!r}')
-    except Exception as e:
-        logger.debug(f'[NZBRepair] Blacklist error: {e}')
-
-
 # ---------------------------------------------------------------------------
-# Re-scrape for replacement
+# Manual actions
 # ---------------------------------------------------------------------------
 
-def _scrape_for_replacement(item: dict, broken_nzb_title: str, version_override: str = None) -> list:
-    """
-    Run targeted scrape for replacement NZB.
-    Returns NZB-only results with broken title and blacklisted segments filtered out.
-    """
-    try:
-        from scraper.scraper import scrape as do_scrape
-
-        media_type = item.get('type', 'movie')
-        is_episode = media_type == 'episode'
-        version = version_override or item.get('version') or 'Default'
-
-        logger.info(f'[NZBRepair] Scraping replacement for {item.get("title")!r} version={version!r}')
-
-        results, _ = do_scrape(
-            imdb_id=item.get('imdb_id', '') or '',
-            tmdb_id=str(item.get('tmdb_id', '') or ''),
-            title=item.get('title', ''),
-            year=item.get('year'),
-            content_type='episode' if is_episode else 'movie',
-            version=version,
-            season=item.get('season_number') if is_episode else None,
-            episode=item.get('episode_number') if is_episode else None,
-            multi=False,
-            genres=_parse_item_genres(item.get('genres')),
-            skip_cache_check=True,
-        )
-
-        nzb_results = [r for r in (results or []) if r.get('protocol') == 'nzb']
-        nzb_results = [r for r in nzb_results if not _is_junk_replacement_result(r)]
-
-        # Filter out not-wanted magnets/URLs/guids. Unlike scraping_queue.py's
-        # normal scrape path, this repair-specific search never went through
-        # that filtering at all — meaning a replacement candidate blacklisted
-        # for being dead (including via _blacklist_broken_nzb below, on the
-        # very entry this function is trying to replace) could still be
-        # picked again here. Same filter expression scraping_queue.py uses
-        # at its own call sites.
-        nzb_results = [
-            r for r in nzb_results
-            if not (
-                is_magnet_not_wanted(r.get('magnet') or r.get('nzb_url')) or
-                is_url_not_wanted(r.get('magnet') or r.get('nzb_url')) or
-                (r.get('nzb_url') and is_nzb_guid_not_wanted(r.get('parsed_info', {}).get('guid') or r.get('nzb_url')))
-            )
-        ]
-
-        # Filter out broken release by both structured title and raw release name
-        if broken_nzb_title:
-            _raw_broken = broken_nzb_title
-            _orig_match = re.search(r'\(([^)]+)\)\s*$', broken_nzb_title)
-            if _orig_match:
-                _raw_broken = _orig_match.group(1).replace('-[NZB Pack]', '').strip()
-            nzb_results = [
-                r for r in nzb_results
-                if r.get('title') != broken_nzb_title
-                and r.get('original_title') != broken_nzb_title
-                and r.get('title') != _raw_broken
-                and r.get('original_title') != _raw_broken
-            ]
-
-        # NZBs are NOT downloaded here. Callers drop excluded candidates by
-        # title/guid first, then call _prefetch_candidate_nzb() only on the
-        # one they are about to submit. Downloading every result up front made
-        # stuck playback repairs re-download the same already-failed NZB from
-        # every indexer each retry (every 30 min for up to 7 days), which
-        # indexers flag as abusive grab volume.
-        logger.info(f'[NZBRepair] Found {len(nzb_results)} usable replacement candidates for {item.get("title")!r}')
-        return nzb_results
-
-    except Exception as e:
-        logger.error(f'[NZBRepair] _scrape_for_replacement error: {e}', exc_info=True)
-        return []
-
-
-def _prefetch_candidate_nzb(result: dict) -> Optional[bool]:
-    """Download one candidate's NZB just before submission.
-
-    Stores the XML in ``result['_prefetched_nzb']`` (which also makes its
-    segment key visible to candidate_keys) and returns False when the NZB's
-    segment is blacklisted, so the caller skips it. A failed download returns
-    True and leaves the candidate to be submitted by URL, as before.
-    Returns None (falsy, so callers still skip it) when the indexer's daily
-    grab limit is used up: the release itself is fine and must not be
-    recorded as a failed candidate.
-    """
-    if result.get('_prefetched_nzb'):
-        return True
-    nzb_url = result.get('nzb_url') or result.get('magnet', '')
-    if not nzb_url:
-        return True
-    from usenet import indexer_quota
-    if not indexer_quota.allow_url(nzb_url, 'grab'):
-        # Submitting it by URL would make cli_mount grab it anyway: skip it.
-        logger.info(f'[NZBRepair] Skipping {result.get("title")!r}: its indexer\'s daily grab limit is used up')
-        return None
-    try:
-        indexer_quota.record_url(nzb_url, 'grab')
-        resp = requests.get(nzb_url, timeout=15, allow_redirects=True,
-                            headers={'User-Agent': 'Sabnzbd/3.0.0'})
-        if resp.status_code == 200 and '<nzb' in resp.text.lower():
-            logger.info(f'[NZBRepair] Fetched NZB for candidate {result.get("title")!r}')
-            if is_nzb_segment_not_wanted(resp.text):
-                logger.info(f'[NZBRepair] Skipping blacklisted segment: {result.get("title")!r}')
-                return False
-            result['_prefetched_nzb'] = resp.text
-    except Exception:
-        pass
-    return True
-
-
-# ---------------------------------------------------------------------------
-# Submit replacement and confirm in queue
-# ---------------------------------------------------------------------------
-
-def _submit_and_confirm_replacement(result: dict, title: str, item: dict = None) -> Tuple[Optional[str], str, str]:
-    """
-    Submit replacement NZB to provider.
-    Polls up to 30s to confirm it appears in the provider queue.
-    Returns (job_id, release_title, disposition).  ``failed`` is reserved
-    for an explicit terminal provider response; callers may immediately try
-    the next distinct candidate.  ``provisional`` means the submission was
-    accepted but its status is inconclusive, so callers must not duplicate it.
-    """
-    try:
-        from usenet import get_usenet_client, reset_usenet_client
-        reset_usenet_client()
-        client = get_usenet_client()
-
-        nzb_content = result.get('_prefetched_nzb', '')
-        nzb_url = result.get('nzb_url') or result.get('magnet', '')
-        release_title = result.get('title') or title
-
-        # Apply NZB file naming if enabled
-        if item:
-            try:
-                from routes.scraper_routes import _build_nzb_title
-                _item_type = item.get('type', '')
-                _media_type = 'tv' if _item_type == 'episode' else _item_type
-                _parsed = result.get('parsed_info', {}) or {}
-                _is_season_pack = bool(_parsed.get('seasons')) and not _parsed.get('episodes')
-                named = _build_nzb_title(
-                    title=item.get('title', '') or title,
-                    year=item.get('year', ''),
-                    imdb_id=item.get('imdb_id'),
-                    version=item.get('version', ''),
-                    original_scraped_torrent_title=release_title,
-                    media_type=_media_type,
-                    season=item.get('season_number'),
-                    episode=None if _is_season_pack else item.get('episode_number'),
-                    episode_title=item.get('episode_title'),
-                )
-                if named:
-                    release_title = named
-            except Exception:
-                pass
-
-        _is_anime = bool(item.get('trigger_is_anime', False)) if item else False
-        _media_type = item.get('type', '') if item else ''
-        _tags = item.get('tags') if item else None
-
-        if nzb_content:
-            job_id = client.add_nzb_content(nzb_content=nzb_content, title=release_title,
-                                            is_anime=_is_anime, media_type=_media_type,
-                                            tags=_tags, tags_exclusive=False)
-        elif nzb_url:
-            job_id = client.add_nzb(nzb_url=nzb_url, title=release_title,
-                                    is_anime=_is_anime, media_type=_media_type,
-                                    tags=_tags, tags_exclusive=False)
-        else:
-            return None, '', 'rejected'
-
-        if not job_id:
-            failed_job_id = getattr(client, 'last_failed_job_id', '') or ''
-            if failed_job_id:
-                logger.warning('[NZBRepair] Provider immediately failed job %s for %r', failed_job_id, release_title)
-                return failed_job_id, release_title, 'failed'
-            logger.warning(f'[NZBRepair] Provider rejected submission for {release_title!r}')
-            return None, '', 'rejected'
-
-        # Poll up to 30s to confirm job appears in provider queue
-        confirmed = False
-        terminal_failure = False
-        for attempt in range(6):
-            time.sleep(5)
-            try:
-                status = client.get_job_status(job_id)
-                if status and status.get('state') not in ('failed', 'error', 'unknown'):
-                    confirmed = True
-                    break
-                if status and status.get('state') in ('failed', 'error'):
-                    logger.warning(f'[NZBRepair] Replacement job {job_id} immediately failed: {status}')
-                    terminal_failure = True
-                    break
-            except Exception:
-                pass
-
-        if confirmed:
-            logger.info(f'[NZBRepair] Replacement confirmed in queue: job_id={job_id} title={release_title!r}')
-            return job_id, release_title, 'accepted'
-        elif terminal_failure:
-            return job_id, release_title, 'failed'
-        else:
-            logger.info(f'[NZBRepair] Replacement submitted provisionally: job_id={job_id} title={release_title!r}')
-            return job_id, release_title, 'provisional'
-
-    except Exception as e:
-        logger.error(f'[NZBRepair] _submit_and_confirm_replacement error: {e}')
-        return None, '', 'rejected'
-
-
-# ---------------------------------------------------------------------------
-# DB update for repaired item
-# ---------------------------------------------------------------------------
-
-def _update_db_for_repair(item: dict, new_job_id: str, replacement_result: dict,
-                          all_results: list, preserve_location: bool = False) -> bool:
-    """Update DB item in-place for the accepted candidate.
-    Also stores the replacement NZB segment ID so the next repair cycle can
-    blacklist it without an extra HTTP fetch."""
-    try:
-        from database.database_writing import update_media_item_state, update_media_item
-        item_id = item['id']
-        new_torrent_id = f'nzb:{new_job_id}'
-        release_title = replacement_result.get('title') or item.get('title', '')
-
-        # Strip _prefetched_nzb (full NZB XML) before storing — never persist NZB content to DB
-        def _strip_prefetched(r):
-            if '_prefetched_nzb' in r:
-                r = dict(r)
-                del r['_prefetched_nzb']
-            return r
-        chosen_keys = candidate_keys(replacement_result)
-        remaining = [
-            _strip_prefetched(r) for r in all_results
-            if not (chosen_keys and candidate_keys(r) & chosen_keys)
-            and r.get('title') != replacement_result.get('title')
-        ]
-
-        # Extract segment ID from the pre-fetched NZB XML (zero extra HTTP call)
-        new_segment_id = ''
-        _prefetched = replacement_result.get('_prefetched_nzb', '')
-        if _prefetched:
-            try:
-                from database.not_wanted_magnets import extract_nzb_segment_id
-                new_segment_id = extract_nzb_segment_id(_prefetched)
-            except Exception:
-                pass
-
-        _seg_kwargs = {'nzb_segment_id': new_segment_id} if new_segment_id else {}
-        try:
-            from database.scraper_grabs import record_grab
-            record_grab(item, replacement_result, trigger='repair', kind='nzb', release_title=release_title)
-        except Exception:
-            pass  # scraper stats are best-effort
-        update_media_item_state(
-            item_id, 'Adding',
-            filled_by_torrent_id=new_torrent_id,
-            filled_by_file=release_title,
-            filled_by_title=release_title,
-            filled_by_magnet=replacement_result.get('nzb_url') or replacement_result.get('magnet', ''),
-            debrid_folder_name=None,
-            scrape_results=remaining,
-            **_seg_kwargs,
-        )
-        update_kwargs = {'fall_back_to_single_scraper': False}
-        if not preserve_location:
-            update_kwargs['location_on_disk'] = None
-        update_media_item(item_id, **update_kwargs)
-        logger.info(f'[NZBRepair] DB updated item {item_id}: state=Adding torrent_id={new_torrent_id} segment={new_segment_id!r}')
-        return True
-    except Exception as e:
-        logger.error(f'[NZBRepair] _update_db_for_repair error: {e}')
-        return False
-
-
-def _prefetch_playback_candidate(item_id, candidate: dict) -> bool:
-    """_prefetch_candidate_nzb plus the segment-key exclusion check that the
-    title/guid-only check before the download could not do. A candidate
-    rejected here is recorded as failed so its title/guid keys exclude it
-    before any download on the next retry. A candidate skipped only because
-    its indexer's grab limit is used up is not recorded: it must stay eligible
-    once the limit resets."""
-    fetched = _prefetch_candidate_nzb(candidate)
-    if fetched is None:
-        return False
-    if not fetched:
-        record_failed_candidate(item_id, candidate, '')
-        return False
-    if candidate.get('_prefetched_nzb') and candidate_is_excluded(item_id, candidate):
-        logger.info('[NZBPlayback] Excluding failed candidate by segment %r', candidate.get('title'))
-        record_failed_candidate(item_id, candidate, '')
-        return False
-    return True
-
-
-def find_and_submit_playback_candidate(repair_row: dict, item: dict) -> str:
-    """Re-run the same scrape/submit/exclude pipeline used for the initial
-    broken-entry repair, for a playback repair whose accepted candidate was
-    itself later found broken (status='awaiting_candidate'). Reuses
-    candidate_is_excluded/set_playback_candidate so a previously-failed
-    candidate (already recorded in excluded_keys_json by the caller) is
-    never re-tried. Returns an outcome string used only for retry
-    scheduling/logging by the completion worker — never raises.
-    """
-    item_id = item['id']
-    repair_id = repair_row.get('id')
-    old_info_hash = repair_row.get('old_info_hash')
-    blocked, block_reason = playback_candidate_search_blocked(repair_id, item_id, old_info_hash)
-    if blocked:
-        logger.info(
-            '[NZBPlayback] Skipping candidate search for item %s repair=%s: %s',
-            item_id, repair_id, block_reason,
-        )
-        return block_reason
-    broken_nzb_title = (item.get('debrid_folder_name') or item.get('filled_by_file')
-                         or repair_row.get('old_entry_name') or item.get('title') or '')
-    candidates = _scrape_for_replacement(item, broken_nzb_title)
-    seen_keys = set()
-    unique_candidates = []
-    for candidate in candidates:
-        keys = candidate_keys(candidate)
-        if not keys or keys & seen_keys:
-            continue
-        seen_keys |= keys
-        if candidate_is_excluded(item_id, candidate):
-            continue
-        unique_candidates.append(candidate)
-    if not unique_candidates:
-        # 'all_excluded': the indexers only have releases that already failed
-        # for this item, so the worker ends the repair instead of retrying
-        # as it does for an empty search.
-        return 'all_excluded' if candidates else 'no_replacement'
-
-    for candidate in unique_candidates:
-        blocked, block_reason = playback_candidate_search_blocked(repair_id, item_id, old_info_hash)
-        if blocked:
-            logger.info(
-                '[NZBPlayback] Aborting candidate search mid-pipeline for item %s repair=%s: %s',
-                item_id, repair_id, block_reason,
-            )
-            return block_reason
-        if _is_junk_replacement_result(candidate):
-            logger.info(
-                '[NZBPlayback] Skipping junk replacement candidate %r',
-                candidate.get('title'),
-            )
-            continue
-        if not _prefetch_playback_candidate(item_id, candidate):
-            continue
-        job_id, submitted_title, disposition = _submit_and_confirm_replacement(
-            candidate, item.get('title', ''), item=item)
-        if disposition in ('failed', 'rejected'):
-            record_failed_candidate(item_id, candidate, job_id or '')
-            logger.warning(
-                '[NZBPlayback] Retry candidate rejected (%s); trying next distinct result: %r',
-                disposition, candidate.get('title'),
-            )
-            continue
-        best = dict(candidate)
-        best.setdefault('original_title', best.get('title', ''))
-        if submitted_title:
-            best['title'] = submitted_title
-        if not set_playback_candidate(item_id, best, job_id, submitted_title or best.get('title', '')):
-            record_failed_candidate(item_id, best, job_id)
-            logger.error('[NZBPlayback] Could not persist retry candidate %s for item %s', job_id, item_id)
-            return 'persist_failed'
-        if not _update_db_for_repair(item, job_id, best, unique_candidates, preserve_location=True):
-            logger.error('[NZBPlayback] Could not move retry candidate %s into Adding for item %s', job_id, item_id)
-            return 'db_update_failed'
-        logger.info(
-            '[NZBPlayback] Fresh candidate %s accepted for item %s after prior replacement also failed',
-            job_id, item_id,
-        )
-        return 'submitted'
-    return 'submission_failed'
-
-
-def _collect_playback_repair_sources(repair: dict, item: dict) -> list[tuple[str, str]]:
-    """Deduped (info_hash, entry_name) pairs for an aborted playback repair."""
-    seen: set[str] = set()
-    sources: list[tuple[str, str]] = []
-
-    def _add(info_hash, entry_name) -> None:
-        h = (info_hash or '').strip()
-        name = (entry_name or h or '').strip()
-        if not h:
-            return
-        key = h.lower()
-        if key in seen:
-            return
-        seen.add(key)
-        sources.append((h, name))
-
-    _add(repair.get('old_info_hash'), repair.get('old_entry_name'))
-    _add(repair.get('candidate_info_hash'), repair.get('candidate_title'))
-
-    torrent_id = item.get('filled_by_torrent_id') or ''
-    if torrent_id.startswith('nzb:'):
-        _add(torrent_id[4:], item.get('filled_by_title') or item.get('debrid_folder_name')
-              or item.get('filled_by_file'))
-    return sources
-
-
-def _find_paths_for_release(item: dict, entry_name: str) -> list[str]:
-    """Symlink/real paths on disk that belong to a specific release folder name."""
-    if not entry_name:
-        return []
-    paths: list[str] = []
-    loc = item.get('location_on_disk') or ''
-    if loc and entry_name in loc and os.path.lexists(loc):
-        paths.append(loc)
-
-    search_dirs: list[str] = []
-    if loc:
-        search_dirs.append(os.path.dirname(loc))
-    try:
-        from utilities.local_library_scan import get_symlink_path
-        probe = dict(item)
-        probe['filled_by_title'] = entry_name
-        probe['original_scraped_torrent_title'] = entry_name
-        probe['debrid_folder_name'] = entry_name
-        guessed = get_symlink_path(probe, f'{entry_name}.mkv', skip_jikan_lookup=True)
-        if guessed:
-            search_dirs.append(os.path.dirname(guessed))
-            if os.path.lexists(guessed):
-                paths.append(guessed)
-    except Exception as exc:
-        logger.debug('[NZBRepair] symlink path probe failed for %r: %s', entry_name, exc)
-
-    needle_paren = f'({entry_name})'
-    for directory in search_dirs:
-        if not directory or not os.path.isdir(directory):
-            continue
-        try:
-            for name in os.listdir(directory):
-                if entry_name not in name and needle_paren not in name:
-                    continue
-                full = os.path.join(directory, name)
-                if os.path.islink(full) or os.path.isfile(full):
-                    paths.append(full)
-        except OSError as exc:
-            logger.debug('[NZBRepair] could not scan %r: %s', directory, exc)
-    return list(dict.fromkeys(paths))
-
-
-def _remove_path_from_media_server(item: dict, path: str) -> None:
-    if not path:
-        return
-    try:
-        from utilities.plex_functions import remove_file_from_plex
-        ep_title = item.get('episode_title') if item.get('type') != 'movie' else None
-        remove_file_from_plex(item.get('title', ''), path, ep_title)
-    except Exception as exc:
-        logger.warning('[NZBRepair] media-server file removal failed for %r: %s', path, exc)
-
-
-def _unlink_if_present(path: str) -> None:
-    try:
-        if os.path.islink(path) or os.path.isfile(path):
-            os.unlink(path)
-            logger.info('[NZBRepair] Removed symlink/file %r', path)
-    except OSError as exc:
-        logger.warning('[NZBRepair] Could not remove %r: %s', path, exc)
-
-
-def _teardown_playback_repair_mounts(repair: dict, item: dict) -> None:
-    """Remove broken + partial-replacement mounts when aborting a playback repair."""
-    sources = _collect_playback_repair_sources(repair, item)
-    if not sources:
-        return
-    logger.info(
-        '[NZBRepair] Teardown playback repair=%s item=%s sources=%s',
-        repair.get('id'), item.get('id'), [s[0] for s in sources],
-    )
-    client = _client()
-    for info_hash, entry_name in sources:
-        try:
-            from usenet.base import supports, EXACT_REMOVE
-            if supports(client, EXACT_REMOVE):
-                client.remove_nzb_exact(info_hash)
-            else:
-                _delete_from_provider(info_hash, entry_name)
-        except Exception as exc:
-            logger.warning('[NZBRepair] Provider teardown failed for %r: %s', info_hash, exc)
-        for path in _find_paths_for_release(item, entry_name):
-            _remove_path_from_media_server(item, path)
-            _unlink_if_present(path)
-
-
-def _move_to_wanted(item: dict) -> None:
-    """Move item back to Wanted without touching Plex or provider."""
-    try:
-        from database.database_writing import update_media_item_state, update_media_item
-        item_id = item['id']
-        try:
-            from database.scraper_grabs import mark_current_grab
-            mark_current_grab(item_id, 'repaired', 'NZB repair: re-scrape')
-        except Exception:
-            pass  # scraper stats are best-effort
-        update_media_item_state(
-            item_id, 'Wanted',
-            filled_by_torrent_id=None,
-            filled_by_file=None,
-            filled_by_title=None,
-            debrid_folder_name=None,
-        )
-        update_media_item(item_id, location_on_disk=None, fall_back_to_single_scraper=False)
-        logger.info(f'[NZBRepair] Moved item {item_id} to Wanted for re-scrape')
-    except Exception as e:
-        logger.error(f'[NZBRepair] _move_to_wanted error for item {item.get("id")}: {e}')
-
-
-# Item IDs that were just moved to Wanted by a manual retry, consumed
-# (popped) by scraping_queue's season-pack coalescing check on that item's
-# very next scrape pass. Lets a manual retry skip coalescing for exactly one
-# attempt — e.g. so it can't loop forever re-coalescing into a sibling's
-# ghost job the way it was retried to get away from — without touching
-# coalescing behavior for every other (non-retried) item that scrapes.
-_manual_retry_pending: set = set()
-_manual_retry_pending_lock = _threading.Lock()
-
-
-def _apply_manual_retry_reset(
-    item_id: int,
-    broken_nzb_id: str = '',
-    *,
-    extra_hashes: Optional[list] = None,
-) -> dict:
-    """Shared cleanup for manual retry and cancelled playback repairs."""
+def send_item_to_wanted(item_id: int, broken_nzb_id: str = '') -> dict:
+    """Repairs page button: send one item back to Wanted. Its current file stays
+    in the library until a replacement is collected."""
     item = _find_db_item_by_id(item_id)
     if not item:
-        return {'outcome': 'error', 'message': f'No DB item found for id {item_id}'}
-
-    nzb_url = item.get('filled_by_magnet', '')
-    if nzb_url:
-        _blacklist_broken_nzb(nzb_url, item.get('nzb_segment_id', '') or '')
-
-    if extra_hashes:
-        from database.not_wanted_magnets import add_to_not_wanted
-        for info_hash in extra_hashes:
-            if not info_hash:
-                continue
-            try:
-                add_to_not_wanted(info_hash)
-            except Exception:
-                pass
-
-    if get_setting('File Management', 'file_collection_management') != 'Symlinked/Local':
-        _delete_from_plex(item)
-
-    torrent_id = item.get('filled_by_torrent_id') or ''
-    provider_job_id = torrent_id[4:] if torrent_id.startswith('nzb:') else (torrent_id or broken_nzb_id)
-    if provider_job_id and torrent_id:
-        conn = get_db_connection()
-        try:
-            sibling_count = conn.execute(
-                "SELECT COUNT(*) FROM media_items "
-                "WHERE filled_by_torrent_id = ? AND state IN ('Collected','Upgrading','Checking') AND id != ?",
-                (torrent_id, item_id)
-            ).fetchone()[0]
-        finally:
-            conn.close()
-        if sibling_count == 0:
-            _delete_from_provider(provider_job_id, provider_job_id)
-        else:
-            logger.info(
-                f'[NZBRepair] Manual retry: skipping provider delete for {provider_job_id!r} — '
-                f'{sibling_count} sibling(s) still rely on it'
-            )
-    elif provider_job_id:
-        _delete_from_provider(provider_job_id, provider_job_id)
-
-    _move_to_wanted(item)
-
-    with _manual_retry_pending_lock:
-        _manual_retry_pending.add(item_id)
-
-    try:
-        from database.database_writing import update_media_item
-        update_media_item(item_id, collected_at=None)
-    except Exception as e:
-        logger.warning(f'[NZBRepair] Could not clear stale collected_at for item {item_id}: {e}')
-
-    return {'outcome': 'ok', 'item': item}
-
-
-def reset_item_to_wanted_from_repair(repair: dict) -> dict:
-    """Cancel an in-flight playback repair and reset the item to Wanted."""
-    item_id = int(repair['cli_debrid_id'])
-    item = _find_db_item_by_id(item_id)
-    if not item:
-        return {'outcome': 'error', 'message': f'No DB item found for id {item_id}'}
-    _teardown_playback_repair_mounts(repair, item)
-    broken_nzb_id = repair.get('old_info_hash') or repair.get('old_entry_name') or ''
-    result = _apply_manual_retry_reset(
-        item_id,
-        broken_nzb_id,
-        extra_hashes=[repair.get('old_info_hash'), repair.get('candidate_info_hash')],
-    )
-    if result.get('outcome') != 'ok':
-        return result
-
-    item = result['item']
-    conn = get_db_connection()
-    try:
-        if repair.get('activity_id'):
-            conn.execute(
-                """UPDATE nzb_repair_activity
-                   SET outcome='manual_retry', triggered_by='manual', repair_attempts=0,
-                       updated_at=CURRENT_TIMESTAMP
-                   WHERE id=?""",
-                (repair['activity_id'],),
-            )
-        else:
-            log_repair_activity(
-                item_id=item_id,
-                title=item.get('title'),
-                media_type=item.get('type'),
-                season_number=item.get('season_number'),
-                episode_number=item.get('episode_number'),
-                broken_nzb_id=broken_nzb_id,
-                broken_nzb_title=repair.get('old_entry_name') or item.get('filled_by_file', ''),
-                outcome='manual_retry',
-                triggered_by='manual',
-                repair_attempts=0,
-            )
-        conn.commit()
-    finally:
-        conn.close()
-
-    logger.info('[NZBRepair] Cancelled playback repair %s; item %s reset to Wanted', repair.get('id'), item_id)
-    return {'outcome': 'ok', 'message': 'Repair cancelled; item reset to Wanted for re-scrape'}
-
-
-def retry_exhausted_item(item_id: int, broken_nzb_id: str = '') -> dict:
-    """Manually retry an item stuck at 'skipped_max_attempts' (give_up).
-
-    The give_up gate short-circuits before Plex/provider deletion ever runs,
-    so the dead entry is likely still sitting there — clean it up here,
-    blacklist it so re-scrape can't just pick the same dead release again,
-    then move the item back to Wanted. Also logs a fresh activity row with
-    repair_attempts=0 so a later get_repair_state() lookup for this
-    broken_nzb_id derives give_up=False again, in case it resurfaces.
-    """
-    result = _apply_manual_retry_reset(item_id, broken_nzb_id)
-    if result.get('outcome') != 'ok':
-        return result
-    item = result['item']
-
-    log_repair_activity(
-        item_id=item_id,
-        title=item.get('title'),
-        media_type=item.get('type'),
-        season_number=item.get('season_number'),
-        episode_number=item.get('episode_number'),
-        broken_nzb_id=broken_nzb_id,
-        broken_nzb_title=item.get('filled_by_file', ''),
-        outcome='manual_retry',
+        return {'outcome': 'not_found', 'message': f'Item {item_id} not found'}
+    torrent_id = str(item.get('filled_by_torrent_id') or '')
+    protocol = protocol_of(item)
+    broken_id = broken_nzb_id or activity_id(
+        protocol, torrent_id[4:] if torrent_id.startswith('nzb:') else torrent_id)
+    moved = send_broken_to_wanted(
+        [item],
+        broken_id=broken_id,
+        broken_title=item.get('filled_by_title') or item.get('filled_by_file') or '',
+        reason='sent back by hand',
         triggered_by='manual',
-        repair_attempts=0,
     )
-    logger.info(f'[NZBRepair] Manual retry: item {item_id} reset to Wanted (was skipped_max_attempts)')
-    return {'outcome': 'ok', 'message': 'Item reset to Wanted for re-scrape'}
+    if not moved:
+        return {'outcome': 'skipped',
+                'message': f'Item is {item.get("state")}; only Collected, Checking or Upgrading items are sent back'}
+    return {'outcome': 'ok',
+            'message': 'Sent back to Wanted. The current file stays until a replacement is collected.'}
 
 
-# ---------------------------------------------------------------------------
-# Settings helpers
-# ---------------------------------------------------------------------------
-
-def get_available_versions() -> list:
-    try:
-        versions = get_setting('Scraping', 'versions', {})
-        return sorted(versions.keys()) if versions else []
-    except Exception:
-        return []
-
-
-def get_repair_version() -> str:
-    return get_setting('Usenet Provider', 'repair_version', '') or ''
-
-
-def set_repair_version(version: str) -> None:
-    from utilities.settings import set_setting
-    set_setting('Usenet Provider', 'repair_version', version or '')
-
-
-# ---------------------------------------------------------------------------
-# Single-entry repair
-# ---------------------------------------------------------------------------
-
-def repair_single_entry(entry_name: str, version_override: str = None) -> dict:
-    """Repair a single broken entry by name. Returns outcome dict."""
-    broken_entries = fetch_broken_items()
-    entry = next((e for e in broken_entries if _entry_name(e) == entry_name), None)
+def repair_single_entry(entry_name: str) -> dict:
+    """Repair one broken entry from the broken list by name."""
+    entry = next((e for e in fetch_broken_items() if _entry_name(e) == entry_name), None)
     if not entry:
         return {'outcome': 'not_found', 'message': f'Entry {entry_name!r} not found in broken list'}
-    if version_override is None:
-        saved = get_repair_version()
-        if saved:
-            version_override = saved
-    # Re-use inner loop logic by calling _run_repair_inner on just this entry
     with _repair_lock:
-        return _repair_single_entry_inner(entry, version_override=version_override)
-
-
-def _repair_single_entry_inner(entry: dict, version_override: str = None) -> dict:
-    """Run repair logic for one entry. Must be called with _repair_lock held."""
-    entry_name = _entry_name(entry)
-    info_hash = entry.get('info_hash') or entry.get('hash') or ''
-    if not info_hash and entry_name:
-        info_hash = _resolve_info_hash_from_provider(entry_name)
-
-    try:
-        db_items = []
-        if info_hash:
-            single = _find_db_item_by_info_hash(info_hash)
-            if single:
-                db_items = [single]
-        if not db_items and entry_name and not entry.get('hash_is_authoritative'):
-            db_items = _find_db_items_by_entry_name(entry_name)
-        if db_items is AMBIGUOUS:
-            return {'outcome': 'ambiguous', 'message': f'Multiple versions ambiguously match {entry_name!r} — refusing to guess which to repair'}
-        db_items = [i for i in db_items if i.get('state') in ('Collected', 'Checking', 'Upgrading', 'Adding')]
-        if not db_items:
-            return {'outcome': 'not_found', 'message': f'No matching DB item for {entry_name!r}'}
-        # Run repair on just this entry using the full inner loop
-        from usenet.repair_engine import _run_repair_inner
-        # Pass entry directly — we borrow the inner logic via a single-entry broken list
-        _orig_fetch = None
-        try:
-            import usenet.repair_engine as _re_mod
-            _orig_fetch = _re_mod.fetch_broken_items
-            _re_mod.fetch_broken_items = lambda: [entry]
-            result = _run_repair_inner(triggered_by='manual_single', version_override=version_override)
-            return {'outcome': 'ok', 'summary': result}
-        finally:
-            if _orig_fetch is not None:
-                _re_mod.fetch_broken_items = _orig_fetch
-    except Exception as e:
-        logger.error(f'[NZBRepair] single entry repair error for {entry_name!r}: {e}', exc_info=True)
-        return {'outcome': 'error', 'message': str(e)}
+        summary = _run_repair_inner(triggered_by='manual_single', broken_entries=[entry])
+    return {'outcome': 'ok', 'summary': summary}
 
 
 # ---------------------------------------------------------------------------
 # Main repair loop
 # ---------------------------------------------------------------------------
 
-def run_repair(triggered_by: str = 'scheduled', version_override: str = None,
-               broken_entries=None) -> dict:
-    """
-    Full repair cycle. Returns summary dict with counts.
-    Uses a module-level lock to prevent concurrent runs from the automated
-    health check and manual UI trigger processing the same items simultaneously.
+_REASON_TEXT = {
+    'usenet_segment_missing': 'missing usenet articles',
+    'usenet_manifest_missing': 'segment map missing',
+    'usenet_manifest_invalid': 'segment map corrupt',
+    'media_probe_failed': 'file does not play',
+    'media_no_playable_stream': 'no playable stream',
+}
 
-    Correct operation order (never delete before confirming replacement):
-      1. Find replacement → submit → confirm in queue
-      2. Delete from Plex (ms_item_id first, location_on_disk fallback)
-      3. Delete from provider
-      4. Update DB to Adding with new torrent_id
+
+def _reason_text(entry: dict) -> str:
+    reason = entry.get('failure_reason') or entry.get('reason') or ''
+    text = _REASON_TEXT.get(reason, reason.replace('_', ' ') if reason else 'reported broken')
+    if entry.get('via') in ('playback', 'prewarm'):
+        text += ' during playback'
+    return text
+
+
+def run_repair(triggered_by: str = 'scheduled', broken_entries=None) -> dict:
+    """Send every item whose usenet file the mount reports broken back to Wanted.
+
+    One run at a time: the health-check tick, the repair task and the Repairs
+    page can all start one.
     """
     if not _repair_lock.acquire(blocking=False):
         logger.info(f'[NZBRepair] Repair already in progress — skipping {triggered_by!r} trigger')
         return {'skipped': 'already_running'}
-
     try:
-        return _run_repair_inner(triggered_by=triggered_by, version_override=version_override,
-                                 broken_entries=broken_entries)
+        return _run_repair_inner(triggered_by=triggered_by, broken_entries=broken_entries)
     finally:
         _repair_lock.release()
 
 
-def _run_repair_inner(triggered_by: str = 'scheduled', version_override: str = None,
-                      *, broken_entries=None) -> dict:
-    """Inner repair logic — called only when _repair_lock is held."""
-    if version_override is None:
-        saved = get_repair_version()
-        if saved:
-            version_override = saved
-            logger.info(f'[NZBRepair] Using saved repair version: {version_override!r}')
+def _match_broken_entry(entry, entry_name, info_hash, exact, triggered_by, summary):
+    """The rows that play a broken entry's file. Returns None when the entry was
+    dealt with here (a file no row plays, or an ambiguous match)."""
+    if exact:
+        item = _find_db_item_by_id(exact['cli_debrid_id'])
+        if item and str(item.get('filled_by_torrent_id') or '') in (info_hash, f'nzb:{info_hash}'):
+            return [item]
+        if item:
+            logger.info(
+                '[NZBRepair] Item %s no longer plays job %s; not matching it by name',
+                exact['cli_debrid_id'], info_hash,
+            )
+        return []
+
+    db_items = []
+    if info_hash:
+        # A per-file report names the broken file: pin it to the row that plays
+        # it, so a pack or a duplicate row isn't ambiguous.
+        pinned = _resolve_broken_file(entry, info_hash)
+        if pinned and pinned[0] == 'unused':
+            file_name = entry.get('file_name') or ''
+            cleared = _clear_unused_broken_file(entry, entry_name, info_hash, pinned[1])
+            logger.info(
+                f'[NZBRepair] {entry_name!r} — broken file {file_name!r} is not played by any of the '
+                f'{len(pinned[1])} live item(s) on this job; '
+                + ('hid it on the mount' if cleared else 'leaving it (mount did not accept the clear)')
+            )
+            log_once(broken_id=info_hash,
+                     outcome='unused_file',
+                     broken_nzb_title=f'{entry_name} — {file_name}' if file_name else entry_name,
+                     triggered_by=triggered_by)
+            summary['unused_files'] = summary.get('unused_files', 0) + 1
+            return None
+        if pinned:
+            db_items = [pinned[1]]
+        else:
+            single = _find_db_item_by_info_hash(info_hash)
+            if single:
+                db_items = [single]
+
+    # Name matching only when the hash is not authoritative.
+    if not db_items and entry_name and not entry.get('hash_is_authoritative'):
+        db_items = _find_db_items_by_entry_name(entry_name)
+
+    if db_items is AMBIGUOUS:
+        # Several versions match by name. Never guess, and never delete the job:
+        # a live row we can't identify may need it.
+        logger.warning(f'[NZBRepair] {entry_name!r} — ambiguous multi-version match, skipping')
+        log_once(broken_id=info_hash or entry_name, outcome='ambiguous',
+                 broken_nzb_title=entry_name, triggered_by=triggered_by)
+        summary['ambiguous'] += 1
+        return None
+    return db_items
+
+
+def _with_rows_on_the_same_file(rows, info_hash, file_name=''):
+    """rows plus every other live row of the job that plays the same file: a
+    double episode (S01E01E02) or one file shared by two versions. They break
+    together, so they go back to Wanted together."""
+    if not info_hash:
+        return rows
+    names = [file_name] if file_name else [r.get('filled_by_file') for r in rows if r.get('filled_by_file')]
+    if not names:
+        return rows
+    try:
+        conn = get_db_connection()
+        try:
+            live = [dict(r) for r in conn.execute(
+                "SELECT * FROM media_items WHERE filled_by_torrent_id = ? "
+                "AND state IN ('Collected','Checking','Upgrading')",
+                (f'nzb:{info_hash}',),
+            ).fetchall()]
+        finally:
+            conn.close()
+    except Exception as e:
+        logger.debug(f'[NZBRepair] same-file lookup error for {info_hash}: {e}')
+        return rows
+    have = {r['id'] for r in rows}
+    extra = [r for r in live if r['id'] not in have and any(_row_plays_file(r, n) for n in names)]
+    if extra:
+        logger.info(f'[NZBRepair] {len(extra)} more item(s) play the same broken file: '
+                    f'{[r["id"] for r in extra]}')
+    return rows + extra
+
+
+def _handle_orphan(entry_name, info_hash, exact, triggered_by, summary, entry=None):
+    """A broken entry no live row plays. Clear it from the mount when nothing
+    else depends on its job, so it stops being reported. A job Clyde never had
+    (another app's) is only listed."""
+    if not added_by_clyde(info_hash, 'usenet', entry or exact):
+        logger.info(f'[NZBRepair] {entry_name!r} was not added by Clyde — leaving it alone')
+        log_once(broken_id=info_hash or entry_name, outcome='not_clyde', broken_nzb_title=entry_name,
+                 triggered_by=triggered_by)
+        summary['not_clyde'] = summary.get('not_clyde', 0) + 1
+        return
+    if info_hash and rows_waiting_on(info_hash):
+        # Another file of this job belongs to a row waiting for its replacement;
+        # the replacement's cleanup removes the job.
+        summary['waiting'] += 1
+        return
+    if info_hash and _count_live_items_for_hash(info_hash) != 0:
+        # Live rows share the job (a pack, or two versions): deleting it would
+        # take their files too.
+        logger.warning(f'[NZBRepair] {entry_name!r} — job {info_hash} is still used by live items; leaving it')
+        log_once(broken_id=info_hash, outcome='ambiguous', broken_nzb_title=entry_name,
+                 triggered_by=triggered_by)
+        summary['ambiguous'] += 1
+        return
+    if info_hash:
+        logger.info(f'[NZBRepair] No live item plays {entry_name!r} — removing it from the mount')
+        _delete_from_provider(info_hash, entry_name)
+        if exact:
+            # The mount keys broken health by entry name, so the delete alone
+            # doesn't clear the record.
+            acknowledge_stale_target(exact)
+    log_once(broken_id=info_hash or entry_name, outcome='not_found', broken_nzb_title=entry_name,
+             triggered_by=triggered_by)
+    summary['not_found'] += 1
+
+
+def _run_repair_inner(triggered_by: str = 'scheduled', *, broken_entries=None) -> dict:
+    """Repair loop body; call with _repair_lock held."""
 
     summary = {
         'broken_found': 0,
         'matched': 0,
-        'replaced': 0,
-        'no_replacement': 0,
-        'submission_failed': 0,
-        'skipped_backoff': 0,
-        'skipped_max_attempts': 0,
+        'sent_to_wanted': 0,
+        'waiting': 0,
         'skipped_junk_source': 0,
         'not_found': 0,
+        'ambiguous': 0,
         'errors': 0,
     }
-
     if broken_entries is None:
         broken_entries = fetch_broken_items()
     summary['broken_found'] = len(broken_entries)
-
     if not broken_entries:
         logger.info('[NZBRepair] No broken items found — nothing to do')
         return summary
-
     logger.info(f'[NZBRepair] Processing {len(broken_entries)} broken entries')
 
     for entry in broken_entries:
         entry_name = _entry_name(entry)
         info_hash = entry.get('info_hash') or entry.get('hash') or ''
-        nzb_url = entry.get('nzb_url') or entry.get('url') or ''
-        playback_target = _exact_playback_target(entry)
-
-        # Resolve job UUID from provider if not in health response
         if not info_hash and entry_name:
             info_hash = _resolve_info_hash_from_provider(entry_name)
-            if info_hash:
-                logger.info(f'[NZBRepair] Resolved job UUID={info_hash!r} for {entry_name!r}')
-
-        logger.info(f'[NZBRepair] Processing broken entry: {entry_name!r} hash={info_hash!r}')
-
+        exact = _exact_target(entry, info_hash)
         try:
-            # --- Step 1: Match to CLI DB ---
-            db_items = []
-            if playback_target:
-                exact_item = _find_db_item_by_id(playback_target['cli_debrid_id'])
-                if exact_item:
-                    current = str(exact_item.get('filled_by_torrent_id') or '')
-                    if current in (info_hash, f'nzb:{info_hash}'):
-                        db_items = [exact_item]
-                    else:
-                        logger.warning(
-                            '[NZBPlayback] Item %s no longer owns old UUID %s; refusing fuzzy repair',
-                            playback_target['cli_debrid_id'], info_hash,
-                        )
-            elif info_hash:
-                # Per-file reports (health check) name the broken file: pin it to the
-                # row that plays it, so a pack or a duplicate row isn't "ambiguous" and
-                # a lone remaining row isn't repaired for another episode's file.
-                pinned = _resolve_broken_file(entry, info_hash)
-                if pinned and pinned[0] == 'unused':
-                    _file = entry.get('file_name') or ''
-                    cleared = _clear_unused_broken_file(entry, entry_name, info_hash, pinned[1])
-                    logger.info(
-                        f'[NZBRepair] {entry_name!r} — broken file {_file!r} is not played by any of the '
-                        f'{len(pinned[1])} live item(s) on this job; '
-                        + ('hid it on the mount' if cleared else 'leaving it (mount did not accept the clear)')
-                    )
-                    _key = (info_hash, _file)
-                    if _key not in _unused_reported:
-                        _unused_reported.add(_key)
-                        log_repair_activity(
-                            broken_nzb_id=info_hash,
-                            broken_nzb_title=f'{entry_name} — {_file}' if _file else entry_name,
-                            outcome='unused_file',
-                            triggered_by=triggered_by,
-                        )
-                    summary['unused_files'] = summary.get('unused_files', 0) + 1
-                    continue
-                if pinned:
-                    db_items = [pinned[1]]
-                else:
-                    single = _find_db_item_by_info_hash(info_hash)
-                    if single:
-                        db_items = [single]
-
-            # Fuzzy fallback only when hash is not authoritative (nzbdav sets hash_is_authoritative)
-            if not playback_target and not db_items and entry_name and not entry.get('hash_is_authoritative'):
-                db_items = _find_db_items_by_entry_name(entry_name)
-
-            if db_items is AMBIGUOUS:
-                # Multiple versions ambiguously matched — do NOT fall through to the
-                # orphan-delete branch below, which would delete a cli_mount entry
-                # that a live (but unidentified) row still depends on.
-                logger.warning(f'[NZBRepair] {entry_name!r} — ambiguous multi-version match, skipping without deleting')
-                log_repair_activity(
-                    broken_nzb_id=info_hash or entry_name,
-                    broken_nzb_title=entry_name,
-                    outcome='ambiguous',
-                    triggered_by=triggered_by,
-                )
-                summary['errors'] += 1
+            if info_hash and rows_waiting_on(info_hash, entry.get('file_name') or ''):
+                logger.debug(f'[NZBRepair] {entry_name!r} — already sent back, waiting for a replacement')
+                note_waiting_given_up(info_hash, entry.get('file_name') or '', broken_id=info_hash,
+                                      broken_title=entry_name, triggered_by=triggered_by)
+                summary['waiting'] += 1
                 continue
 
-            # Only repair items in live, repairable states
-            db_items = [i for i in db_items
-                        if i.get('state') in ('Collected', 'Checking', 'Upgrading', 'Adding')]
+            db_items = _match_broken_entry(entry, entry_name, info_hash, exact, triggered_by, summary)
+            if db_items is None:
+                continue
+            db_items = [i for i in db_items if i.get('state') in REPAIRABLE_STATES]
 
-            # For fuzzy-matched Collected items, skip any whose current filled_by_torrent_id
-            # does NOT match the broken entry's job ID. This means the item was already
-            # successfully re-collected under a different NZB — the stale debrid_folder_name
-            # just happens to match the broken entry name.
-            if info_hash and db_items:
-                def _matches_broken(item):
-                    if item.get('state') != 'Collected':
-                        return True
-                    torrent_id = item.get('filled_by_torrent_id') or ''
-                    # filled_by_torrent_id is stored as "nzb:<uuid>"
-                    return torrent_id == info_hash or torrent_id == f'nzb:{info_hash}'
-                filtered = [i for i in db_items if _matches_broken(i)]
-                if len(filtered) < len(db_items):
-                    skipped = [i.get('id') for i in db_items if not _matches_broken(i)]
-                    logger.info(f'[NZBRepair] Skipping already-replaced Collected items {skipped} for {entry_name!r} — torrent_id mismatch')
-                    db_items = filtered
+            # A Collected row matched by name may already play a different job: the
+            # stale folder name just matches. Leave it alone.
+            if info_hash:
+                db_items = [i for i in db_items
+                            if i.get('state') != 'Collected'
+                            or (i.get('filled_by_torrent_id') or '') in (info_hash, f'nzb:{info_hash}')]
+
+            # One broken file sends back only the items that play it, never the rest
+            # of a pack. A report matched by release name that doesn't say which
+            # file broke can't be pinned, so a multi-file release is left alone.
+            if len(db_items) > 1 and not exact:
+                file_name = entry.get('file_name') or ''
+                if file_name:
+                    db_items = [i for i in db_items if _row_plays_file(i, file_name)]
+                elif len({(i.get('filled_by_file') or '').lower() for i in db_items}) > 1:
+                    logger.warning(f'[NZBRepair] {entry_name!r} — {len(db_items)} items share it and the '
+                                   f'broken file is not named; sending none back')
+                    log_once(broken_id=info_hash or entry_name, outcome='ambiguous',
+                             broken_nzb_title=entry_name, triggered_by=triggered_by)
+                    summary['ambiguous'] += 1
+                    continue
+                if not db_items:
+                    log_once(broken_id=info_hash or entry_name, outcome='ambiguous',
+                             broken_nzb_title=f'{entry_name} — {file_name}', triggered_by=triggered_by)
+                    summary['ambiguous'] += 1
+                    continue
 
             if not db_items:
-                # Orphan — no CLI DB match.
-                # Only attempt provider delete if we have a hash — name-search deletes
-                # are slow (one API call per orphan) and orphans with no hash are usually
-                # already gone from the provider queue.
-                if playback_target:
-                    logger.warning(
-                        '[NZBPlayback] Exact item %s is unavailable or changed; leaving mounted file untouched',
-                        playback_target['cli_debrid_id'],
-                    )
-                    if _has_pending_exact_playback_repair(playback_target, info_hash):
-                        logger.info(
-                            '[NZBPlayback] Exact old file already belongs to an active repair; '
-                            'retaining its canonical activity and suppressing duplicate Not Found '
-                            '(item=%s uuid=%s file=%s)',
-                            playback_target['cli_debrid_id'], info_hash,
-                            playback_target['file_name'],
-                        )
-                        continue
-                    # No repair still owns this old UUID (finished or never tracked) — the
-                    # provider will otherwise keep re-reporting this exact stale job as
-                    # broken on every future sweep forever, spamming 'not_found' for an
-                    # entry nothing can ever act on. Clear it the same way the orphan
-                    # branch below does — but first check no *other* live item still
-                    # references this exact old UUID (e.g. a sibling episode from the
-                    # same season-pack NZB that hasn't been repaired yet). Same guard
-                    # as the manual-retry provider delete above; unlike that path,
-                    # cli_mount's own health check already confirmed this UUID is dead.
-                    if info_hash:
-                        conn = get_db_connection()
-                        try:
-                            sibling_count = conn.execute(
-                                "SELECT COUNT(*) FROM media_items "
-                                "WHERE filled_by_torrent_id IN (?, ?) "
-                                "AND state IN ('Collected','Upgrading','Checking') AND id != ?",
-                                (info_hash, f'nzb:{info_hash}', playback_target['cli_debrid_id']),
-                            ).fetchone()[0]
-                        finally:
-                            conn.close()
-                        if sibling_count == 0:
-                            # cli_mount keys broken health by entry name, so the
-                            # provider delete alone never clears it and this UUID
-                            # came back every sweep. Delete once, then ack the
-                            # exact file until cli_mount drops the record.
-                            if info_hash not in _stale_provider_deleted:
-                                logger.info(
-                                    f'[NZBPlayback] Stale broken entry for superseded item '
-                                    f'{playback_target["cli_debrid_id"]} — deleting {info_hash!r} from provider'
-                                )
-                                if _delete_from_provider(info_hash, entry_name):
-                                    _stale_provider_deleted.add(info_hash)
-                            if acknowledge_stale_target(playback_target):
-                                _stale_provider_deleted.discard(info_hash)
-                        else:
-                            logger.info(
-                                f'[NZBPlayback] Skipping provider delete for {info_hash!r} — '
-                                f'{sibling_count} sibling(s) still rely on it'
-                            )
-                elif info_hash and _count_live_items_for_hash(info_hash) != 0:
-                    # Several live rows share this job (a season pack, or two versions), or
-                    # the lookup failed. It is not an orphan: deleting it would take every
-                    # sibling's file with it, so leave it for a file-level repair.
-                    logger.warning(
-                        f'[NZBRepair] {entry_name!r} — job {info_hash} is still used by live items; '
-                        f'not deleting it as an orphan'
-                    )
-                    log_repair_activity(
-                        broken_nzb_id=info_hash,
-                        broken_nzb_title=entry_name,
-                        outcome='ambiguous',
-                        triggered_by=triggered_by,
-                    )
-                    summary['errors'] += 1
-                    continue
-                elif info_hash:
-                    logger.warning(f'[NZBRepair] No repairable DB items for {entry_name!r} — orphan, deleting from provider')
-                    _delete_from_provider(info_hash, entry_name)
-                else:
-                    logger.debug(f'[NZBRepair] No repairable DB items for {entry_name!r} — orphan with no hash, skipping provider delete')
-                log_repair_activity(
-                    broken_nzb_id=info_hash or entry_name,
-                    broken_nzb_title=entry_name,
-                    outcome='not_found',
-                    triggered_by=triggered_by,
-                )
-                summary['not_found'] += 1
+                _handle_orphan(entry_name, info_hash, exact, triggered_by, summary, entry)
                 continue
-
-            # An active exact-identity playback repair already owns this item —
-            # let it keep working the candidate it already submitted rather
-            # than launching a second, uncoordinated repair through this
-            # general pipeline. Without this, whichever candidate happens to
-            # collect first silently overwrites filled_by_torrent_id and
-            # orphans the other — leaving the minimal repair's own tracking
-            # row spinning on candidate_source_changed indefinitely, and
-            # wasting a full duplicate download in the meantime. Once the
-            # minimal repair finishes (success or eventual give-up), its row
-            # moves to status='complete' and has_active_exact_repair stops
-            # matching, so this falls through to the general pipeline again
-            # as a natural fallback.
-            if playback_target and _has_pending_exact_playback_repair(playback_target, info_hash):
-                logger.info(
-                    '[NZBPlayback] Item %s already has an active exact playback repair; '
-                    'skipping general repair to avoid a competing candidate (uuid=%s file=%s)',
-                    playback_target['cli_debrid_id'], info_hash, playback_target['file_name'],
-                )
-                continue
-            # A repair of this exact file already ended with no replacement
-            # (every result had failed, or the 7-day search gave up). Only a
-            # manual run may start another; it inherits the old exclusions.
-            if (playback_target and triggered_by not in ('manual', 'manual_single')
-                    and has_ended_exact_repair(playback_target['cli_debrid_id'], info_hash,
-                                               playback_target['file_name'])):
-                logger.info(
-                    '[NZBPlayback] Item %s: repair of this file already ended with no replacement; '
-                    'skipping until a manual repair run (uuid=%s file=%s)',
-                    playback_target['cli_debrid_id'], info_hash, playback_target['file_name'],
-                )
-                summary['skipped_max_attempts'] += 1
-                continue
-
-            # Skip if all items already in Adding (repair already in progress)
-            if all(i.get('state') == 'Adding' for i in db_items):
-                logger.info(f'[NZBRepair] {entry_name!r} — all items already in Adding, skipping')
-                continue
-
-            # Filter out items already in Adding
-            db_items = [i for i in db_items if i.get('state') != 'Adding']
-            if not db_items:
-                continue
-
+            db_items = _with_rows_on_the_same_file(db_items, info_hash, entry.get('file_name') or '')
             summary['matched'] += len(db_items)
 
             rep = db_items[0]
-            _loc = rep.get('location_on_disk', '') if db_items else ''
-            _junk_reason = _junk_nzb_source_reason(rep, _loc)
-            if _junk_reason:
-                _skip_junk_in_repair(
-                    db_items,
-                    info_hash=info_hash,
-                    nzb_url=nzb_url,
-                    entry_name=entry_name,
-                    junk_reason=_junk_reason,
-                    triggered_by=triggered_by,
-                    summary=summary,
-                )
+            loc = rep.get('location_on_disk') or ''
+            junk_reason = _junk_nzb_source_reason(rep, loc)
+            if junk_reason:
+                # A sample or wrong-size file: a junk cleanup or manual rescrape
+                # deals with it, not repair.
+                logger.info(f'[NZBRepair] {entry_name!r} — junk source ({junk_reason}); not repairing')
+                log_once(broken_id=info_hash or entry_name, outcome='skipped_junk_source',
+                         item_id=rep.get('id'), title=rep.get('title'), media_type=rep.get('type'),
+                         season_number=rep.get('season_number'), episode_number=rep.get('episode_number'),
+                         broken_nzb_title=entry_name, replacement_title=junk_reason,
+                         triggered_by=triggered_by)
+                summary['skipped_junk_source'] += 1
                 continue
 
-            # --- Step 1b: Verify file is actually unreadable before repairing ---
-            # cli_mount's NNTP STAT check can produce false positives (server hiccups,
-            # temporary routing issues). Read the first 1MB via subprocess with a hard
-            # timeout — safe on FUSE mounts, won't block the main process.
-            #
-            # IMPORTANT: Only check readability when location_on_disk actually points
-            # to the broken NZB entry. If location_on_disk was overwritten by a stale
-            # repair or upgrade (pointing to a different healthy version), the check
-            # would incorrectly report the file as readable and skip a real repair.
-            # Guard: verify the broken entry name is referenced in location_on_disk.
-            _failure_reason = entry.get('failure_reason', '')
-            # Skip readability check when cli_mount explicitly reports a missing
-            # segment or a lost/corrupt segment map — definitive diagnoses, not a
-            # transient server hiccup.
-            _skip_readability = bool(playback_target) or _failure_reason in (
+            # Proof before repair: a broken mark from a plain health check can be a
+            # server hiccup, so read the file. A missing article, a lost segment map
+            # or a failure during playback is proof already.
+            reason = entry.get('failure_reason', '')
+            proven = bool(exact) or entry.get('via') in ('playback', 'prewarm') or reason in (
                 'usenet_segment_missing', 'usenet_manifest_missing', 'usenet_manifest_invalid',
             )
-            if not _skip_readability:
-                # Also skip when location_on_disk points to a different version.
-                # Compare the parent folder against entry_name — mismatch means
-                # location_on_disk was overwritten by a stale repair/upgrade.
-                import os as _os_rep
-                _loc_folder = _os_rep.path.basename(_os_rep.path.dirname(_loc)) if _loc else ''
-                _loc_matches_entry = bool(_loc_folder and entry_name and _loc_folder == entry_name)
-                if _loc and not _loc_matches_entry:
-                    logger.info(
-                        f'[NZBRepair] {entry_name!r} — location_on_disk folder differs from '
-                        f'entry name, skipping readability check.'
-                    )
-                    _skip_readability = True
-            if _loc and not _skip_readability:
-                if _verify_file_readable(_loc):
-                    logger.info(
-                        f'[NZBRepair] {entry_name!r} — marked broken by provider but file '
-                        f'is readable on mount. Skipping repair (false positive).'
-                    )
-                    summary.setdefault('skipped_playable', 0)
-                    summary['skipped_playable'] += 1
-                    continue
-            if _skip_readability:
-                logger.info(
-                    f'[NZBRepair] {entry_name!r} — bypassing readability check '
-                    f'(reason: {_failure_reason or "location mismatch"}).'
-                )
-
-            # --- Step 2: Check backoff/attempt limit ---
-            repair_state = ({'attempts': 0, 'give_up': False}
-                            if playback_target else get_repair_state(info_hash or entry_name))
-            attempts = repair_state['attempts']
-
-            if not playback_target and repair_state['give_up']:
-                logger.warning(
-                    f'[NZBRepair] {entry_name!r} — reached max attempts ({MAX_REPAIR_ATTEMPTS}), '
-                    f'requires manual intervention'
-                )
-                for db_item in db_items:
-                    log_repair_activity(
-                        item_id=db_item.get('id'),
-                        title=db_item.get('title'),
-                        media_type=db_item.get('type'),
-                        season_number=db_item.get('season_number'),
-                        episode_number=db_item.get('episode_number'),
-                        broken_nzb_id=info_hash or entry_name,
-                        broken_nzb_title=entry_name,
-                        outcome='skipped_max_attempts',
-                        triggered_by=triggered_by,
-                        repair_attempts=attempts,
-                    )
-                summary['skipped_max_attempts'] += 1
+            loc_folder = os.path.basename(os.path.dirname(loc)) if loc else ''
+            if loc and not proven and loc_folder == entry_name and _verify_file_readable(loc):
+                logger.info(f'[NZBRepair] {entry_name!r} — marked broken but the file reads; not repairing')
+                summary['skipped_playable'] = summary.get('skipped_playable', 0) + 1
                 continue
 
-            if not playback_target and is_in_backoff(info_hash or entry_name):
-                logger.info(f'[NZBRepair] {entry_name!r} — in backoff period, skipping this cycle')
-                summary['skipped_backoff'] += 1
-                continue
-
-            new_attempts = attempts + 1
-
-            # --- Step 3: Blacklist broken NZB URL + segment ID ---
-            # segment_id read from DB — no extra HTTP fetch needed
-            _broken_segment_id = db_items[0].get('nzb_segment_id', '') if db_items else ''
-            _blacklist_broken_nzb(nzb_url, segment_id=_broken_segment_id)
-
-            # --- Step 4: Scrape for replacement ---
-            broken_nzb_title = rep.get('debrid_folder_name') or rep.get('filled_by_file') or entry_name
-            candidates = _scrape_for_replacement(rep, broken_nzb_title, version_override=version_override)
-
-            if playback_target:
-                repair_id = begin_playback_repair(rep, playback_target, triggered_by=triggered_by)
-                if not repair_id:
-                    logger.error('[NZBPlayback] State persistence failed; submitting nothing for item %s', rep.get('id'))
-                    summary['errors'] += 1
-                    continue
-                all_excluded = bool(candidates)
-                unique_candidates = []
-                seen_keys = set()
-                for candidate in candidates:
-                    keys = candidate_keys(candidate)
-                    if not keys or keys & seen_keys:
-                        continue
-                    seen_keys |= keys
-                    if candidate_is_excluded(rep['id'], candidate):
-                        logger.info('[NZBPlayback] Excluding original/failed candidate %r', candidate.get('title'))
-                        continue
-                    unique_candidates.append(candidate)
-                candidates = unique_candidates
-            else:
-                # Non-playback repairs submit only the first candidate whose
-                # NZB segment is not blacklisted; download just far enough to
-                # find it.
-                candidates = next((c for c in candidates if _prefetch_candidate_nzb(c)), None)
-                candidates = [candidates] if candidates else []
-
-            if not candidates:
-                # No replacement found — leave Collected items in place (file may still be
-                # playable) and let the repair backoff handle retrying. Moving Collected items
-                # to Wanted would trigger the normal scraping queue to hit indexers immediately,
-                # doubling the spam. Non-Collected items (Checking/Adding) have no file on disk
-                # yet so they are moved to Wanted for a fresh scrape.
-                next_repair_at = calculate_next_repair_at(new_attempts)
-                if playback_target:
-                    logger.warning('[NZBPlayback] No distinct candidate for item %s; exact original remains mounted', rep['id'])
-                    if all_excluded:
-                        end_repair_all_excluded(repair_id)
-                    summary['no_replacement'] += 1
-                    continue
-                for db_item in db_items:
-                    if db_item.get('state') == 'Collected':
-                        logger.warning(f'[NZBRepair] No replacement found for {entry_name!r} — keeping Collected, backoff until {next_repair_at}')
-                    else:
-                        _move_to_wanted(db_item)
-                        logger.warning(f'[NZBRepair] No replacement found for {entry_name!r} — moving to Wanted (no file on disk)')
-                    log_repair_activity(
-                        item_id=db_item.get('id'),
-                        title=db_item.get('title'),
-                        media_type=db_item.get('type'),
-                        season_number=db_item.get('season_number'),
-                        episode_number=db_item.get('episode_number'),
-                        broken_nzb_id=info_hash or entry_name,
-                        broken_nzb_title=broken_nzb_title,
-                        outcome='no_replacement',
-                        triggered_by=triggered_by,
-                        repair_attempts=new_attempts,
-                        next_repair_at=next_repair_at,
-                    )
-                summary['no_replacement'] += 1
-                continue
-
-            # --- Step 5: Submit replacement and confirm in queue ---
-            best = None
-            new_job_id = None
-            named_title = ''
-            candidates_to_try = candidates if playback_target else candidates[:1]
-            for candidate in candidates_to_try:
-                if _is_junk_replacement_result(candidate):
-                    logger.info(
-                        '[NZBRepair] Skipping junk replacement candidate %r',
-                        candidate.get('title'),
-                    )
-                    if playback_target:
-                        record_failed_candidate(rep['id'], candidate, '')
-                    continue
-                if playback_target and not _prefetch_playback_candidate(rep['id'], candidate):
-                    continue
-                job_id, submitted_title, candidate_disposition = _submit_and_confirm_replacement(
-                    candidate, rep.get('title', ''), item=rep)
-                if playback_target and candidate_disposition in ('failed', 'rejected'):
-                    record_failed_candidate(rep['id'], candidate, job_id or '')
-                    logger.warning(
-                        '[NZBPlayback] Candidate rejected (%s); trying next distinct result: %r',
-                        candidate_disposition, candidate.get('title'),
-                    )
-                    continue
-                best = candidate
-                new_job_id = job_id
-                named_title = submitted_title
-                break
-
-            if best is not None and named_title:
-                best = dict(best)
-                # cli_mount may sanitize/rename the submitted release.  Keep
-                # the indexer's original title as the durable exclusion key so
-                # a later repair cycle cannot submit the same NZB again under
-                # its pre-submission name.
-                best.setdefault('original_title', best.get('title', ''))
-                best['title'] = named_title
-
-            if not new_job_id:
-                if playback_target:
-                    logger.warning('[NZBPlayback] All distinct candidates failed submission for item %s', rep['id'])
-                    summary['submission_failed'] += 1
-                    continue
-                # Submission failed — keep item in Collected state (file still exists/plays).
-                # Moving to Wanted here causes re-scrape → re-submit → new cli_mount entry
-                # created each cycle, producing duplicate entries in the mount.
-                # The backoff system will retry on the next scheduled repair cycle.
-                logger.warning(f'[NZBRepair] Replacement submission failed for {entry_name!r} — keeping Collected, will retry with backoff')
-                next_repair_at = calculate_next_repair_at(new_attempts)
-                for db_item in db_items:
-                    log_repair_activity(
-                        item_id=db_item.get('id'),
-                        title=db_item.get('title'),
-                        media_type=db_item.get('type'),
-                        season_number=db_item.get('season_number'),
-                        episode_number=db_item.get('episode_number'),
-                        broken_nzb_id=info_hash or entry_name,
-                        broken_nzb_title=broken_nzb_title,
-                        outcome='submission_failed',
-                        triggered_by=triggered_by,
-                        repair_attempts=new_attempts,
-                        next_repair_at=next_repair_at,
-                    )
-                summary['submission_failed'] += 1
-                continue
-
-            if playback_target:
-                # Submission/collection is provisional.  Keep Plex, its symlink,
-                # and every broken mounted file until the completion worker proves
-                # this exact UUID healthy and finishes exact acknowledgements.
-                if not set_playback_candidate(rep['id'], best, new_job_id, named_title or best.get('title', '')):
-                    record_failed_candidate(rep['id'], best, new_job_id)
-                    logger.error('[NZBPlayback] Could not persist accepted candidate %s; DB item unchanged', new_job_id)
-                    summary['errors'] += 1
-                    continue
-                if not _update_db_for_repair(rep, new_job_id, best, candidates, preserve_location=True):
-                    logger.error('[NZBPlayback] Could not move accepted candidate %s into Adding', new_job_id)
-                    summary['errors'] += 1
-                    continue
-                summary.setdefault('pending_verification', 0)
-                summary['pending_verification'] += 1
-                logger.info(
-                    '[NZBPlayback] Candidate %s accepted provisionally for item %s; old file and Plex retained',
-                    new_job_id, rep['id'],
-                )
-                continue
-
-            # --- REPLACEMENT CONFIRMED — now safe to delete broken ---
-
-            # When more than one db item was matched to this one broken entry (a
-            # season-pack-scope repair), the candidate search above was still scoped
-            # to just rep's single episode — so `best` can be a single-episode file
-            # that only actually covers one of the matched items, not all of them.
-            # Applying it to every matched item would silently mark siblings
-            # "replaced" while pointing at the wrong episode's content. Narrow the
-            # update to only the item(s) `best` genuinely covers; a real season-pack
-            # candidate (no specific episode numbers) still satisfies everyone, and
-            # any item left out here simply stays untouched for its own repair on a
-            # future cycle — never guessed at.
-            matched_items = db_items
-            if len(db_items) > 1:
-                _best_parsed = best.get('parsed_info', {}) or {}
-                _best_is_pack = bool(_best_parsed.get('seasons')) and not _best_parsed.get('episodes')
-                if not _best_is_pack:
-                    _covered_eps = set(_best_parsed.get('episodes') or [])
-                    if _covered_eps:
-                        _scoped = [d for d in db_items if d.get('episode_number') in _covered_eps]
-                        matched_items = _scoped or [rep]
-                    else:
-                        matched_items = [rep]
-                    if len(matched_items) < len(db_items):
-                        logger.info(
-                            f'[NZBRepair] {best.get("title")!r} only covers item(s) '
-                            f'{[d["id"] for d in matched_items]} of the {len(db_items)} matched to '
-                            f'{entry_name!r} — leaving the rest untouched for their own repair cycle'
-                        )
-            db_items = matched_items
-
-            # Step 6: Bulk delete all items from Plex in ONE request (Symlinked/Local only)
-            # Step 7: Delete broken from provider (once per entry)
-            # Step 8: Update DB to Adding with new torrent_id
-            #
-            # Symlinked/Local mode: the replacement lands in the same folder
-            # (with the default template, under a new file name that includes
-            # the release), and the rescan the Checking queue triggers once the
-            # new symlink exists attaches it to the existing Plex item as a
-            # second version, keeping addedAt/watch history. Deleting the Plex
-            # item first made it come back as a fresh "recently added" entry.
-            # The old version, now dead, is removed after the replacement is
-            # collected (post_processing -> start_dead_plex_version_cleanup).
-            # Same reasoning already applied to retry_exhausted_item's
-            # manual-retry path.
-            #
-            # Plex mode is NOT the same: per _symlink_matches (database/
-            # nzb_playback_repair.py), location_on_disk there is the real
-            # mounted file path as Plex's own API reports it — there is no
-            # cli_debrid-owned symlink or deterministic path to key off, so a
-            # different replacement release genuinely is a different path
-            # from Plex's perspective. Skipping the delete there would risk
-            # leaving the dead entry orphaned alongside the new one instead
-            # of fixing anything, so Plex mode keeps the existing
-            # delete-then-recreate behavior.
-            symlinked_local = get_setting('File Management', 'file_collection_management') == 'Symlinked/Local'
-
-            if not symlinked_local:
-                plex_results = _bulk_delete_from_plex(db_items)
-            else:
-                plex_results = {}
-
-            # Step 7: Delete from provider (once, after Plex bulk delete)
-            #
-            # info_hash here is whatever cli_mount's health check reported for
-            # THIS specific broken entry — but that can be a season-pack job
-            # hash shared by files cli_mount never flagged as broken (e.g. one
-            # file in a multi-episode NZB loses its segments while the rest
-            # of the post is still intact). db_items only covers the item(s)
-            # this specific entry matched; other live items can still be
-            # relying on the exact same torrent_id. Confirmed live: deleting
-            # unconditionally took out an entire otherwise-healthy 10-episode
-            # season pack over one flagged file. Same sibling check already
-            # applied to retry_exhausted_item's manual-retry path.
-            _repair_ids = {d['id'] for d in db_items}
-            _sibling_count = 0
-            if info_hash:
-                conn = get_db_connection()
-                try:
-                    _placeholders = ','.join('?' * len(_repair_ids)) if _repair_ids else '0'
-                    _sibling_count = conn.execute(
-                        f"SELECT COUNT(*) FROM media_items WHERE filled_by_torrent_id = ? "
-                        f"AND state IN ('Collected','Upgrading','Checking','Adding') AND id NOT IN ({_placeholders})",
-                        (f'nzb:{info_hash}', *_repair_ids)
-                    ).fetchone()[0]
-                finally:
-                    conn.close()
-
-            if _sibling_count == 0:
-                provider_deleted = _delete_from_provider(info_hash, entry_name)
-                if not provider_deleted:
-                    logger.warning(f'[NZBRepair] Provider delete failed for {entry_name!r} — continuing anyway')
-            else:
-                logger.info(
-                    f'[NZBRepair] Skipping provider delete for {info_hash!r} — '
-                    f'{_sibling_count} sibling(s) still rely on it'
-                )
-
-            for db_item in db_items:
-                item_id = db_item['id']
-                if not symlinked_local:
-                    plex_deleted = plex_results.get(item_id, False)
-                    if not plex_deleted:
-                        logger.warning(f'[NZBRepair] Plex delete failed/skipped for item {item_id} ({db_item.get("title")!r})')
-
-                # Step 8: Update DB in-place
-                _update_db_for_repair(db_item, new_job_id, best, candidates[1:])
-
-                log_repair_activity(
-                    item_id=item_id,
-                    title=db_item.get('title'),
-                    media_type=db_item.get('type'),
-                    season_number=db_item.get('season_number'),
-                    episode_number=db_item.get('episode_number'),
-                    broken_nzb_id=info_hash or entry_name,
-                    broken_nzb_title=broken_nzb_title,
-                    replacement_nzb_id=new_job_id,
-                    replacement_title=best.get('title'),
-                    outcome='replaced',
-                    triggered_by=triggered_by,
-                    repair_attempts=new_attempts,
-                )
-                summary['replaced'] += 1
-                logger.info(
-                    f'[NZBRepair] ✓ Repaired item {item_id} ({db_item.get("title")!r}) '
-                    f'→ {best.get("title")!r} (job_id={new_job_id})'
-                )
-
+            moved = send_broken_to_wanted(
+                db_items,
+                broken_id=info_hash or entry_name,
+                broken_title=rep.get('debrid_folder_name') or rep.get('filled_by_file') or entry_name,
+                reason=_reason_text(entry),
+                triggered_by=triggered_by,
+            )
+            summary['sent_to_wanted'] += len(moved)
         except Exception as e:
             logger.error(f'[NZBRepair] Unhandled error for entry {entry_name!r}: {e}', exc_info=True)
             summary['errors'] += 1

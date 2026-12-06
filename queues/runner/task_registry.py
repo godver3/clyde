@@ -53,7 +53,7 @@ class TaskSpec:
     controlled_by: str = ''           # settings location shown on the Automation page
     setting: Optional[Tuple[str, str]] = None  # on/off is this setting alone (toggle writes it)
     destructive: bool = False
-    executor: str = 'default'         # APScheduler pool: 'queue', 'repair' or 'default'
+    executor: str = 'default'         # APScheduler pool: 'queue' or 'default'
 
     def default_enabled(self, get_setting) -> bool:
         if self.kind == MANUAL:
@@ -222,11 +222,10 @@ _SPECS = [
 
     # Usenet & mount
     TaskSpec('task_nzb_health_check', 'Watch usenet downloads', 'usenet', 10, executor='queue'),
-    TaskSpec('task_nzb_playback_repair_completion', 'Finish playback repairs', 'usenet', 15, executor='repair'),
-    TaskSpec('task_nzb_playback_cleanup_retry', 'Retry old-file cleanup after repairs', 'usenet', 20 * 60, executor='repair'),
-    # The broken-list watcher handles day-to-day NZB repairs. These scans retain
-    # their legacy cadence when no repair window is configured. The windowed
-    # scanner checks both protocols on one worker.
+    # "Watch usenet downloads" sends usenet files the mount reports broken back to
+    # Wanted within 5 minutes. These check Clyde's files when no repair window is
+    # set (usenet monthly, all of them; debrid every 6 hours, those not checked this
+    # week); with a window, the rolling scan below does the checking.
     TaskSpec('task_repair_broken_nzbs', 'Scheduled repair scan', 'usenet', 30 * DAY),
     TaskSpec('task_repair_broken_debrids', 'Repair broken debrid files', 'usenet', 6 * HOUR),
     TaskSpec('task_rolling_repair_scan', 'Rolling repair scan', 'usenet', 30, INTERNAL),
@@ -393,12 +392,32 @@ def _write_toggles_file(overrides: Dict[str, bool]):
     os.replace(tmp, path)
 
 
+# Renamed tasks: new name -> (the old name whose saved on/off it keeps, old names
+# whose saved value is dropped). A pre-release build merged the two repair tasks
+# into task_repair_broken_files; they are separate again, each with its own
+# on/off and interval, and the debrid task takes back what that build saved.
+RENAMED_TASKS = {
+    'task_repair_broken_debrids': ('task_repair_broken_files', ()),
+}
+
+
+def carry_renamed(toggles: Dict[str, bool]) -> Dict[str, bool]:
+    """Move saved on/off values of renamed tasks to the new name (in place)."""
+    for new, (carried, dropped) in RENAMED_TASKS.items():
+        for old in dropped:
+            toggles.pop(old, None)
+        if carried in toggles:
+            value = bool(toggles.pop(carried))
+            toggles.setdefault(new, value)
+    return toggles
+
+
 def load_overrides() -> Dict[str, bool]:
     data = _read_toggles_file()
     if data.get(TOGGLES_VERSION_KEY) != TOGGLES_VERSION:
         # Not converted yet (old full-state file): nothing in it is a trusted override.
         return {}
-    return {k: bool(v) for k, v in data.items() if not k.startswith('_')}
+    return carry_renamed({k: bool(v) for k, v in data.items() if not k.startswith('_')})
 
 
 def save_overrides(enabled: Set[str], defaults: Set[str], known: Iterable[str]):
