@@ -605,6 +605,16 @@ class TestHardening(ExternalMountScanTestBase):
         self._run_scan()
         self.assertEqual(len(self.import_calls), 1)
 
+    def test_new_folder_imports_a_few_minutes_after_first_sight(self):
+        # A DMM add with the task on a short interval: seen, seen again three
+        # minutes later, imported then (not after ten).
+        self._baselined()
+        self._mkfolder('Dmm.Movie.2024.1080p')
+        self._run_scan()
+        self._age('Dmm.Movie.2024.1080p', seconds=3 * 60)
+        self._run_scan()
+        self.assertEqual(len(self.import_calls), 1)
+
     # A
     def test_ours_folder_is_skipped_and_not_attempted(self):
         self._baselined()
