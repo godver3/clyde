@@ -1695,6 +1695,26 @@ def _run_repair_inner(triggered_by: str = 'scheduled', *, broken_entries=None) -
                             if i.get('state') != 'Collected'
                             or (i.get('filled_by_torrent_id') or '') in (info_hash, f'nzb:{info_hash}')]
 
+            # One broken file sends back only the items that play it, never the rest
+            # of a pack. A report matched by release name that doesn't say which
+            # file broke can't be pinned, so a multi-file release is left alone.
+            if len(db_items) > 1 and not exact:
+                file_name = entry.get('file_name') or ''
+                if file_name:
+                    db_items = [i for i in db_items if _row_plays_file(i, file_name)]
+                elif len({(i.get('filled_by_file') or '').lower() for i in db_items}) > 1:
+                    logger.warning(f'[NZBRepair] {entry_name!r} — {len(db_items)} items share it and the '
+                                   f'broken file is not named; sending none back')
+                    log_once(broken_id=info_hash or entry_name, outcome='ambiguous',
+                             broken_nzb_title=entry_name, triggered_by=triggered_by)
+                    summary['ambiguous'] += 1
+                    continue
+                if not db_items:
+                    log_once(broken_id=info_hash or entry_name, outcome='ambiguous',
+                             broken_nzb_title=f'{entry_name} — {file_name}', triggered_by=triggered_by)
+                    summary['ambiguous'] += 1
+                    continue
+
             if not db_items:
                 _handle_orphan(entry_name, info_hash, exact, triggered_by, summary, entry)
                 continue

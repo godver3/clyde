@@ -486,51 +486,46 @@ def api_active_files():
 @admin_required
 def api_active_files_delete():
     """
-    Send an active file's items back to Wanted — a season pack sends every sibling.
-    Body (DFS):    { cli_debrid_ids: {filename: id, ...}, entry_name: str }
-    Body (rclone): { entry_name: str }
-    The items keep their file until a replacement is collected, like any repair.
+    Send the item an active stream plays back to Wanted. Only that item: the other
+    episodes of a pack keep playing.
+    Body: { cli_debrid_id: int, entry_name: str }
+    The item keeps its file until a replacement is collected, like any repair.
     """
     try:
 
         data = request.get_json(silent=True) or {}
         entry_name = data.get('entry_name', '')
-        # cli_debrid_ids: {filename: item_id} — all siblings in the season pack
-        cli_debrid_ids = data.get('cli_debrid_ids') or {}
-
-        # Collect all item IDs to reset
-        item_ids = list({int(v) for v in cli_debrid_ids.values() if v}) if cli_debrid_ids else []
-
-        # Fallback when cli_debrid_ids not populated (entry not yet registered):
-        # Find one item by entry_name match, then expand to ALL siblings via filled_by_torrent_id
+        # Only the item being played goes back. A pack's other episodes keep playing,
+        # so an entry name alone, which can't say which episode, is refused when the
+        # entry holds more than one item.
+        item_ids = []
+        try:
+            if data.get('cli_debrid_id') not in (None, ''):
+                item_ids = [int(data['cli_debrid_id'])]
+        except (TypeError, ValueError):
+            item_ids = []
+        ids_map = data.get('cli_debrid_ids') or {}
+        if not item_ids and len(ids_map) == 1:
+            item_ids = [int(v) for v in ids_map.values() if v]
         if not item_ids and entry_name:
             from database.core import get_db_connection as _gdb_af
             _conn_af = _gdb_af()
             try:
-                # Step 1: find any one item matching this entry name
-                seed = _conn_af.execute(
-                    "SELECT id, filled_by_torrent_id FROM media_items "
+                rows = _conn_af.execute(
+                    "SELECT id FROM media_items "
                     "WHERE (debrid_folder_name = ? OR filled_by_title = ? OR original_scraped_torrent_title = ?) "
-                    "AND state IN ('Collected','Upgrading','Checking') LIMIT 1",
+                    "AND state IN ('Collected','Upgrading','Checking')",
                     (entry_name, entry_name, entry_name)
-                ).fetchone()
-                if seed:
-                    torrent_id_seed = seed[1] or ''
-                    if torrent_id_seed:
-                        # Step 2: get ALL items with same filled_by_torrent_id (whole season pack)
-                        rows = _conn_af.execute(
-                            "SELECT id FROM media_items WHERE filled_by_torrent_id = ? "
-                            "AND state IN ('Collected','Upgrading','Checking')",
-                            (torrent_id_seed,)
-                        ).fetchall()
-                        item_ids = [r[0] for r in rows]
-                    else:
-                        item_ids = [seed[0]]
+                ).fetchall()
             finally:
                 _conn_af.close()
+            if len(rows) > 1:
+                return jsonify({'success': False, 'error': f'{entry_name} holds {len(rows)} items and the stream '
+                                'does not say which one is playing; replace it from the item instead'}), 409
+            item_ids = [r[0] for r in rows]
 
         if not item_ids:
-            return jsonify({'success': False, 'error': 'No items found to delete'}), 404
+            return jsonify({'success': False, 'error': 'No items found to send back'}), 404
 
         # Same as a repair: the items go back to Wanted and keep their current file
         # (and media-server entry) until a replacement is collected.

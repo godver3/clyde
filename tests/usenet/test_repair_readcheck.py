@@ -234,6 +234,23 @@ class TestSweepSendsToWanted(_Sweep):
         self.assertEqual(summary['skipped_junk_source'], 1)
         self.assertEqual([k['outcome'] for k in self.logged], ['skipped_junk_source'])
 
+    def test_name_match_on_a_pack_sends_only_the_broken_files_items(self):
+        pack = [dict(self.ROW, id=n, episode_number=n, filled_by_file=f'Show.S01E{n:02d}.mkv') for n in (1, 2, 3)]
+        self.patch('_find_db_items_by_entry_name', lambda name: [dict(r) for r in pack])
+        self.patch('_row_plays_file', lambda row, name: row['filled_by_file'] == name)
+        entry = {'entry_name': 'Show.S01', 'info_hash': 'old-uuid', 'file_name': 'Show.S01E02.mkv',
+                 'failure_reason': 'usenet_segment_missing'}
+        re_mod._run_repair_inner(triggered_by='scheduled', broken_entries=[entry])
+        self.assertEqual([[r['id'] for r in rows] for rows, _ in self.sent], [[2]])
+
+    def test_name_match_on_a_pack_without_a_file_name_sends_nothing(self):
+        pack = [dict(self.ROW, id=n, episode_number=n, filled_by_file=f'Show.S01E{n:02d}.mkv') for n in (1, 2, 3)]
+        self.patch('_find_db_items_by_entry_name', lambda name: [dict(r) for r in pack])
+        entry = {'entry_name': 'Show.S01', 'info_hash': 'old-uuid', 'failure_reason': 'usenet_segment_missing'}
+        summary = re_mod._run_repair_inner(triggered_by='scheduled', broken_entries=[entry])
+        self.assertEqual(self.sent, [])
+        self.assertEqual(summary['ambiguous'], 1)
+
     def test_playback_failure_is_proof_without_a_read_check(self):
         reads = []
         self.patch('_verify_file_readable', lambda *a, **k: reads.append(a) or True)

@@ -453,3 +453,29 @@ def test_check_pass_checks_only_stale_entries_and_writes_no_nightly_history(db, 
     assert seen['history'] is None
     repair_engine.run_check_pass(full=True)
     assert abs(seen['cutoff'] - time.time()) < 5
+
+
+def test_active_files_replace_sends_only_the_playing_episode(db, monkeypatch):
+    import routes.models as models
+    from flask import Flask
+    from routes.debrid_manager_routes import debrid_manager_bp
+    monkeypatch.setattr(models, 'is_user_system_enabled', lambda: False)
+    app = Flask(__name__)
+    app.register_blueprint(debrid_manager_bp, url_prefix='/debrid_manager')
+    client = app.test_client()
+    e14, e15, e16 = _pack(db, (14, 15, 16))
+    from database.core import get_db_connection
+    conn = get_db_connection()
+    conn.execute("UPDATE media_items SET debrid_folder_name = 'Breaking.Bad.S05.1080p'")
+    conn.commit()
+    conn.close()
+
+    r = client.post('/debrid_manager/api/active_files/delete',
+                    json={'entry_name': 'Breaking.Bad.S05.1080p', 'cli_debrid_id': e15})
+    assert r.get_json()['success']
+    assert [db.row(i)['state'] for i in (e14, e15, e16)] == ['Collected', 'Wanted', 'Collected']
+
+    # The pack's name alone can't say which episode is playing: nothing is sent back.
+    r = client.post('/debrid_manager/api/active_files/delete', json={'entry_name': 'Breaking.Bad.S05.1080p'})
+    assert r.status_code == 409
+    assert [db.row(i)['state'] for i in (e14, e16)] == ['Collected', 'Collected']

@@ -572,9 +572,9 @@ async function afLoad() {
             const spd = afFmtSpeed(item.speed);
             const prog = item.progress > 0 ? `<div class="af-progress-bar"><div class="af-progress-fill" style="width:${Math.min(100,item.progress)}%"></div></div>` : '';
             const canDelete = item.cliDebridId != null || item.entryName;
-            const idsJson = JSON.stringify(item.cliDebridIds || {}).replace(/"/g,'&quot;');
+            // Only the episode being played goes back; the rest of a pack keeps playing.
             const delBtn = canDelete
-                ? `<button class="af-del-btn" data-ids="${idsJson}" data-entry="${escHtml(item.entryName||'')}" onclick="afDelete(this)" title="Send back to Wanted for a different release">Replace</button>`
+                ? `<button class="af-del-btn" data-id="${escHtml(String(item.cliDebridId ?? ''))}" data-entry="${escHtml(item.entryName||'')}" onclick="afDelete(this)" title="Send this episode back to Wanted for a different release">Replace</button>`
                 : '';
 
             const div = document.createElement('div');
@@ -606,25 +606,18 @@ async function afLoad() {
 
 async function afDelete(btn) {
     const entryName = btn.dataset.entry || '';
-    let cliDebridIds = {};
-    try { cliDebridIds = JSON.parse(btn.dataset.ids || '{}'); } catch(e) {}
-    const siblingCount = Object.keys(cliDebridIds).length;
-    const msg = siblingCount > 1
-        ? `Send all ${siblingCount} episodes of this season pack back to Wanted? They keep playing until replacements are collected.`
-        : 'Send this item back to Wanted? It keeps playing until a replacement is collected.';
-    if (!confirm(msg)) return;
+    const itemId = btn.dataset.id || '';
+    if (!confirm('Send this item back to Wanted? It keeps playing until a replacement is collected. Other episodes in the same pack are not touched.')) return;
     btn.disabled = true;
     btn.textContent = '…';
-    const body = {entry_name: entryName, cli_debrid_ids: cliDebridIds};
     try {
         const r = await fetch('/debrid_manager/api/active_files/delete', {
             method: 'POST',
             headers: {'Content-Type':'application/json'},
-            body: JSON.stringify(body),
+            body: JSON.stringify({entry_name: entryName, cli_debrid_id: itemId || null}),
         });
         const d = await r.json();
         if (d.success) {
-            btn.closest('.af-item').remove();
             afLoad();
         } else {
             btn.disabled = false;
