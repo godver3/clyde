@@ -95,3 +95,19 @@ def test_replacement_reset_clears_the_release_and_remembers_it(tmp_path, monkeyp
     saved = json.loads(row['replaced_files'])
     assert saved[0]['filled_by_torrent_id'] == 'old-filled_by_torrent_id'
     assert saved[0]['debrid_folder_name'] == 'old-debrid_folder_name'
+
+
+def test_send_back_for_replacement_records_why(tmp_path, monkeypatch):
+    # move_to_wanted_for_replacement (repair, Replace, Plex reported issues) is raw SQL:
+    # the history row the trigger writes must still get the caller's reason.
+    from database.database_writing import move_to_wanted_for_replacement
+    from database.state_history import state_change_reason
+    conn = _real_schema(tmp_path, monkeypatch)
+    conn.execute("INSERT INTO media_items (id, imdb_id, type, title, state, version, filled_by_torrent_id, "
+                 "location_on_disk) VALUES (7, 'tt1', 'movie', 'M', 'Collected', '1080p', 'abc', '/x.mkv')")
+    with state_change_reason('repair: missing usenet articles'):
+        assert move_to_wanted_for_replacement(conn.cursor(), 'id = ?', [7]) == 1
+    row = conn.execute("SELECT new_state, reason FROM item_state_history WHERE item_id = 7 "
+                       "ORDER BY id DESC LIMIT 1").fetchone()
+    assert row['new_state'] == 'Wanted'
+    assert row['reason'].endswith('repair: missing usenet articles')

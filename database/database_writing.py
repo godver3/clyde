@@ -62,8 +62,8 @@ def move_to_wanted_for_replacement(cursor, where_sql, params):
     caller commits.
     """
     where_sql = f"({where_sql}) AND state NOT IN ('Wanted', 'Scraping', 'Adding')"
-    stashed = stash_replaced_files(
-        cursor.execute(f"SELECT * FROM media_items WHERE {where_sql}", params).fetchall())
+    selected = cursor.execute(f"SELECT * FROM media_items WHERE {where_sql}", params).fetchall()
+    stashed = stash_replaced_files(selected)
     cursor.execute(
         f"""UPDATE media_items
             SET state = 'Wanted',
@@ -81,6 +81,12 @@ def move_to_wanted_for_replacement(cursor, where_sql, params):
     updated = cursor.rowcount
     for row_id, replaced_files in stashed:
         cursor.execute("UPDATE media_items SET replaced_files = ? WHERE id = ?", (replaced_files, row_id))
+    # This SQL bypasses update_media_item_state, so the history rows the trigger
+    # just wrote get their reason here (state_change_reason of a repair or Replace)
+    from .state_history import caller_reason, current_reason, set_reasons
+    reason, caller = current_reason(), caller_reason()
+    set_reasons(cursor.connection, [dict(r)['id'] for r in selected], 'Wanted',
+                f"{caller}: {reason}" if caller and reason else (reason or caller))
     return updated
 
 
