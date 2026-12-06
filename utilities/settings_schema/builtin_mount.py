@@ -25,6 +25,11 @@ SECTIONS = {
             "description": "Built-in mount only. Maximum size of the disk cache in GB (0 disables it).",
             "default": 50
         },
+        "usenet_in_memory": {
+            "type": "boolean",
+            "description": "Built-in mount only. Keep usenet streams in RAM only: the disk cache then holds debrid data alone. Saves SSD wear on a box that streams all day; a segment pushed out of RAM is downloaded again. Raise Buffer memory if you play several streams at once. Leave off if the cache is on a hard drive.",
+            "default": False
+        },
         "read_ahead_mb": {
             "type": "integer",
             "description": "Built-in mount only. Read ahead: megabytes fetched ahead of playback (cli_mount default 16).",
