@@ -319,3 +319,67 @@ def test_cleanup_never_deletes_a_file_on_the_mount(db, tmp_path, monkeypatch, on
         item=dict(TORRENT_ROW, id=1, original_path_for_symlink=str(old_file),
                   location_on_disk=str(tmp_path / 'sym' / 'S04E01.mkv')))
     assert old_file.exists() is on_mount
+
+
+OTHER_HASH = 'ffffffffffffffffffffffffffffffffffffffff'
+
+
+def test_ownership_comes_from_clydes_own_records(db):
+    from utilities import repair
+    from database.core import get_db_connection
+    h = '6643f623b8ef54d91bcc9a64a4c930cb9f46ab73'
+    assert not repair.added_by_clyde(h, 'debrid')
+    assert repair.added_by_clyde(h, 'debrid', {'broken_files': [{'cli_debrid_id': 5}]})  # registered by Clyde
+    conn = get_db_connection()
+    conn.execute("INSERT INTO torrent_additions (torrent_hash, trigger_source, rationale, item_data) "
+                 "VALUES (?, 'queue_add', 'r', '{}')", (h.upper(),))
+    conn.commit()
+    conn.close()
+    assert repair.added_by_clyde(h, 'debrid')                      # Clyde's addition history
+    db.add(**dict(NZB_ROW, state='Blacklisted', filled_by_torrent_id='nzb:old-job'))
+    assert repair.added_by_clyde('old-job', 'usenet')               # any state counts
+    assert not repair.added_by_clyde('someone-elses-job', 'usenet')
+    assert not repair.added_by_clyde(OTHER_HASH, 'debrid')
+
+
+def test_other_apps_debrid_torrent_is_never_touched(db, monkeypatch):
+    from usenet import debrid_repair_engine as eng
+    deleted, added = [], []
+    monkeypatch.setattr(eng, '_delete_from_climount', lambda *a, **k: deleted.append(a) or True)
+    monkeypatch.setattr(eng, '_find_db_items_by_entry_name', lambda *a, **k: [])
+    files = [{'file_name': 'Cops.S01E01.mkv', 'reason': 'hoster_unavailable'}]
+    assert eng.replace_entry('Cops Seasons 1-10', OTHER_HASH, broken_files=files)['outcome'] == 'not_clyde'
+    assert eng.replace_entry('Cops Seasons 1-10', OTHER_HASH, broken_files=None)['outcome'] == 'not_clyde'
+    import debrid
+    monkeypatch.setattr(debrid, 'get_debrid_provider', lambda: added.append(1))
+    assert eng.reinsert_entry('Cops Seasons 1-10', OTHER_HASH, force=True)['outcome'] == 'not_clyde'
+    assert (deleted, added) == ([], [])
+    assert [a['outcome'] for a in db.activity()] == ['not_clyde']  # once a day
+
+
+def test_clydes_torrent_nothing_uses_any_more_is_listed_not_deleted(db, monkeypatch):
+    from usenet import debrid_repair_engine as eng
+    deleted = []
+    monkeypatch.setattr(eng, '_delete_from_climount', lambda *a, **k: deleted.append(a) or True)
+    monkeypatch.setattr(eng, '_find_db_items_by_entry_name', lambda *a, **k: [])
+    from database.core import get_db_connection
+    conn = get_db_connection()
+    conn.execute("INSERT INTO torrent_additions (torrent_hash, trigger_source, rationale, item_data) "
+                 "VALUES (?, 'queue_add', 'r', '{}')", (OTHER_HASH,))
+    conn.commit()
+    conn.close()
+    files = [{'file_name': 'Ted.Lasso.S01E01.mkv', 'reason': 'hoster_unavailable'}]
+    assert eng.replace_entry('Ted.Lasso.S01.1080p', OTHER_HASH, broken_files=files)['outcome'] == 'not_found'
+    assert eng.replace_entry('Ted.Lasso.S01.1080p', OTHER_HASH, broken_files=None)['outcome'] == 'not_found'
+    assert deleted == []
+
+
+def test_other_apps_nzb_job_is_not_removed_from_the_mount(db, monkeypatch):
+    from usenet import repair_engine
+    deleted = []
+    monkeypatch.setattr(repair_engine, '_delete_from_provider', lambda h, n: deleted.append(h) or True)
+    entry = {'entry_name': 'Sonarr.Grab.S01E01', 'info_hash': 'someone-elses-job',
+             'failure_reason': 'usenet_segment_missing', 'hash_is_authoritative': True}
+    summary = repair_engine._run_repair_inner(triggered_by='scheduled', broken_entries=[entry])
+    assert deleted == []
+    assert summary['not_clyde'] == 1

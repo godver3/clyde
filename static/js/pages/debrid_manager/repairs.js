@@ -104,7 +104,9 @@ async function repairsViewBroken(forceOpen) {
             const tip = _esc(files.map(f => (f && f.file_name ? f.file_name : '?') + (f && f.reason ? ' — ' + f.reason : '')).join('\n'));
             const count = i.broken_count || files.length || '?';
             let action;
-            if (i.is_ghost) {
+            if (i.clydes === false && !i.is_ghost) {
+                action = '<span style="font-size:11px;color:#888" title="Another app added this to your debrid account or mount. Clyde lists it but never re-adds, replaces or deletes it.">Not Clyde\'s</span>';
+            } else if (i.is_ghost) {
                 action = `<button onclick="repairsDeleteGhostSingle(${_jsArg(i.entry_name)}, this)" class="un-btn un-btn-sm" style="color:#f59e0b;border-color:#f59e0b" title="Not on the mount any more: remove its health record"><i class="fa-solid fa-ghost"></i> Delete</button>`;
             } else if (i.readd) {
                 action = `<button onclick="repairsFix(${idx}, this, true)" class="un-btn un-btn-sm" title="The debrid link is missing: add the same torrent again">Re-add</button>`
@@ -114,7 +116,7 @@ async function repairsViewBroken(forceOpen) {
             }
             return `<tr style="border-bottom:1px solid var(--border-color,#2a2a2a);background:${bg};${i.is_ghost ? 'opacity:0.5' : ''}">
                 <td style="padding:8px 12px">${_rpTag(i.protocol)}</td>
-                <td style="padding:8px 12px;font-weight:500;word-break:break-word">${_esc(i.entry_name || '—')}</td>
+                <td style="padding:8px 12px;font-weight:500;word-break:break-word;${i.clydes === false ? 'color:#888' : ''}">${_esc(i.entry_name || '—')}</td>
                 <td style="padding:8px 12px;font-size:12px;color:#aaa">${_esc((i.reason || '—').replace(/_/g, ' '))}</td>
                 <td style="padding:8px 12px;color:#ff4444;font-weight:600;text-align:right;white-space:nowrap" title="${tip}">${_esc(String(count))}</td>
                 <td style="padding:8px 12px;text-align:center;white-space:nowrap">${action}</td>
@@ -135,6 +137,7 @@ const _RP_RESULT_TEXT = {
     ambiguous: 'Could not tell which item plays this; left alone',
     kept_shared: 'Left alone: other episodes still use this torrent',
     skipped_junk_source: 'Junk file (sample or wrong size); not repaired',
+    not_clyde: "Not added by Clyde (another app uses it); left alone",
 };
 
 async function repairsFix(idx, btn, readd) {
@@ -321,6 +324,7 @@ const _RP_OUTCOMES = {
     sent_to_wanted:      ['Sent to Wanted', '#ff6b35'],
     reinserted:          ['Re-added', '#a78bfa'],
     not_found:           ['Not in library', '#888'],
+    not_clyde:           ["Not Clyde's", '#666'],
     orphan_removed:      ['Removed (unused)', '#888'],
     ambiguous:           ['Skipped (unclear)', '#ffaa44'],
     kept_shared:         ['Kept (shared)', '#888'],

@@ -21,7 +21,7 @@ import re
 import threading as _threading
 import time
 
-from utilities.repair import log_once, logged_recently, rows_waiting_on, send_broken_to_wanted
+from utilities.repair import added_by_clyde, log_once, logged_recently, rows_waiting_on, send_broken_to_wanted
 
 # A torrent is re-added to the debrid once; if it breaks again within this many
 # days, its items go back to Wanted instead (one torrent was re-added 1,157
@@ -456,6 +456,16 @@ def _is_orphan_entry(db_item: dict, info_hash: str) -> bool:
     return False
 
 
+def _not_clydes(entry_name: str, info_hash: str, broken_files) -> dict:
+    """A broken torrent Clyde never added (another app on the same account): list it, touch nothing."""
+    if added_by_clyde(info_hash, 'debrid', {'broken_files': broken_files or []}):
+        return None
+    logger.info(f'[DebridRepair] {entry_name!r} was not added by Clyde — leaving it alone')
+    log_once(broken_id=f'debrid:{info_hash}' if info_hash else entry_name, outcome='not_clyde',
+             broken_nzb_title=entry_name, triggered_by='debrid_repair')
+    return {'outcome': 'not_clyde', 'message': 'Not added by Clyde (another app uses this torrent); left alone'}
+
+
 def reinsert_entry(entry_name: str, info_hash: str, force: bool = False, broken_files=None) -> dict:
     """
     Only once per REINSERT_ONCE_DAYS unless force (a manual click): a torrent
@@ -468,6 +478,9 @@ def reinsert_entry(entry_name: str, info_hash: str, force: bool = False, broken_
     (e.g. NZB replaced this RD torrent), just delete the orphan from cli_mount
     and do NOT touch the DB item or reset to Wanted.
     """
+    other = _not_clydes(entry_name, info_hash, broken_files)
+    if other:
+        return other
     if not force and info_hash and logged_recently(f'debrid:{info_hash}', 'reinserted',
                                                    hours=REINSERT_ONCE_DAYS * 24):
         if logged_recently(f'debrid:{info_hash}', 'reinserted', hours=1):
@@ -1066,6 +1079,15 @@ def replace_entry(entry_name: str, info_hash: str, broken_files=None, job_id: st
                 return done
 
         db_items = _find_db_items_by_entry_name(entry_name, info_hash)
+        if not db_items and not any(isinstance(b, dict) and b.get('cli_debrid_id') for b in broken_files or []):
+            # No library item, live or not, matches (and the mount names none): another
+            # app's torrent, or one of Clyde's whose items all moved on. Only listed here.
+            other = _not_clydes(entry_name, info_hash, broken_files)
+            if other:
+                return other
+            log_once(broken_id=f'debrid:{info_hash}', outcome='not_found',
+                     broken_nzb_title=entry_name, triggered_by='debrid_repair')
+            return {'outcome': 'not_found', 'message': f'No library item uses {entry_name!r}; left on the mount'}
         if db_items is AMBIGUOUS:
             logger.warning(f'[DebridRepair] replace_entry {entry_name!r}: ambiguous multi-version match, skipping without deleting')
             log_once(
@@ -1231,6 +1253,7 @@ def run_repair(triggered_by: str = 'scheduled') -> dict:
             'waiting': 0,
             'unused_files': 0,
             'not_found': 0,
+            'not_clyde': 0,
             'orphan_removed': 0,
             'skipped_junk_source': 0,
             'ambiguous': 0,

@@ -138,6 +138,7 @@ class _EngineStubs(unittest.TestCase):
         self.stub('rows_waiting_on', lambda *a, **k: list(self.waiting))
         self.stub('log_once', lambda **kw: self.logged.append(kw) or True)
         self.stub('logged_recently', lambda broken_id, outcome, hours=24: (outcome, hours) in self.recent)
+        self.stub('added_by_clyde', lambda *a, **k: True)
         self._saved = []
         self._patch('database.nzb_repair_activity', 'log_repair_activity', lambda **k: self.logged.append(k))
         self._patch('usenet.repair_engine', '_junk_nzb_source_reason', lambda *a, **k: None)

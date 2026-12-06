@@ -28,7 +28,8 @@ import requests
 from database.core import get_db_connection
 from utilities.settings import get_setting
 from utilities.repair import (
-    REPAIRABLE_STATES, activity_id, log_once, protocol_of, rows_waiting_on, send_broken_to_wanted,
+    REPAIRABLE_STATES, activity_id, added_by_clyde, log_once, protocol_of, rows_waiting_on,
+    send_broken_to_wanted,
 )
 
 logger = logging.getLogger(__name__)
@@ -1524,9 +1525,16 @@ def _with_rows_on_the_same_file(rows, info_hash, file_name=''):
     return rows + extra
 
 
-def _handle_orphan(entry_name, info_hash, exact, triggered_by, summary):
+def _handle_orphan(entry_name, info_hash, exact, triggered_by, summary, entry=None):
     """A broken entry no live row plays. Clear it from the mount when nothing
-    else depends on its job, so it stops being reported."""
+    else depends on its job, so it stops being reported. A job Clyde never had
+    (another app's) is only listed."""
+    if not added_by_clyde(info_hash, 'usenet', entry or exact):
+        logger.info(f'[NZBRepair] {entry_name!r} was not added by Clyde — leaving it alone')
+        log_once(broken_id=info_hash or entry_name, outcome='not_clyde', broken_nzb_title=entry_name,
+                 triggered_by=triggered_by)
+        summary['not_clyde'] = summary.get('not_clyde', 0) + 1
+        return
     if info_hash and rows_waiting_on(info_hash):
         # Another file of this job belongs to a row waiting for its replacement;
         # the replacement's cleanup removes the job.
@@ -1598,7 +1606,7 @@ def _run_repair_inner(triggered_by: str = 'scheduled', *, broken_entries=None) -
                             or (i.get('filled_by_torrent_id') or '') in (info_hash, f'nzb:{info_hash}')]
 
             if not db_items:
-                _handle_orphan(entry_name, info_hash, exact, triggered_by, summary)
+                _handle_orphan(entry_name, info_hash, exact, triggered_by, summary, entry)
                 continue
             db_items = _with_rows_on_the_same_file(db_items, info_hash, entry.get('file_name') or '')
             summary['matched'] += len(db_items)

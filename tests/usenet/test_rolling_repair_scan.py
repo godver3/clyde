@@ -367,6 +367,7 @@ def test_pack_with_authoritative_hash_is_never_deleted_as_orphan(monkeypatch):
     monkeypatch.setattr(repair_engine, '_delete_from_provider', lambda *a, **k: deletes.append(a) or True)
     monkeypatch.setattr(repair_engine, 'log_once', lambda **k: True)
     monkeypatch.setattr(repair_engine, 'rows_waiting_on', lambda *a, **k: [])
+    monkeypatch.setattr(repair_engine, 'added_by_clyde', lambda *a, **k: True)
     entry = {'entry_name': 'Show.S01.1080p', 'file_name': 'Show.S01E03.mkv', 'info_hash': 'pack',
              'reason': 'media_header_invalid', 'failure_reason': 'media_header_invalid',
              'hash_is_authoritative': True, 'broken_files': []}
@@ -382,6 +383,7 @@ def test_true_orphan_is_still_deleted(monkeypatch):
     monkeypatch.setattr(repair_engine, '_delete_from_provider', lambda *a, **k: deletes.append(a) or True)
     monkeypatch.setattr(repair_engine, 'log_once', lambda **k: True)
     monkeypatch.setattr(repair_engine, 'rows_waiting_on', lambda *a, **k: [])
+    monkeypatch.setattr(repair_engine, 'added_by_clyde', lambda *a, **k: True)
     entry = {'entry_name': 'Gone.Movie', 'info_hash': 'gone', 'reason': 'usenet_segment_missing',
              'failure_reason': 'usenet_segment_missing', 'hash_is_authoritative': True, 'broken_files': []}
     repair_engine._run_repair_inner(triggered_by='scheduled', broken_entries=[entry])

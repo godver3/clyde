@@ -102,6 +102,55 @@ def rows_waiting_on(release_id: str, file_name: str = '') -> list:
     return waiting
 
 
+def added_by_clyde(release_id: str, protocol: str, entry: dict = None) -> bool:
+    """Whether a broken mount entry is one of Clyde's. Other apps (Sonarr, a second
+    Clyde, a person) can use the same debrid account or mount; their releases are
+    never re-added, sent back or deleted here, only listed.
+
+    Clyde's when: the mount registered it to a Clyde item (cli_debrid_id), a
+    library item in any state uses or used it, an item waits on it, or Clyde's
+    own addition history or grab log has its hash. Unknown on a lookup error,
+    which counts as not Clyde's: nothing is done to it.
+    """
+    entry = entry or {}
+    if entry.get('cli_debrid_id') or any(
+            isinstance(b, dict) and b.get('cli_debrid_id') for b in entry.get('broken_files') or []):
+        return True
+    release_id = _bare_release_id(release_id)
+    if not release_id:
+        return False
+    from database.core import get_db_connection
+    try:
+        conn = get_db_connection()
+    except Exception:
+        return False
+    try:
+        if protocol == 'usenet':
+            used = conn.execute(
+                "SELECT 1 FROM media_items WHERE filled_by_torrent_id = ? LIMIT 1", (f'nzb:{release_id}',),
+            ).fetchone()
+            if used:
+                return True
+        else:
+            checks = (
+                ("SELECT 1 FROM media_items WHERE INSTR(LOWER(COALESCE(filled_by_magnet, '')), ?) > 0 LIMIT 1",),
+                ("SELECT 1 FROM torrent_additions WHERE LOWER(torrent_hash) = ? LIMIT 1",),
+                ("SELECT 1 FROM scraper_grabs WHERE LOWER(info_hash) = ? LIMIT 1",),
+            )
+            for (sql,) in checks:
+                try:
+                    if conn.execute(sql, (release_id,)).fetchone():
+                        return True
+                except Exception:
+                    continue  # a table missing on an older install
+    except Exception as e:
+        logger.debug(f'[Repair] ownership lookup failed for {release_id!r}: {e}')
+        return False
+    finally:
+        conn.close()
+    return bool(rows_waiting_on(release_id))
+
+
 def logged_recently(broken_id: str, outcome: str, hours: int = _ONCE_A_DAY) -> bool:
     from database.core import get_db_connection
     since = (datetime.utcnow() - timedelta(hours=hours)).strftime('%Y-%m-%d %H:%M:%S')

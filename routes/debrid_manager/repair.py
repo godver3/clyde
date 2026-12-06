@@ -13,6 +13,7 @@ from routes.debrid_manager_routes import (
     debrid_manager_bp,
 )
 from routes.models import admin_or_admin_token_required
+from utilities.repair import added_by_clyde
 
 
 def _http_error(status):
@@ -57,6 +58,8 @@ def _broken_row(protocol, entry):
         'job_id': entry.get('job_id') or '',
         'is_ghost': entry.get('is_ghost') is True,
         'readd': protocol == 'debrid' and reason == 'missing_provider_link',
+        # Another app's release on the same account or mount: listed, never acted on.
+        'clydes': added_by_clyde(info_hash, protocol, entry),
     }
 
 

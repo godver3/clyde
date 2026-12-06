@@ -148,11 +148,12 @@ class TestReplaceEntryClearsUnused(unittest.TestCase):
         self._patch_mod('usenet.repair_engine', 'acknowledge_stale_target',
                         lambda t: self.acks.append(t) or True)
         self._patch_eng('rows_waiting_on', lambda *a, **k: [])
+        self._patch_eng('added_by_clyde', lambda *a, **k: True)
         self._patch_mod('database.nzb_repair_activity', 'log_repair_activity',
                         lambda **k: self.activity.append(k))
         self._patch_eng('select_broken_db_items',
                         lambda rows, broken, *a, **k: self.selected.append(list(broken)) or ([], 'unresolved'))
-        self._patch_eng('_find_db_items_by_entry_name', lambda *a, **k: [])
+        self._patch_eng('_find_db_items_by_entry_name', lambda *a, **k: [{'id': 1, 'state': 'Collected'}])
         self.addCleanup(eng._unused_reported.clear)
 
     def use_db(self, rows):
