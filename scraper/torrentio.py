@@ -7,7 +7,8 @@ from database.database_reading import get_imdb_aliases
 import time
 import random
 from http.client import RemoteDisconnected
-from scraper.http_refusal import refusal_status, pause_after_rate_limit, paused_seconds
+from scraper.http_refusal import (refusal_status, pause_after_rate_limit, paused_seconds,
+                                   record_refusal, tracked_fetch, note_failure)
 
 DEFAULT_OPTS = "sort=qualitysize|qualityfilter=480p,scr,cam"
 TORRENTIO_BASE_URL = "https://torrentio.strem.fun"
@@ -46,6 +47,7 @@ def scrape_torrentio_instance(instance: str, settings: Dict[str, Any], imdb_id: 
         return unique_results
     except Exception as e:
         logging.error(f"Error in scrape_torrentio_instance for {instance}: {str(e)}", exc_info=True)
+        note_failure()
         return []
 
 def construct_url(imdb_id: str, content_type: str, season: int = None, episode: int = None, opts: str = DEFAULT_OPTS) -> str:
@@ -63,12 +65,13 @@ def construct_url(imdb_id: str, content_type: str, season: int = None, episode: 
         logging.error("Invalid content type provided. Must be 'movie' or 'episode'.")
         return ""
 
+@tracked_fetch
 def fetch_data(url: str) -> Dict:
     max_retries = 4
     base_backoff_seconds = 0.5
     wait = paused_seconds(url)
     if wait:
-        logging.debug(f"Torrentio paused after a 429 ({wait:.0f}s left); skipping {url}")
+        logging.debug(f"Torrentio host paused (rate limited or blocked, {wait:.0f}s left); skipping {url}")
         return {}
     try:
         headers = {
@@ -101,6 +104,7 @@ def fetch_data(url: str) -> Dict:
                 if status is not None:
                     if status == 429:
                         pause_after_rate_limit(url, e.response, "Torrentio")
+                    record_refusal(url, status, "Torrentio")
                     logging.error(f"Error fetching data: {str(e)}")
                     return {}
                 if attempt < max_retries - 1:

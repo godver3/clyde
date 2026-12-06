@@ -3,6 +3,8 @@ import logging
 import re
 from typing import Dict, Any, List
 from database.database_reading import get_imdb_aliases
+from scraper.http_refusal import (refusal_status, pause_after_rate_limit, paused_seconds,
+                                   record_refusal, tracked_fetch, note_failure)
 
 def scrape_mediafusion_instance(instance: str, settings: Dict[str, Any], imdb_id: str, title: str, year: int, content_type: str, season: int = None, episode: int = None, multi: bool = False) -> List[Dict[str, Any]]:
     # removesuffix, not rstrip: rstrip('manifest.json') strips any of those characters off the end
@@ -41,6 +43,7 @@ def scrape_mediafusion_instance(instance: str, settings: Dict[str, Any], imdb_id
         return unique_results
     except Exception as e:
         logging.error(f"Error in scrape_mediafusion_instance for {instance}: {str(e)}", exc_info=True)
+        note_failure()
         return []
 
 def construct_url(base_url: str, imdb_id: str, content_type: str, season: int = None, episode: int = None) -> str:
@@ -58,16 +61,26 @@ def construct_url(base_url: str, imdb_id: str, content_type: str, season: int = 
         logging.error("Invalid content type provided. Must be 'movie' or 'episode'.")
         return ""
 
+@tracked_fetch
 def fetch_data(url: str) -> Dict:
+    wait = paused_seconds(url)
+    if wait:
+        logging.debug(f"MediaFusion host paused (rate limited or blocked, {wait:.0f}s left); skipping")
+        return {}
     try:
         response = api.get(url)
         if response.status_code == 200:
-            data = response.json()
-            return data
-        else:
-            logging.error(f"Failed to fetch data from URL: {url} with status {response.status_code}")
+            return response.json()
+        logging.error(f"Failed to fetch data from URL: {url} with status {response.status_code}")
     except api.exceptions.RequestException as e:
+        status = refusal_status(e)
+        if status == 429:
+            pause_after_rate_limit(url, e.response, "MediaFusion")
+        if status is not None:
+            record_refusal(url, status, "MediaFusion")
         logging.error(f"Request failed: {str(e)}")
+    except ValueError as e:
+        logging.error(f"MediaFusion: malformed JSON: {e}")
     return {}
 
 def parse_size(size_info: str) -> float:

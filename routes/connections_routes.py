@@ -634,7 +634,19 @@ def check_scraper_connection(scraper_id, scraper_config):
     # Skip check if scraper is not enabled
     if not scraper_config.get('enabled', False):
         return None
-        
+
+    # A host that blocked us (or is rate limiting us) is down, and a test
+    # request would only add to what it already refuses.
+    try:
+        from scraper.http_refusal import blocked_status, describe_block, scraper_url
+        block = blocked_status(scraper_url(scraper_type, scraper_config))
+    except Exception:
+        block = None
+    if block:
+        base_response['error'] = describe_block(block)
+        base_response['details']['blocked'] = block
+        return base_response
+
     try:
         if scraper_type == 'Zilean':
             url = scraper_config.get('url', '').strip()

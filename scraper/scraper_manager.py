@@ -1,3 +1,5 @@
+import contextlib
+import contextvars
 import copy
 import json
 import logging
@@ -19,6 +21,7 @@ from .newznab import scrape_newznab_instance
 from utilities.settings import get_setting
 import threading
 from .request_dedup import SingleFlightGuard
+from .http_refusal import begin_call, call_outcome, is_public_host, scraper_url
 
 # --- Scraper circuit-breaker: skip repeatedly-timing-out scrapers for a backoff window ---
 # Keyed by scraper instance name. Thread-safe via a single lock.
@@ -68,15 +71,38 @@ def _circuit_is_open(instance: str) -> bool:
 # at once. Public instances read that volume as scraping and block the IP.
 # Requests that are identical share one call (SingleFlightGuard), and a
 # non-empty answer is reused for a few minutes, so the title variants and a
-# quick re-scrape of the same item (Wanted retry, manual scrape) ask once.
+# quick re-scrape of the same item (Wanted retry) ask once.
+#
+# A public instance (not localhost, a LAN name or a private IP) keeps its
+# answer for 2 hours, a real "no streams" answer included. The same item is
+# scraped again and again: hourly for a day after it is collected (Upgrading)
+# and on every wake while nothing is found (Sleeping). Those repeats were most
+# of what public instances saw, and a stream list barely changes in an hour.
+# Title-based scrapers (Zilean, Jackett, Prowlarr, Newznab) still search every
+# time, and a manual scrape (fresh_id_answers) always asks.
 ID_ONLY_SCRAPERS = frozenset({'Torrentio', 'Comet', 'AIOStreams', 'AIOStreams-API', 'MediaFusion'})
 _ID_RESULT_TTL_SECONDS = 5 * 60
+_ID_PUBLIC_TTL_SECONDS = 2 * 60 * 60
 _ID_RESULT_MAX_ENTRIES = 500
 # How long a title variant waits for an identical request already running.
 _ID_WAIT_SECONDS = 120
-_id_result_cache: Dict[str, tuple] = {}  # key -> (stored_at, results)
+_id_result_cache: Dict[str, tuple] = {}  # key -> (stored_at, ttl, results)
 _id_result_lock = threading.Lock()
 _id_inflight = SingleFlightGuard()
+_fresh_answers = contextvars.ContextVar('clyde_fresh_id_answers', default=False)
+
+
+@contextlib.contextmanager
+def fresh_id_answers():
+    """Within this block ID-only addons are asked again rather than answered
+    from the shared cache: a person clicked scrape and expects current results.
+    The new answer still refreshes the cache. Carried into scrape threads by
+    ContextThreadPoolExecutor."""
+    token = _fresh_answers.set(True)
+    try:
+        yield
+    finally:
+        _fresh_answers.reset(token)
 
 
 def _id_request_key(instance: str, scraper_type: str, settings: Dict[str, Any], args: Dict[str, Any]) -> str:
@@ -96,21 +122,23 @@ def _cached_id_results(key: str) -> Optional[List[Dict[str, Any]]]:
         hit = _id_result_cache.get(key)
         if hit is None:
             return None
-        if now - hit[0] > _ID_RESULT_TTL_SECONDS:
+        stored_at, ttl, results = hit
+        if now - stored_at > ttl:
             del _id_result_cache[key]
             return None
-        return copy.deepcopy(hit[1])
+        return copy.deepcopy(results)
 
 
-def _store_id_results(key: str, results: List[Dict[str, Any]]) -> None:
+def _store_id_results(key: str, results: List[Dict[str, Any]], ttl: float = _ID_RESULT_TTL_SECONDS) -> None:
     now = time.monotonic()
     with _id_result_lock:
+        _id_result_cache.pop(key, None)  # re-insert at the end: eviction goes oldest first
         if len(_id_result_cache) >= _ID_RESULT_MAX_ENTRIES:
-            for k in [k for k, (ts, _) in _id_result_cache.items() if now - ts > _ID_RESULT_TTL_SECONDS]:
+            for k in [k for k, (ts, t, _) in _id_result_cache.items() if now - ts > t]:
                 del _id_result_cache[k]
             while len(_id_result_cache) >= _ID_RESULT_MAX_ENTRIES:
                 del _id_result_cache[next(iter(_id_result_cache))]
-        _id_result_cache[key] = (now, copy.deepcopy(results))
+        _id_result_cache[key] = (now, ttl, copy.deepcopy(results))
 
 
 def call_id_only_scraper(fn, instance: str, scraper_type: str, settings: Dict[str, Any],
@@ -120,17 +148,29 @@ def call_id_only_scraper(fn, instance: str, scraper_type: str, settings: Dict[st
     if not (args.get('imdb_id') or args.get('tmdb_id')):
         return fn(**args)
     key = _id_request_key(instance, scraper_type, settings, args)
-    cached = _cached_id_results(key)
+    try:
+        public = is_public_host(scraper_url(scraper_type, settings))
+    except Exception:
+        public = False
+    ttl = _ID_PUBLIC_TTL_SECONDS if public else _ID_RESULT_TTL_SECONDS
+    cached = None if _fresh_answers.get() else _cached_id_results(key)
     if cached is not None:
         logging.info(f"Scraper {instance} ({scraper_type}): reusing the answer to an identical "
-                     f"request from the last {_ID_RESULT_TTL_SECONDS // 60} min ({len(cached)} results).")
+                     f"request from the last {ttl // 60} min ({len(cached)} results).")
         return cached
 
     def fetch():
+        begin_call()
         results = fn(**args) or []
         if results:
-            # An empty answer may be an error the scraper swallowed; ask again next time.
-            _store_id_results(key, results)
+            _store_id_results(key, results, ttl)
+        elif public:
+            # Keep "no streams" only when every request was answered: an empty
+            # list is also what a scraper returns after an error it swallowed,
+            # a skipped (paused/blocked) host or Comet's "scrape in progress".
+            answered, failed = call_outcome()
+            if answered and not failed:
+                _store_id_results(key, results, ttl)
         return results
 
     def still_waiting():
