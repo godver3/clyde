@@ -1,10 +1,13 @@
 """
-Plex Collection Sync — mirrors content source list order into Plex collections.
+Plex Collection Sync — builds Plex collections from content sources.
 
-Supports MDBList, Trakt Lists, and Adaptive List sources.
-Collections are kept in sync with the source list: items added/removed/reordered
-to match the desired sort order. Mixed lists (movies + shows) produce separate
-collections with auto-suffixed names.
+Supports every content source type whose settings schema has a plex_collection
+block (see utilities/settings_schema/content_source_plex_collection.py).
+By default a collection mirrors the source: items added/removed/reordered to
+match the desired sort order. With keep_when_removed on (the default for
+watchlists and requests), collected items stay after they leave the source
+and only drop out when they leave the library. Mixed sources (movies + shows)
+produce separate collections with auto-suffixed names.
 
 State is persisted to /user/config/plex_collection_state.json for efficient
 incremental syncs — only changed items are processed on subsequent runs.
@@ -606,12 +609,83 @@ def _fetch_trakt_list_sorted(trakt_lists_url: str, sort_by: str, sort_how: str, 
         return []
 
 
+# ── Source type support ───────────────────────────────────────────────────────
+
+def _source_type_schema(source_type: str) -> dict:
+    try:
+        from utilities.settings_schema.content_sources import SECTIONS
+        type_schema = SECTIONS['Content Sources']['schema'].get(source_type, {})
+        block = type_schema.get('plex_collection')
+        return block.get('schema', {}) if isinstance(block, dict) else {}
+    except Exception:
+        return {}
+
+
+def source_type_supports_collection(source_type: str) -> bool:
+    """True when this content source type offers the Plex Collection setting."""
+    return bool(_source_type_schema(source_type))
+
+
+def keep_when_removed(source_data: dict) -> bool:
+    """Whether collected items stay in the collection after leaving the source.
+
+    Uses the saved setting, else the default for the source type.
+    """
+    coll_cfg = source_data.get('plex_collection', {})
+    if isinstance(coll_cfg, dict) and 'keep_when_removed' in coll_cfg:
+        value = coll_cfg.get('keep_when_removed')
+        if isinstance(value, str):
+            return value.strip().lower() in ('true', '1', 'yes', 'on')
+        return bool(value)
+    field = _source_type_schema(source_data.get('type', '')).get('keep_when_removed', {})
+    return bool(field.get('default', False))
+
+
 # ── Fingerprint ───────────────────────────────────────────────────────────────
 
-def _compute_fingerprint(source_id: str, ordered_imdb_ids: list = None) -> str:
-    """Hash of ordered imdb_ids. Uses live list when provided, else DB fallback."""
+def _collected_member_keys(source_id: str, ordered_pairs: list = None, keep: bool = False) -> list:
+    """Sorted keys of the collected items that belong in the collection.
+
+    A list item counts once it is collected (shows count once, whatever
+    episodes are collected); with keep on, so does every collected item this
+    source added. Part of the fingerprint, so a source whose list did not
+    change still re-syncs when one of its items finishes collecting or
+    leaves the library.
+    """
+    list_imdb = {p[0] for p in (ordered_pairs or []) if p[0]}
+    list_tmdb = {str(p[1]) for p in (ordered_pairs or []) if p[1]}
+    if not list_imdb and not list_tmdb and not keep:
+        return []
+    conn = get_db_connection()
+    try:
+        rows = conn.execute(
+            """SELECT DISTINCT type, imdb_id, tmdb_id, ms_item_id, content_source
+               FROM media_items
+               WHERE state = 'Collected' AND ms_item_id IS NOT NULL"""
+        ).fetchall()
+    finally:
+        conn.close()
+    keys = set()
+    for r in rows:
+        imdb = r['imdb_id']
+        tmdb = str(r['tmdb_id']) if r['tmdb_id'] else None
+        in_list = (imdb and imdb in list_imdb) or (tmdb and tmdb in list_tmdb)
+        if not in_list and not (keep and r['content_source'] == source_id):
+            continue
+        if r['type'] == 'episode':
+            keys.add(f"show:{imdb or tmdb}")
+        else:
+            keys.add(f"item:{r['ms_item_id']}")
+    return sorted(keys)
+
+
+def _compute_fingerprint(source_id: str, ordered_imdb_ids: list = None, member_keys: list = None) -> str:
+    """Hash of ordered imdb_ids plus the collected members. Uses live list when provided, else DB fallback."""
     if ordered_imdb_ids is not None:
-        return hashlib.md5(','.join(ordered_imdb_ids).encode()).hexdigest()
+        raw = ','.join(ordered_imdb_ids)
+        if member_keys is not None:
+            raw += '|' + ','.join(member_keys)
+        return hashlib.md5(raw.encode()).hexdigest()
     conn = get_db_connection()
     try:
         rows = conn.execute(
@@ -698,6 +772,7 @@ def sync_collection_for_source(source_id: str, source_data: dict, ordered_imdb_i
     sort_how = coll_cfg.get('sort_how', 'asc')
     source_type = source_data.get('type', '')
     trakt_lists_url = source_data.get('trakt_lists', '') if source_type == 'Trakt Lists' else ''
+    keep = keep_when_removed(source_data)
 
     try:
         plex_url, plex_token = _get_plex_credentials()
@@ -776,7 +851,12 @@ def sync_collection_for_source(source_id: str, source_data: dict, ordered_imdb_i
     elif ordered_imdb_ids:
         items_all = [by_imdb[imdb] for imdb in ordered_imdb_ids if imdb in by_imdb]
     else:
-        # No ordering info provided — query items for this specific source from DB
+        items_all = None
+    kept_extra = []
+
+    if items_all is None or keep:
+        # No ordering info provided, or keep_when_removed is on — collected items
+        # this source added, newest first, after whatever the list matched.
         conn2 = get_db_connection()
         try:
             source_rows = conn2.execute(
@@ -792,13 +872,16 @@ def sync_collection_for_source(source_id: str, source_data: dict, ordered_imdb_i
             ).fetchall()
         finally:
             conn2.close()
-        items_all = []
-        seen_ms2 = set()
+        listed = items_all or []
+        seen_ms2 = {i.get('ms_item_id') for i in listed}
         for r in source_rows:
             ms = r['ms_item_id']
             if ms and ms not in seen_ms2:
                 seen_ms2.add(ms)
-                items_all.append(dict(r))
+                kept_extra.append(dict(r))
+        items_all = listed + kept_extra
+        if keep:
+            logger.info(f"[PlexCollections] {source_id}: keep_when_removed on, {len(kept_extra)} collected item(s) kept beyond the current list")
 
     # ── For Trakt: re-fetch with server-side sort when sort ≠ default ─────────
     # Trakt API supports sort_by/sort_how as URL path params, handled server-side.
@@ -817,6 +900,8 @@ def sync_collection_for_source(source_id: str, source_data: dict, ordered_imdb_i
                     if ms and ms not in seen_ms:
                         seen_ms.add(ms)
                         items_all.append(item)
+            # Items kept after leaving the list go after the sorted list
+            items_all.extend(i for i in kept_extra if i.get('ms_item_id') not in seen_ms)
 
     # ── Apply client-side sort (non-Trakt sources, or Trakt with default sort) ─
     type_counts = {}
@@ -1172,7 +1257,8 @@ def sync_collection_for_source(source_id: str, source_data: dict, ordered_imdb_i
             logger.error(f"[PlexCollections] Poster generation failed for {source_id}: {e}", exc_info=True)
 
     # ── Persist state ─────────────────────────────────────────────────────────
-    new_fp = _compute_fingerprint(source_id, ordered_imdb_ids)
+    new_fp = _compute_fingerprint(source_id, ordered_imdb_ids,
+                                  _collected_member_keys(source_id, ordered_pairs, keep))
     _save_sync_state(source_id, movie_rk, show_rk, new_fp, sort_option)
 
     # Update state file with ordered_pairs + sort settings + timestamps
@@ -1240,7 +1326,10 @@ def check_and_sync_if_needed(source_id: str, source_data: dict, ordered_imdb_ids
         # Compute membership diff using ordered_pairs keys
         new_list_keys = {p[0] or p[1] for p in (ordered_pairs or []) if p[0] or p[1]}
         old_list_keys = {p[0] or p[1] for p in old_pairs if p[0] or p[1]}
-        membership_changed = (new_list_keys != old_list_keys)
+        # An empty list is never saved (it can mean every item was cache-filtered),
+        # so it is not a change here; the fingerprint below still catches a
+        # watchlist that emptied out as its items got collected.
+        membership_changed = bool(new_list_keys) and new_list_keys != old_list_keys
         sort_changed = (sort_option != old_sort_option or sort_how != old_sort_how)
 
         # Random sort must re-shuffle on every trigger — never skip
@@ -1256,18 +1345,12 @@ def check_and_sync_if_needed(source_id: str, source_data: dict, ordered_imdb_ids
             if poster_design > 0 and not source_state.get('poster_hash'):
                 logger.info(f"[PlexCollections] Poster hash missing for {source_id}, forcing sync")
             else:
-                # Fast path: check Trakt updated_at for Trakt sources
-                if source_type == 'Trakt Lists':
-                    trakt_url = source_data.get('trakt_lists', '')
-                    if trakt_url:
-                        live_updated_at = _fetch_trakt_list_updated_at(trakt_url)
-                        stored_updated_at = source_state.get('trakt_updated_at')
-                        if live_updated_at and stored_updated_at and live_updated_at == stored_updated_at:
-                            logger.debug(f"[PlexCollections] Trakt list unchanged for {source_id}, skipping sync")
-                            return
-
-                # Final fallback: check DB fingerprint
-                current_fp = _compute_fingerprint(source_id, ordered_imdb_ids)
+                # List and sort unchanged: skip unless which collected items belong
+                # changed (an item finished collecting or left the library). No Trakt
+                # updated_at shortcut here: it skipped those changes for Trakt lists.
+                current_fp = _compute_fingerprint(
+                    source_id, ordered_imdb_ids,
+                    _collected_member_keys(source_id, ordered_pairs, keep_when_removed(source_data)))
                 db_state = _get_sync_state(source_id)
                 if db_state.get('last_fingerprint') == current_fp:
                     logger.debug(f"[PlexCollections] Fingerprint unchanged for {source_id}, skipping sync")

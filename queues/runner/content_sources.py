@@ -585,7 +585,8 @@ class ContentSourceTasks:
             # Use config 'type' field for matching — source_type is split on '_' which
             # truncates multi-word types like 'Trakt Lists' to just 'Trakt'
             _source_config_type = data.get('type', source_type)
-            if _source_config_type in ('MDBList', 'Trakt Lists', 'Scrob Lists', 'Floppy Lists', 'Adaptive List'):
+            from database.plex_collections import source_type_supports_collection
+            if source_type_supports_collection(_source_config_type):
                 # Always read live settings — cached source_data may be stale if plex_collection
                 # was enabled after startup without a full restart
                 try:
@@ -641,7 +642,7 @@ class ContentSourceTasks:
                             name=f'plex-coll-{source}'
                         )
                         _t.start()
-                        logging.info(f"[PlexCollections] Sync thread started for {source} ({len(ordered_pairs)} items in list)")
+                        logging.info(f"[PlexCollections] Sync thread started for {source} ({len(ordered_pairs)} items in source)")
                         try:
                             from database.plex_collections import refresh_saved_person_collections
                             refresh_saved_person_collections()
