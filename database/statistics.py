@@ -155,6 +155,18 @@ def _fetch_climount_broken_split(total_broken, timeout=10):
     """
     if not total_broken:
         return 0, 0
+    # Count the way Repair Manager does (junk and dead pack extras count as
+    # healthy), so Home and Repair Manager show the same number. The raw split
+    # below is the fallback when its repair engines aren't available.
+    try:
+        from routes.debrid_manager.repair import health_counts
+        health, _ = health_counts()
+        if health and all('broken' in counts for counts in health.values()):
+            nzb = health.get('usenet', {}).get('broken', 0)
+            debrid = health['debrid']['broken'] if 'debrid' in health else None
+            return nzb, debrid
+    except Exception as _exc:
+        logging.debug(f"Repair Manager broken counts failed, using the raw split: {_exc}")
     try:
         from usenet import get_usenet_client
         _entries = get_usenet_client().list_repair_health(timeout=timeout, status='broken')

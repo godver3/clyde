@@ -226,40 +226,50 @@ def _broken_row(protocol, entry, deadline=None):
     return row
 
 
+def health_counts(deadline=None):
+    """Mount health per protocol as Repair Manager counts it: entries whose only
+    broken files are junk or dead extras in a pack that plays fine count as
+    healthy. Returns (health, timings). The Home page's Broken pill uses this too,
+    so the two numbers agree."""
+    if deadline is None:
+        deadline = time.monotonic() + _HIDDEN_BUDGET
+    timings = []
+    health = {}
+    for protocol, engine in _engines():
+        try:
+            t = time.monotonic()
+            counts = dict(engine.get_health_summary() or {})
+            timings.append(f'{protocol} health {time.monotonic() - t:.1f}s')
+            if counts.get('broken'):
+                # Entries whose only broken files are junk or dead extras in a pack
+                # that plays fine count as healthy, as on the broken list.
+                t = time.monotonic()
+                broken = engine.fetch_broken_items()
+                timings.append(f'{protocol} broken list {time.monotonic() - t:.1f}s ({len(broken)})')
+                t = time.monotonic()
+                entries = {}
+                for e, flag in zip(broken, _hidden_flags(protocol, broken, deadline)):
+                    name = e.get('entry_name') or e.get('name') or ''
+                    entries.setdefault(name, []).append(flag)
+                timings.append(f'{protocol} junk/unused checks {time.monotonic() - t:.1f}s')
+                hidden = sum(1 for flags in entries.values() if flags and all(flags))
+                hidden = min(hidden, counts['broken'])
+                counts['broken'] -= hidden
+                counts['healthy'] = counts.get('healthy', 0) + hidden
+            health[protocol] = counts
+        except Exception as e:
+            logging.debug(f'[Repairs] {protocol} health summary failed: {e}')
+            health[protocol] = {}
+    return health, timings
+
+
 @debrid_manager_bp.route('/api/repairs/summary')
 def repairs_summary():
     """Mount health per protocol and 30-day repair counts."""
     try:
         from database.nzb_repair_activity import get_repair_stats
         started = time.monotonic()
-        deadline = started + _HIDDEN_BUDGET
-        timings = []
-        health = {}
-        for protocol, engine in _engines():
-            try:
-                t = time.monotonic()
-                counts = dict(engine.get_health_summary() or {})
-                timings.append(f'{protocol} health {time.monotonic() - t:.1f}s')
-                if counts.get('broken'):
-                    # Entries whose only broken files are junk or dead extras in a pack
-                    # that plays fine count as healthy, as on the broken list.
-                    t = time.monotonic()
-                    broken = engine.fetch_broken_items()
-                    timings.append(f'{protocol} broken list {time.monotonic() - t:.1f}s ({len(broken)})')
-                    t = time.monotonic()
-                    entries = {}
-                    for e, flag in zip(broken, _hidden_flags(protocol, broken, deadline)):
-                        name = e.get('entry_name') or e.get('name') or ''
-                        entries.setdefault(name, []).append(flag)
-                    timings.append(f'{protocol} junk/unused checks {time.monotonic() - t:.1f}s')
-                    hidden = sum(1 for flags in entries.values() if flags and all(flags))
-                    hidden = min(hidden, counts['broken'])
-                    counts['broken'] -= hidden
-                    counts['healthy'] = counts.get('healthy', 0) + hidden
-                health[protocol] = counts
-            except Exception as e:
-                logging.debug(f'[Repairs] {protocol} health summary failed: {e}')
-                health[protocol] = {}
+        health, timings = health_counts(started + _HIDDEN_BUDGET)
         if time.monotonic() - started > 5:
             logging.info(f"[Repairs] Summary took {time.monotonic() - started:.1f}s: {'; '.join(timings)}")
         return jsonify(success=True, health=health, activity=get_repair_stats(days=30))
