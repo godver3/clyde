@@ -481,14 +481,16 @@ class TorrentProcessor:
         if not item or (item or {}).get('disable_not_wanted_check'):
             return False
         try:
-            from debrid.common.utils import is_video_file
+            from debrid.common.utils import is_unwanted_file, is_video_file
             from scraper.functions.rank_results import hidden_foreign_audio
             from queues.config_manager import apply_version_defaults
             version = (item.get('version') or '').rstrip('*')
             settings = apply_version_defaults(dict((get_setting('Scraping', 'versions', {}) or {}).get(version) or {}))
             names = [f.get('path') or f.get('name') or f.get('filename') or ''
                      for f in info.get('files') or [] if isinstance(f, dict)]
-            videos = [n for n in names if n and is_video_file(n)]
+            # Samples and extras aren't the release's audio
+            videos = [n for n in names if n and is_video_file(n)
+                      and not is_unwanted_file(os.path.basename(n.replace('\\', '/')))]
             original = None
             if settings.get('language_code'):
                 from utilities.anime_detection import original_language

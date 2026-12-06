@@ -95,6 +95,9 @@ def release_has_audio_language(result: Dict[str, Any], language: str) -> bool:
     return language.lower() in _audio_languages(title, parsed_info, detected)
 
 
+_HIDDEN_AUDIO_SAMPLE = 200
+
+
 def hidden_foreign_audio(file_names, release_title: str, version_settings: Dict[str, Any],
                          original_language: Optional[str] = None) -> List[str]:
     """Audio languages a release's own video file names show that its scraped name
@@ -131,7 +134,12 @@ def hidden_foreign_audio(file_names, release_title: str, version_settings: Dict[
     # Languages the scraped name gives only as subtitles (Chicago.PD...NL-Subs) are
     # subtitles in the file names too, however mangled ('NL-Subs69f7f9...')
     subtitle_only = {str(l).lower() for l in (parse_title(release_title or '').get('languages') or [])}
-    names = [os.path.basename(str(n)) for n in file_names or [] if n]
+    names = [os.path.basename(str(n).replace('\\', '/')) for n in file_names or [] if n]
+    if len(names) > _HIDDEN_AUDIO_SAMPLE:
+        # Parsing every name of a 4,000-file pack took 5 s on the Adding queue; an
+        # evenly spread sample says the same thing
+        step = len(names) / _HIDDEN_AUDIO_SAMPLE
+        names = [names[int(i * step)] for i in range(_HIDDEN_AUDIO_SAMPLE)]
     if not names:
         return []
     tagged = [a for a in ([l for l in audio(n) if l not in subtitle_only] for n in names) if a]

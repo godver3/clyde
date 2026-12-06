@@ -68,3 +68,11 @@ def test_adding_skips_the_release_and_drops_it():
         assert dropped and dropped[0][0] == 'ABC' and 'it' in dropped[0][1]
         # A manual assign (not-wanted check off) is never second-guessed
         assert not tp._skip_hidden_language(info, result, dict(item, disable_not_wanted_check=True), 'Earl', '')
+
+
+def test_huge_pack_is_judged_on_a_sample_quickly():
+    import time
+    files = [f'Show.S01E{n:04d}.1080p.FRENCH.WEB.mkv' for n in range(1, 4001)]
+    start = time.time()
+    assert hidden_foreign_audio(files, 'Show Complete 1080p', EN, 'en') == ['fr']
+    assert time.time() - start < 2.5   # every name took ~5 s
