@@ -1918,8 +1918,12 @@ def filter_results(
                                 continue
 
                         # Allow multi-episode files (e.g. S01E01E02) if target episode is included
-                        # Reject only if target episode is NOT in the file
-                        if len(result_episodes) > 1:
+                        # Reject only if target episode is NOT in the file. Not for a
+                        # complete-series pack: its episode list is only 1..largest season
+                        # count, filled in above, and it holds every episode. A request
+                        # translated to aired numbering (Death Note arc S02E03 = aired 29,
+                        # largest arc season 26) failed that made-up list.
+                        if len(result_episodes) > 1 and season_pack != 'Complete':
                             if episode is not None and episode not in result_episodes:
                                 result['filter_reason'] = f"Multi-episode file {result_episodes} does not contain episode {episode}"
                                 logging.info(f"Rejected: Multi-episode file {result_episodes} missing episode {episode} for '{original_title}'")
