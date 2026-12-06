@@ -2300,6 +2300,10 @@ if __name__ == "__main__":
             package_main()
         else:
             setup_logging()
+            # Before anything talks to Plex: one client identity across container
+            # recreates, so Plex doesn't report a new device on every update.
+            from utilities.plex_identity import apply as apply_plex_identity
+            apply_plex_identity()
             start_global_profiling()
             
             from routes.api_tracker import setup_api_logging
