@@ -1494,6 +1494,36 @@ def _match_broken_entry(entry, entry_name, info_hash, exact, triggered_by, summa
     return db_items
 
 
+def _with_rows_on_the_same_file(rows, info_hash, file_name=''):
+    """rows plus every other live row of the job that plays the same file: a
+    double episode (S01E01E02) or one file shared by two versions. They break
+    together, so they go back to Wanted together."""
+    if not info_hash:
+        return rows
+    names = [file_name] if file_name else [r.get('filled_by_file') for r in rows if r.get('filled_by_file')]
+    if not names:
+        return rows
+    try:
+        conn = get_db_connection()
+        try:
+            live = [dict(r) for r in conn.execute(
+                "SELECT * FROM media_items WHERE filled_by_torrent_id = ? "
+                "AND state IN ('Collected','Checking','Upgrading')",
+                (f'nzb:{info_hash}',),
+            ).fetchall()]
+        finally:
+            conn.close()
+    except Exception as e:
+        logger.debug(f'[NZBRepair] same-file lookup error for {info_hash}: {e}')
+        return rows
+    have = {r['id'] for r in rows}
+    extra = [r for r in live if r['id'] not in have and any(_row_plays_file(r, n) for n in names)]
+    if extra:
+        logger.info(f'[NZBRepair] {len(extra)} more item(s) play the same broken file: '
+                    f'{[r["id"] for r in extra]}')
+    return rows + extra
+
+
 def _handle_orphan(entry_name, info_hash, exact, triggered_by, summary):
     """A broken entry no live row plays. Clear it from the mount when nothing
     else depends on its job, so it stops being reported."""
@@ -1570,6 +1600,7 @@ def _run_repair_inner(triggered_by: str = 'scheduled', *, broken_entries=None) -
             if not db_items:
                 _handle_orphan(entry_name, info_hash, exact, triggered_by, summary)
                 continue
+            db_items = _with_rows_on_the_same_file(db_items, info_hash, entry.get('file_name') or '')
             summary['matched'] += len(db_items)
 
             rep = db_items[0]

@@ -159,6 +159,7 @@ class _Sweep(unittest.TestCase):
         self.patch('_count_live_items_for_hash', lambda h: 0)
         self.patch('_junk_nzb_source_reason', lambda item, loc: None)
         self.patch('_verify_file_readable', lambda *a, **k: False)
+        self.patch('_with_rows_on_the_same_file', lambda rows, *a, **k: rows)
 
     def patch(self, name, value):
         original = getattr(re_mod, name)

@@ -2002,6 +2002,12 @@ class DeletionManager:
                             _has_sibling = (_sib_row[0] if _sib_row else 0) > 0
                         finally:
                             _conn_sd.close()
+                        if not _has_sibling:
+                            # Items sent back to Wanted off this job (a repair, Replace or Plex
+                            # report) still play their old file from it until their own
+                            # replacement is collected.
+                            from utilities.repair import rows_waiting_on
+                            _has_sibling = any(rid != item_id for rid in rows_waiting_on(torrent_id))
                     except Exception as _sib_err:
                         logging.warning(f"[DEBRID_REMOVAL] Sibling check failed for {torrent_id!r}, skipping removal to be safe: {_sib_err}")
                         _has_sibling = True
@@ -2375,9 +2381,13 @@ class DeletionManager:
                         "WHERE filled_by_torrent_id = ? AND state IN ('Collected','Upgrading','Checking')",
                         (_torrent_or_nzb_id,)
                     ).fetchall()
-                    return any(r[0] not in _batch_id_set for r in _rows)
+                    if any(r[0] not in _batch_id_set for r in _rows):
+                        return True
                 finally:
                     _conn_dm.close()
+                # Items sent back to Wanted off this job still play their old file from it.
+                from utilities.repair import rows_waiting_on
+                return any(rid not in _batch_id_set for rid in rows_waiting_on(_torrent_or_nzb_id))
             except Exception as _sib_err:
                 logging.warning(f"[DELETE_MULTIPLE] Sibling check failed for {_torrent_or_nzb_id!r}, skipping removal to be safe: {_sib_err}")
                 return True

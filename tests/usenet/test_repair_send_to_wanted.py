@@ -172,3 +172,76 @@ def test_log_shows_what_replaced_a_sent_back_item(db):
     assert row['current_replacement_title'] == 'Breaking.Bad.S05.REPACK'
     assert get_repair_activity(source='debrid') == ([], 0)
     assert get_repair_stats()['sent_to_wanted'] == 1
+
+
+def _pack(db, episodes, state='Collected', job='nzb:pack-job'):
+    return [db.add(**dict(NZB_ROW, episode_number=e, state=state, filled_by_torrent_id=job,
+                          filled_by_file=f'Breaking.Bad.S05E{e:02d}.1080p.mkv',
+                          location_on_disk=f'/sym/Breaking Bad/S05E{e:02d}.mkv')) for e in episodes]
+
+
+class _Usenet:
+    def __init__(self):
+        self.removed = []
+
+    def remove_nzb(self, info_hash, name):
+        self.removed.append(info_hash)
+        return True
+
+
+def test_first_replacement_keeps_the_pack_job_another_waiting_episode_plays(db, monkeypatch):
+    """Two episodes of one pack sent back: when the first one's replacement is
+    collected, its cleanup must not delete the job the second still plays from."""
+    from utilities import repair
+    from utilities.deletion_manager import DeletionManager
+    import usenet
+    e14, e15 = _pack(db, (14, 15))
+    for item_id in (e14, e15):
+        repair.send_broken_to_wanted([db.row(item_id)], broken_id='pack-job', broken_title='x',
+                                     reason='r', triggered_by='t')
+    client = _Usenet()
+    monkeypatch.setattr(usenet, 'get_usenet_client', lambda: client)
+    monkeypatch.setattr(usenet, 'reset_usenet_client', lambda: None)
+    old = json.loads(db.row(e14)['replaced_files'])[0]
+    manager = DeletionManager(debrid_provider=None)
+    manager.delete_single_item(e14, delete_from_debrid=True, delete_from_media_server=False,
+                               delete_files=False, delete_symlinks=False, clear_cache=False,
+                               skip_database=True, item=dict(old, state='Collected'))
+    assert client.removed == []  # e15 is still waiting on pack-job
+
+    # Once e15 has its replacement too (its list claimed), the job goes.
+    from database.core import get_db_connection
+    conn = get_db_connection()
+    conn.execute("UPDATE media_items SET replaced_files = NULL WHERE id IN (?, ?)", (e14, e15))
+    conn.commit()
+    conn.close()
+    manager.delete_single_item(e15, delete_from_debrid=True, delete_from_media_server=False,
+                               delete_files=False, delete_symlinks=False, clear_cache=False,
+                               skip_database=True, item=dict(old, id=e15, state='Collected'))
+    assert client.removed == ['pack-job']
+
+
+def test_debrid_sibling_count_includes_waiting_items(db):
+    from utilities import repair
+    from usenet import debrid_repair_engine as eng
+    item_id = db.add(**TORRENT_ROW)
+    other = db.add(**dict(TORRENT_ROW, episode_number=2, filled_by_file='S04E02.mkv'))
+    repair.send_broken_to_wanted([db.row(item_id)], broken_id='debrid:x', broken_title='x',
+                                 reason='r', triggered_by='t')
+    h = '6643f623b8ef54d91bcc9a64a4c930cb9f46ab73'
+    assert eng._torrent_sibling_count(h, 'The.Office', {other}) == 1    # the waiting one
+    assert eng._torrent_sibling_count(h, 'The.Office', {item_id}) == 1  # the live one
+    assert eng._torrent_sibling_count(h, 'The.Office', {item_id, other}) == 0
+
+
+def test_usenet_double_episode_file_sends_both_rows_back(db, monkeypatch):
+    from usenet import repair_engine
+    a = db.add(**dict(NZB_ROW, episode_number=1, filled_by_torrent_id='nzb:dbl',
+                      filled_by_file='Show.S01E01E02.mkv', location_on_disk='/sym/S01E01.mkv'))
+    b = db.add(**dict(NZB_ROW, episode_number=2, filled_by_torrent_id='nzb:dbl',
+                      filled_by_file='Show.S01E01E02.mkv', location_on_disk='/sym/S01E02.mkv'))
+    c = db.add(**dict(NZB_ROW, episode_number=3, filled_by_torrent_id='nzb:dbl',
+                      filled_by_file='Show.S01E03.mkv', location_on_disk='/sym/S01E03.mkv'))
+    rows = repair_engine._with_rows_on_the_same_file([db.row(a)], 'dbl', 'Show.S01E01E02.mkv')
+    assert sorted(r['id'] for r in rows) == [a, b]
+    assert c not in [r['id'] for r in rows]

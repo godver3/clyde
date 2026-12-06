@@ -475,7 +475,7 @@ def reinsert_entry(entry_name: str, info_hash: str, force: bool = False, broken_
             # old broken record is still listed.
             return {'outcome': 'waiting', 'message': 'Re-added within the hour; waiting for the mount to recheck it'}
         logger.info(f'[DebridRepair] {entry_name!r} was re-added already and broke again — sending it back to Wanted')
-        return replace_entry(entry_name, info_hash, broken_files=broken_files)
+        return replace_entry(entry_name, info_hash, broken_files=broken_files, whole_torrent=True)
     try:
         from database.nzb_repair_activity import log_repair_activity
 
@@ -837,9 +837,14 @@ def _torrent_sibling_count(info_hash: str, entry_name: str, exclude_ids) -> int:
         from database.core import get_db_connection
         conn = get_db_connection()
         try:
-            return count_torrent_siblings(conn, info_hash, entry_name, exclude_ids)
+            live = count_torrent_siblings(conn, info_hash, entry_name, exclude_ids)
         finally:
             conn.close()
+        # Items already sent back to Wanted off this torrent still play their old
+        # file from it until their replacement is collected.
+        exclude = {_as_int(i) for i in exclude_ids or []}
+        waiting = [i for i in rows_waiting_on(info_hash) if i not in exclude]
+        return live + len(waiting)
     except Exception as e:
         # Fail closed. A lookup error must not be treated as "no siblings".
         logger.warning(
@@ -1028,13 +1033,16 @@ def _handle_unused_files(entry_name: str, info_hash: str, job_id: str, broken_fi
 # Replace entry (reset the broken file only; keep a shared torrent)
 # ---------------------------------------------------------------------------
 
-def replace_entry(entry_name: str, info_hash: str, broken_files=None, job_id: str = '') -> dict:
+def replace_entry(entry_name: str, info_hash: str, broken_files=None, job_id: str = '',
+                  whole_torrent: bool = False) -> dict:
     """
     Send the item(s) that play the broken file(s) of a torrent back to Wanted.
 
     Only the flagged files' items move; a pack's other episodes keep playing.
     The torrent, symlink and media-server entry stay until a replacement is
     collected. A torrent no live item plays is removed when nothing else uses it.
+    whole_torrent: the torrent itself is gone from the debrid (its link went
+    missing again after a re-add), so every item on it goes back.
     """
     try:
         from database.nzb_repair_activity import log_repair_activity
@@ -1068,9 +1076,13 @@ def replace_entry(entry_name: str, info_hash: str, broken_files=None, job_id: st
         if not isinstance(db_items, list):
             db_items = []
 
-        targets, status = select_broken_db_items(
-            db_items, broken_files or [], info_hash, fetch_by_id=_fetch_media_item,
-        )
+        if whole_torrent:
+            targets = [r for r in db_items if _magnet_allows(r.get('filled_by_magnet'), info_hash)]
+            status = 'ok' if targets else 'unresolved'
+        else:
+            targets, status = select_broken_db_items(
+                db_items, broken_files or [], info_hash, fetch_by_id=_fetch_media_item,
+            )
         if status == 'unresolved':
             logger.warning(
                 f'[DebridRepair] replace_entry {entry_name!r}: {len(db_items)} DB row(s) share this torrent '
@@ -1085,6 +1097,16 @@ def replace_entry(entry_name: str, info_hash: str, broken_files=None, job_id: st
                 'message': 'Pack has multiple episodes and the broken file was not identified — torrent left in place',
             }
 
+        # A double episode (S01E01E02) or a file two versions share breaks for every
+        # row that plays it: send them back together.
+        picked = {_basename(t.get('filled_by_file')) for t in targets if t.get('filled_by_file')}
+        have = {t.get('id') for t in targets}
+        targets = targets + [
+            r for r in db_items
+            if r.get('id') not in have and r.get('filled_by_file')
+            and _basename(r.get('filled_by_file')) in picked
+            and _magnet_allows(r.get('filled_by_magnet'), info_hash)
+        ]
         live = [i for i in targets if i.get('state') in _LIVE_STATES]
         keep_torrent = status == 'partial'
 

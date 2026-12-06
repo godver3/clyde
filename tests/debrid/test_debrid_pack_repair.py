@@ -199,6 +199,14 @@ class TestReplaceEntrySendsToWanted(_EngineStubs):
         self.assertEqual(self.sent, [])
         self.assertEqual(self.deleted, [])
 
+    def test_double_episode_file_sends_both_episodes(self):
+        e1, e2, e3 = _ep(1, 1, 1), _ep(2, 1, 2), _ep(3, 1, 3)
+        e1['filled_by_file'] = e2['filled_by_file'] = 'Show.S01E01E02.mkv'
+        e3['filled_by_file'] = 'Show.S01E03.mkv'
+        self.rows = [e1, e2, e3]
+        eng.replace_entry(PACK, HASH, broken_files=[{'file_name': 'Show.S01E01E02.mkv', 'cli_debrid_id': 1}])
+        self.assertEqual(sorted(r['id'] for rows, _ in self.sent for r in rows), [1, 2])
+
     def test_unidentified_pack_is_not_deleted_or_reset(self):
         self.rows = [_ep(1, 1, 1), _ep(2, 1, 2)]
         result = eng.replace_entry(PACK, HASH, broken_files=None)
@@ -214,6 +222,15 @@ class TestReinsertOnce(_EngineStubs):
         self.rows = [_ep(9, 1, 1)]
         result = eng.reinsert_entry('Movie.mkv', HASH, broken_files=[{'file_name': 'Movie.mkv', 'cli_debrid_id': 9}])
         self.assertEqual(result['outcome'], 'sent_to_wanted')
+
+    def test_pack_whose_link_went_missing_again_sends_every_episode(self):
+        # The torrent is gone from the debrid: no file of it plays, named or not.
+        self.recent = {('reinserted', eng.REINSERT_ONCE_DAYS * 24)}
+        other = _ep(5, 1, 5, magnet='magnet:?xt=urn:btih:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa')
+        self.rows = [_ep(1, 1, 1), _ep(2, 1, 2), _ep(3, 1, 3), other]
+        result = eng.reinsert_entry(PACK, HASH, broken_files=[])
+        self.assertEqual(result['outcome'], 'sent_to_wanted')
+        self.assertEqual(sorted(r['id'] for rows, _ in self.sent for r in rows), [1, 2, 3])
 
     def test_torrent_re_added_within_the_hour_waits_for_the_recheck(self):
         self.recent = {('reinserted', eng.REINSERT_ONCE_DAYS * 24), ('reinserted', 1)}
