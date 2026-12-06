@@ -41,9 +41,7 @@ class SiloCheckFilesTest(unittest.TestCase):
             mock.patch.object(pt, 'get_setting', lambda s, k, default=None: default),
             mock.patch.object(pt, 'plex_mode_scan_due', lambda folder: True),
             mock.patch.object(pt, 'claim_plex_mode_scan', lambda folder: True),
-            mock.patch.object(pt, 'get_media_item_by_id', lambda i: {'id': i, 'state': 'Collected'}),
-            mock.patch.object(pt, 'handle_state_change', lambda item: None),
-            mock.patch('database.database_writing.add_to_collected_notifications', lambda item: None),
+            mock.patch.object(pt, 'finish_collected', lambda item_id, tag='': {'id': item_id, 'state': 'Collected'}),
         ]
         for p in patches:
             p.start()

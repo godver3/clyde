@@ -7,9 +7,9 @@ from plexapi.exceptions import NotFound
 from plexapi.server import PlexServer
 from datetime import datetime
 from database.core import get_db_connection
-from database.database_reading import get_media_item_by_id
 from utilities.settings import get_setting
-from utilities.post_processing import handle_state_change
+from utilities.post_processing import finish_collected
+from database.state_history import set_reason
 import os
 import sqlite3
 from database.symlink_verification import cleanup_old_verified_removals
@@ -23,7 +23,6 @@ from utilities.plex_functions import claim_plex_mode_scan, plex_mode_scan_due, P
 from utilities import plex_health
 from utilities.paths import media_file_at
 from database.symlink_verification import update_removal_status
-from debrid.base import has_status
 
 
 class _SkipPlexConnect(Exception):
@@ -388,20 +387,11 @@ class PlexTasks:
                                               (now, item_id))
 
                         if cursor_update.rowcount > 0:
+                            set_reason(conn_update, item_id, 'Collected', 'Plex check: no mounted file location set')
                             conn_update.commit()
                             logging.info(f"Updated item {item_id} ({item_title_log}) to Collected state (Plex checks disabled, no file location).")
                             updated_items += 1
-                            # Post-processing and notification logic
-                            updated_item_details = get_media_item_by_id(item_id)
-                            if updated_item_details:
-                                handle_state_change(dict(updated_item_details))
-                                # Add Collected notification
-                                from database.database_writing import add_to_collected_notifications
-                                notification_item = dict(updated_item_details)
-                                notification_item['is_upgrade'] = False
-                                notification_item['new_state'] = "Collected"
-                                add_to_collected_notifications(notification_item)
-                                logging.info(f"Added collection notification for item: {item_id} ({item_title_log})")
+                            finish_collected(item_id, 'PlexCheck')
                         else:
                             logging.debug(f"Item {item_id} was not updated to Collected (state may have changed).")
 
@@ -539,16 +529,10 @@ class PlexTasks:
                                      (_now_fb, item_id)
                                  )
                                  if _cur_fb.rowcount > 0:
+                                     set_reason(_conn_fb, item_id, 'Collected', f'Plex check: file on disk, Plex scan gave up after {current_tick} ticks')
                                      _conn_fb.commit()
                                      logging.info(f"Fallback: marked item {item_id} ({item_dict['title'] if item_dict['title'] else 'N/A'}) as Collected after {current_tick} ticks with file on disk.")
-                                     _fb_details = get_media_item_by_id(item_id)
-                                     if _fb_details:
-                                         handle_state_change(dict(_fb_details))  # triggers replace_cleanup_after_collect internally
-                                         from database.database_writing import add_to_collected_notifications
-                                         _notif = dict(_fb_details)
-                                         _notif['is_upgrade'] = False
-                                         _notif['new_state'] = "Collected"
-                                         add_to_collected_notifications(_notif)
+                                     finish_collected(item_id, 'PlexCheck')
                                      # Reset tick count so it doesn't keep trying on the now-Collected item
                                      if cache_key in self.plex_scan_tick_counts:
                                          del self.plex_scan_tick_counts[cache_key]
@@ -610,14 +594,11 @@ class PlexTasks:
                                                    (now, item_id))
 
                              if cursor_update.rowcount > 0:
+                                 set_reason(conn_update, item_id, 'Collected', 'Plex library checks disabled: file found on mount')
                                  conn_update.commit()
                                  item_title_log = (item_dict['title'] or 'N/A')
                                  logging.info(f"Updated item {item_id} ({item_title_log}) to Collected state (Plex checks disabled).")
-                                 # Post-processing and notification logic... (omitted for brevity, should be similar to existing code)
-                                 updated_item_details = get_media_item_by_id(item_id)
-                                 if updated_item_details:
-                                      handle_state_change(dict(updated_item_details))
-                                      # Add notification logic here...
+                                 finish_collected(item_id, 'PlexCheck')
 
                              else:
                                  logging.debug(f"Item {item_id} was not updated to Collected (state may have changed).")
@@ -891,6 +872,7 @@ class PlexTasks:
                                         'UPDATE media_items SET original_filename = ? WHERE id = ? AND (original_filename IS NULL OR original_filename = "")',
                                         (_orig_fn_val, item_id)
                                     )
+                                set_reason(_conn_fb, item_id, 'Collected', f'Plex check: {_force_collect_reason}')
                                 _conn_fb.commit()
                                 logging.info(f"[PlexCheck] Marked item {item_id} ({item_title_for_log}) as Collected ({_force_collect_reason}).")
                                 if _location_to_store:
@@ -965,61 +947,8 @@ class PlexTasks:
                                 except Exception as _dbn_chk_ex:
                                     logging.debug(f'[DebridNaming] Collected-time rename setup error for {item_id}: {_dbn_chk_ex}')
 
-                                _fb_details = get_media_item_by_id(item_id)
-                                if _fb_details:
-                                    handle_state_change(dict(_fb_details))
-                                    from database.database_writing import add_to_collected_notifications
-                                    _notif = dict(_fb_details)
-                                    _notif['is_upgrade'] = bool(_notif.get('upgrading_from'))
-                                    _notif['new_state'] = "Collected"
-                                    add_to_collected_notifications(_notif)
-                                    # Log upgrade success to Upgrade Hub activity
-                                    if _notif.get('upgrading_from'):
-                                        try:
-                                            from queues.upgrading_queue import log_successful_upgrade
-                                            log_successful_upgrade(_notif)
-                                        except Exception as _lsu_err:
-                                            logging.debug(f"[PlexCheck] log_successful_upgrade failed: {_lsu_err}")
-                                    # Upgrade cleanup: delete old torrent/NZB and remove old Plex entry.
-                                    # Gated on Scraping.enable_upgrading_cleanup — when disabled, the old
-                                    # file/torrent must be left in place (same "keep both files" contract
-                                    # as local_library_scan.py's upgrade handling).
-                                    _old_torrent_id = _notif.get('upgrading_from_torrent_id')
-                                    _upgrading_from_path = _notif.get('upgrading_from')
-                                    if not get_setting("Scraping", "enable_upgrading_cleanup", default=True):
-                                        logging.info(f"[PlexCheck] Scraping.enable_upgrading_cleanup is disabled — keeping old file/torrent for item {item_id} ({item_title_for_log}).")
-                                    else:
-                                        if _old_torrent_id:
-                                            if _old_torrent_id.startswith('nzb:'):
-                                                # Old item was an NZB — remove via cli_mount
-                                                try:
-                                                    from usenet import get_usenet_client as _guc
-                                                    _uc = _guc()
-                                                    if _uc:
-                                                        _uc.remove_nzb(_old_torrent_id[4:], entry_name=_upgrading_from_path or '')
-                                                        logging.info(f"[PlexCheck] Removed old upgrade NZB {_old_torrent_id} for item {item_id} ({item_title_for_log})")
-                                                except Exception as _ct_err:
-                                                    logging.warning(f"[PlexCheck] Failed to remove old upgrade NZB {_old_torrent_id}: {_ct_err}")
-                                            else:
-                                                # Old item was a debrid torrent
-                                                try:
-                                                    from debrid import get_debrid_provider as _gdp
-                                                    _dp = _gdp()
-                                                    if _dp:
-                                                        _dp.remove_torrent(_old_torrent_id, removal_reason='Replaced by upgrade')
-                                                        logging.info(f"[PlexCheck] Removed old upgrade torrent {_old_torrent_id} for item {item_id} ({item_title_for_log})")
-                                                except Exception as _ct_err:
-                                                    if has_status(_ct_err, 404):
-                                                        logging.debug(f"[PlexCheck] Old torrent {_old_torrent_id} already removed (404)")
-                                                    else:
-                                                        logging.warning(f"[PlexCheck] Failed to remove old upgrade torrent {_old_torrent_id}: {_ct_err}")
-                                        if _upgrading_from_path:
-                                            try:
-                                                from utilities.plex_functions import remove_file_from_plex
-                                                remove_file_from_plex(item_title_for_log, _upgrading_from_path)
-                                                logging.info(f"[PlexCheck] Removed old upgrade file from Plex for item {item_id} ({item_title_for_log})")
-                                            except Exception as _cp_err:
-                                                logging.warning(f"[PlexCheck] Failed to remove old upgrade file from Plex for item {item_id}: {_cp_err}")
+                                # Hooks, notification, and for an upgrade its log and cleanup
+                                _fb_details = finish_collected(item_id, 'PlexCheck')
                                 # Check if the Plex episode has a local:// guid (episode-level mismatch)
                                 # or the show has no external IDs (show-level mismatch).
                                 # In both cases, use the Plex GUID from battery to fix directly.
@@ -1553,19 +1482,14 @@ class PlexTasks:
                 'UPDATE media_items SET state = "Collected", collected_at = ?, location_on_disk = ? '
                 'WHERE id = ? AND state = "Checking" AND (ghostlisted IS NULL OR ghostlisted = 0)',
                 (now, path, item['id']))
+            if cur.rowcount:
+                set_reason(conn, item['id'], 'Collected', 'found on the mount (Silo did not collect it)')
             conn.commit()
             if not cur.rowcount:
                 return False
         finally:
             conn.close()
-        updated = get_media_item_by_id(item['id'])
-        if updated:
-            handle_state_change(dict(updated))
-            from database.database_writing import add_to_collected_notifications
-            note = dict(updated)
-            note['is_upgrade'] = False
-            note['new_state'] = 'Collected'
-            add_to_collected_notifications(note)
+        finish_collected(item['id'], 'SiloCheck')
         return True
     def task_verify_plex_removals(self):
         """Verify that files marked for removal are actually gone from the configured media server (Plex or Jellyfin/Emby) using title-based search."""

@@ -82,3 +82,30 @@ def test_season_pack_siblings_of_same_version_still_collected(app_db, reconcile)
     assert states[checking] == 'Collected'
     assert states[sibling] == 'Collected'
     assert states[other_version] == 'Adding'
+
+
+def test_reconciled_items_get_post_processing_after_commit(app_db, reconcile, monkeypatch):
+    """Items the reconcile marks Collected used to skip subtitles, custom script,
+    labels, size and the Collected notification; they now get finish_collected,
+    after the rows are committed, and say why in the state history."""
+    conn = app_db()
+    show = dict(imdb_id='tt0000001', tmdb_id='333', title='Some Show', type='episode', season_number=1)
+    pack = 'Some.Show.S01.1080p.mkv'
+    sibling = _add(conn, **show, episode_number=2, version='1080p', state='Adding', filled_by_file=pack)
+    checking = _add(conn, **show, episode_number=1, version='1080p', state='Checking', filled_by_file=pack)
+
+    finished = []
+
+    def finish(item_id, tag=''):
+        # Called after commit: a fresh connection already sees the item Collected
+        finished.append((item_id, _states(app_db())[item_id]))
+
+    monkeypatch.setattr('utilities.post_processing.finish_collected', finish)
+    reconcile()
+
+    assert sorted(finished) == sorted([(checking, 'Collected'), (sibling, 'Collected')])
+    check = app_db()
+    reasons = dict(tuple(r) for r in check.execute(
+        "SELECT item_id, reason FROM item_state_history WHERE new_state = 'Collected'").fetchall())
+    assert reasons[checking] == 'queue reconcile: shares its file with a collected item'
+    assert reasons[sibling] == 'queue reconcile: episode of a collected season pack'

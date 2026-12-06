@@ -384,6 +384,9 @@ class MaintenanceTasks:
         # (debrid retries, Plex calls) and must not hold the sqlite write lock, and a
         # rollback must not leave them already done.
         _recon_effects = []
+        # Items this run marks Collected: they get the usual post-processing and
+        # Collected notification once the rows are committed (finish_collected)
+        _recon_collected = []
         deleted_count_filepath = 0 # Renamed for clarity
         deleted_count_semantic = 0 # For the new deduplication step
         now_str = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
@@ -503,6 +506,9 @@ class MaintenanceTasks:
                 params = [now_str] + items_to_update
                 cursor.execute(update_sql, params)
                 reconciled_count = cursor.rowcount
+                from database.state_history import set_reasons
+                set_reasons(conn, items_to_update, 'Collected', 'queue reconcile: shares its file with a collected item')
+                _recon_collected.extend(items_to_update)
                 reconciliation_logger.info(f"Updated {reconciled_count} 'Checking' items to 'Collected' (file-based reconciliation). IDs: {items_to_update}")
 
             if items_to_delete_filepath:
@@ -539,6 +545,9 @@ class MaintenanceTasks:
                         collect_sql = f"UPDATE media_items SET state = 'Collected', collected_at = ? WHERE id IN ({','.join(['?']*len(collect_instead))})"
                         cursor.execute(collect_sql, [now_str] + collect_instead)
                         reconciliation_logger.info(f"Marked {cursor.rowcount} season pack coalesced items as Collected (shared file). IDs: {collect_instead}")
+                        from database.state_history import set_reasons
+                        set_reasons(conn, collect_instead, 'Collected', 'queue reconcile: episode of a collected season pack')
+                        _recon_collected.extend(collect_instead)
                     if true_dupes:
                         delete_sql = f"DELETE FROM media_items WHERE id IN ({','.join(['?']*len(true_dupes))})"
                         cursor.execute(delete_sql, true_dupes)
@@ -1060,6 +1069,12 @@ class MaintenanceTasks:
                     reconciliation_logger.info(f"Deleted {deleted_count_collected_dup} Wanted/Scraping items that have a Collected counterpart (version star mismatch cleanup).")
             except Exception as _cd_err:
                 reconciliation_logger.error(f"Collected-dup cleanup error: {_cd_err}")
+
+            # Last, after the replace cleanup above: subtitles, custom script, labels,
+            # size, Collected notification (they used to get none of it)
+            from utilities.post_processing import finish_collected
+            for _cid in dict.fromkeys(_recon_collected):
+                _recon_effects.append(lambda i=_cid: finish_collected(i, 'Reconcile'))
 
             conn.commit()
 

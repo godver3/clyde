@@ -639,3 +639,81 @@ def handle_state_change(item: Dict[str, Any]) -> None:
     except Exception as e:
         logging.error(f"Error in state post-processing for item {item.get('id')}: {str(e)}")
         logging.exception("Traceback:") 
+
+
+def _remove_upgraded_from(item: Dict[str, Any], tag: str) -> None:
+    """After an upgrade is collected: remove the replaced torrent/NZB and the old
+    file from the media server, unless Scraping.enable_upgrading_cleanup is off
+    (then both files stay, as local_library_scan.py does)."""
+    item_id = item.get('id')
+    title = item.get('title') or 'N/A'
+    old_torrent_id = item.get('upgrading_from_torrent_id')
+    old_path = item.get('upgrading_from')
+    if not get_setting("Scraping", "enable_upgrading_cleanup", default=True):
+        logging.info(f"[{tag}] Scraping.enable_upgrading_cleanup is disabled — keeping old file/torrent for item {item_id} ({title}).")
+        return
+    # A reused release (the same pack) is the new file too: never remove it
+    if old_torrent_id and old_torrent_id != item.get('filled_by_torrent_id'):
+        if old_torrent_id.startswith('nzb:'):
+            try:
+                from usenet import get_usenet_client
+                client = get_usenet_client()
+                if client:
+                    client.remove_nzb(old_torrent_id[4:], entry_name=old_path or '')
+                    logging.info(f"[{tag}] Removed old upgrade NZB {old_torrent_id} for item {item_id} ({title})")
+            except Exception as e:
+                logging.warning(f"[{tag}] Failed to remove old upgrade NZB {old_torrent_id}: {e}")
+        else:
+            try:
+                from debrid import get_debrid_provider
+                from debrid.base import has_status
+                provider = get_debrid_provider()
+                if provider:
+                    try:
+                        provider.remove_torrent(old_torrent_id, removal_reason='Replaced by upgrade')
+                        logging.info(f"[{tag}] Removed old upgrade torrent {old_torrent_id} for item {item_id} ({title})")
+                    except Exception as e:
+                        if has_status(e, 404):
+                            logging.debug(f"[{tag}] Old torrent {old_torrent_id} already removed (404)")
+                        else:
+                            logging.warning(f"[{tag}] Failed to remove old upgrade torrent {old_torrent_id}: {e}")
+            except Exception as e:
+                logging.warning(f"[{tag}] Failed to remove old upgrade torrent {old_torrent_id}: {e}")
+    if old_path:
+        try:
+            from utilities.plex_functions import remove_file_from_plex
+            remove_file_from_plex(title, old_path)
+            logging.info(f"[{tag}] Removed old upgrade file from the media server for item {item_id} ({title})")
+        except Exception as e:
+            logging.warning(f"[{tag}] Failed to remove old upgrade file from the media server for item {item_id}: {e}")
+
+
+def finish_collected(item_id, tag: str = 'Collect') -> Any:
+    """Everything that follows an item becoming Collected outside
+    update_media_item_state(): state post-processing (CineSync, subtitles,
+    custom script, labels, size), the Collected notification (Upgraded when it
+    replaced a release), and for an upgrade the Upgrade Hub log and removal of
+    what it replaced. Returns the item, or None if it's gone.
+
+    The Plex/Silo checks and the queue reconcile each used to carry their own
+    copy of this, and the copies had drifted: one sent no notification, and
+    most announced upgrades as new items and left the old release behind."""
+    from database import get_media_item_by_id
+    from database.database_writing import add_to_collected_notifications
+    item = get_media_item_by_id(item_id)
+    if not item:
+        return None
+    item = dict(item)
+    handle_state_change(dict(item))
+    note = dict(item)
+    note['is_upgrade'] = bool(note.get('upgrading_from'))
+    note['new_state'] = 'Collected'
+    add_to_collected_notifications(note)
+    if note['is_upgrade']:
+        try:
+            from queues.upgrading_queue import log_successful_upgrade
+            log_successful_upgrade(note)
+        except Exception as e:
+            logging.debug(f"[{tag}] log_successful_upgrade failed: {e}")
+        _remove_upgraded_from(note, tag)
+    return item
