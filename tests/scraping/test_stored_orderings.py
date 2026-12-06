@@ -95,3 +95,64 @@ def test_no_table_yet_never_breaks_a_fetch(tmp_path, monkeypatch):
             mock.patch.object(eo, '_fetch_seasons_for_order', return_value=DVD):
         assert eo.fetch_seasons_for_order('tt1', 'tvdb:dvd') == DVD
         assert eo.stored_ordering('tt1', 'tvdb:dvd') is None
+
+
+GROUP = {1: {'episodes': {1: {'title': 'Rebirth', 'tmdb_id': '970179', 'source_season': 1, 'source_episode': 1},
+                          2: {'title': 'Confrontation', 'tmdb_id': '998584', 'source_season': 1, 'source_episode': 2}}}}
+
+
+def _group():
+    return {s: {'episodes': {e: dict(ep) for e, ep in d['episodes'].items()}} for s, d in GROUP.items()}
+
+
+def test_group_gets_tvdb_ids_once_and_keeps_them(battery):
+    """Death Note's story-arc group carries only TMDB IDs and one-word titles:
+    the scrape-time mapping joined nothing until the group had TVDB IDs."""
+    order = 'tmdb_group:abc'
+    tvdb = {('1', '1'): '311257', ('1', '2'): '311258'}
+
+    def add_tvdb_ids(_show, seasons, positions):
+        for s, e in positions:
+            ep = seasons[s]['episodes'][e]
+            ep['tvdb_id'] = tvdb[(str(ep['source_season']), str(ep['source_episode']))]
+        return len(positions)
+
+    seasons = _group()
+    with mock.patch('cli_battery.app.direct_api.DirectAPI.get_show_metadata', return_value=({'ids': {'tmdb': 13916}}, 'battery')), \
+            mock.patch('cli_battery.app.tmdb_episode_groups.add_tvdb_ids', side_effect=add_tvdb_ids) as lookup:
+        assert eo.fill_group_tvdb_ids('tt1', order, seasons) == 2
+        assert [r[4] for r in _rows(battery)] == ['311257', '311258']
+        # The hourly refetch has no TVDB IDs again: the stored ones are kept, nothing is looked up
+        eo.save_ordering('tt1', order, _group())
+        assert [r[4] for r in _rows(battery)] == ['311257', '311258']
+        assert eo.fill_group_tvdb_ids('tt1', order, eo.stored_ordering('tt1', order)[0]) == 0
+    assert lookup.call_count == 1
+
+
+def test_only_tmdb_groups_with_tvdb_aired_numbering_are_looked_up(battery):
+    with mock.patch('cli_battery.app.tmdb_episode_groups.add_tvdb_ids') as lookup:
+        assert eo.fill_group_tvdb_ids('tt1', 'tvdb:dvd', _group()) == 0
+        with mock.patch('cli_battery.app.tvdb_client.is_available', return_value=False):
+            assert eo.fill_group_tvdb_ids('tt1', 'tmdb_group:abc', _group()) == 0
+    lookup.assert_not_called()
+
+
+def test_group_mapping_joins_aired_numbering_once_it_has_tvdb_ids():
+    from scraper.functions.episode_order_mapping import OrderMapping
+    aired = {1: {'episodes': {1: {'title': 'Rebirth', 'tvdb_id': '311257'}, 2: {'title': 'Confrontation', 'tvdb_id': '311258'}}}}
+    assert OrderMapping(_group(), aired).aired_to_order == {}
+    group = _group()
+    group[1]['episodes'][1]['tvdb_id'] = '311257'
+    group[1]['episodes'][2]['tvdb_id'] = '311258'
+    assert OrderMapping(group, aired).aired_to_order == {(1, 1): (1, 1), (1, 2): (1, 2)}
+
+
+def test_a_fresh_fetch_comes_back_with_the_known_tvdb_ids(battery):
+    order = 'tmdb_group:abc'
+    with_ids = _group()
+    with_ids[1]['episodes'][1]['tvdb_id'] = '311257'
+    eo.save_ordering('tt1', order, with_ids)
+    with mock.patch.object(eo, '_fetch_seasons_for_order', return_value=_group()):
+        fetched = eo.fetch_seasons_for_order('tt1', order)
+    assert fetched[1]['episodes'][1]['tvdb_id'] == '311257'
+    assert 'tvdb_id' not in fetched[1]['episodes'][2]

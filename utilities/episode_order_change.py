@@ -135,6 +135,10 @@ def preview_order_change(imdb_id: str, new_order: Optional[str]) -> Dict[str, An
                 + ('the current order' if not current else 'the new order')}
 
     _add_stored_ids(imdb_id, current, current_order)
+    # Leaving a TMDB group for TVDB numbering: the group's episodes need TVDB IDs
+    # to join on (Death Note's one-word titles can't), looked up once and stored
+    from cli_battery.app.episode_order import fill_group_tvdb_ids
+    fill_group_tvdb_ids(imdb_id, current_order, current)
     # Trakt's numbering follows TMDB's default order, which TMDB groups refer to
     current_is_tmdb_default = current_order == 'default' and not tvdb_client.is_available()
     plan = plan_remap(current, target, current_is_tmdb_default=current_is_tmdb_default)

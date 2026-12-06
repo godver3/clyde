@@ -106,11 +106,13 @@ def _id_text(value) -> Optional[str]:
 
 
 def save_ordering(imdb_id: str, order: Optional[str], seasons: dict) -> bool:
-    """Replace the stored episodes of one order of a show; False if not stored."""
+    """Replace the stored episodes of one order of a show; False if not stored.
+    TVDB IDs already known for its TMDB episodes are kept, and also set on `seasons`."""
     if not imdb_id or not isinstance(seasons, dict):
         return False
     key = ordering_key(order)
     now = _utcnow().isoformat(sep=' ')
+    known_tvdb = _stored_tvdb_ids(imdb_id, key)
     rows = []
     for s_num, s_data in seasons.items():
         try:
@@ -126,6 +128,10 @@ def save_ordering(imdb_id: str, order: Optional[str], seasons: dict) -> bool:
                 continue
             if not isinstance(ep, dict):
                 continue
+            if not ep.get('tvdb_id') and known_tvdb.get(_id_text(ep.get('tmdb_id'))):
+                # Looked up once (fill_group_tvdb_ids); a refetched group doesn't carry it.
+                # Set on the caller's copy too, so a fresh fetch comes back with it.
+                ep['tvdb_id'] = known_tvdb[_id_text(ep.get('tmdb_id'))]
             rows.append((imdb_id, key, s_num, e_num, _id_text(ep.get('tvdb_id')), _id_text(ep.get('tmdb_id')),
                          json.dumps(ep, default=str), now))
     if not rows:
@@ -151,6 +157,59 @@ def save_ordering(imdb_id: str, order: Optional[str], seasons: dict) -> bool:
         return False
     finally:
         conn.close()
+
+
+def _stored_tvdb_ids(imdb_id: str, key: str) -> dict:
+    """TMDB episode ID -> TVDB episode ID already stored for one order."""
+    path = _battery_db_path()
+    if not os.path.exists(path):
+        return {}
+    try:
+        conn = sqlite3.connect(f'file:{quote(path)}?mode=ro', uri=True, timeout=10)
+    except sqlite3.Error:
+        return {}
+    try:
+        return dict(conn.execute(
+            'SELECT tmdb_id, tvdb_id FROM episode_orderings WHERE imdb_id = ? AND ordering = ? '
+            'AND tmdb_id IS NOT NULL AND tvdb_id IS NOT NULL', (imdb_id, key)).fetchall())
+    except sqlite3.Error:
+        return {}
+    finally:
+        conn.close()
+
+
+def fill_group_tvdb_ids(imdb_id: str, order: Optional[str], seasons: Optional[dict]) -> int:
+    """Give a TMDB episode group's episodes their TVDB IDs, so the group joins
+    TVDB's aired numbering on IDs. Group episodes carry only TMDB IDs, and
+    titles can't stand in when they're one word (all of Death Note's are), so
+    the scrape-time mapping joined nothing. One TMDB request per episode
+    missing an ID; the result is stored, and save_ordering keeps it across
+    refreshes. Returns how many IDs were added."""
+    if not seasons or not order or not order.startswith('tmdb_group:'):
+        return 0
+    from . import tvdb_client
+    if not tvdb_client.is_available():
+        return 0   # aired numbering is TMDB's own then: no TVDB IDs to join on
+    positions = [(s, e) for s, data in seasons.items() if isinstance(data, dict)
+                 for e, ep in (data.get('episodes') or {}).items()
+                 if isinstance(ep, dict) and not ep.get('tvdb_id')]
+    if not positions:
+        return 0
+    try:
+        from .direct_api import DirectAPI
+        from .tmdb_episode_groups import add_tvdb_ids
+        metadata, _ = DirectAPI.get_show_metadata(imdb_id)
+        tmdb_show_id = ((metadata or {}).get('ids') or {}).get('tmdb')
+        if not tmdb_show_id:
+            return 0
+        added = add_tvdb_ids(tmdb_show_id, seasons, positions)
+    except Exception as e:
+        logger.warning(f"TVDB ID lookup for {imdb_id}'s episode group failed: {e}")
+        return 0
+    if added:
+        save_ordering(imdb_id, order, seasons)
+        logger.info(f"Episode group {order} for {imdb_id}: added TVDB IDs to {added} of {len(positions)} episodes")
+    return added
 
 
 def stored_ordering(imdb_id: str, order: Optional[str]) -> Optional[Tuple[dict, datetime]]:
