@@ -38,18 +38,26 @@ async function loadRepairsTab() {
     _rpShow('rp-loading', true);
     _rpShow('rp-content', false);
     _rpShow('rp-error', false);
-    try {
-        await _rpLoadSummary();
-        _rpShow('rp-loading', false);
-        _rpShow('rp-content', true);
-        await repairsLoadActivity();
-        _rpCheckRunning();
-        _rpScanPoll();
-    } catch (e) {
-        _rpShow('rp-loading', false);
+    // Open the page straight away and fill the counts in when they arrive: a slow
+    // summary (many broken entries, a slow mount) used to leave the tab on "Loading…".
+    for (const id of ['rp-stat-healthy', 'rp-stat-broken', 'rp-stat-unknown', 'rp-stat-sent', 'rp-stat-reinserted']) {
+        const el = document.getElementById(id);
+        if (el) el.textContent = '…';
+    }
+    _rpShow('rp-loading', false);
+    _rpShow('rp-content', true);
+    const fail = e => {
         const err = document.getElementById('rp-error');
         if (err) { err.style.display = 'block'; err.textContent = 'Failed to load: ' + e.message; }
+    };
+    _rpLoadSummary().catch(fail);
+    try {
+        await repairsLoadActivity();
+    } catch (e) {
+        fail(e);
     }
+    _rpCheckRunning();
+    _rpScanPoll();
 }
 
 async function _rpLoadSummary() {

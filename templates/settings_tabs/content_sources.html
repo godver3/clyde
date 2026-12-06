@@ -1291,7 +1291,7 @@ window.TPL_SETTINGS_CONTENT_SOURCES = {
                             <div class="settings-form-group plex-only-section" style="border-top: 1px solid rgba(255,255,255,0.1); padding-top: 15px; margin-top: 15px;">
                                 <h5 style="margin-bottom: 10px;">Plex Collection</h5>
                                 <p class="settings-description" style="margin-bottom: 15px;">
-                                    Automatically create and maintain a Plex collection that mirrors this source list order.
+                                    Automatically create and maintain a Plex collection of this source's collected items, updated each time the source runs.
                                 </p>
                                 <div class="settings-form-group">
                                     <label class="settings-title">
@@ -1303,8 +1303,23 @@ window.TPL_SETTINGS_CONTENT_SOURCES = {
                                                {% if plex_coll_config.get('enabled', False) %}checked{% endif %}>
                                         Enable Plex Collection
                                     </label>
-                                    <p class="settings-description">Sync this source list as a Plex collection in order</p>
+                                    <p class="settings-description">Sync this source's collected items as a Plex collection, in source order</p>
                                 </div>
+                                {% set plex_coll_schema = settings_schema['Content Sources'].schema[source_type_pc].plex_collection.schema %}
+                                {% if 'per_friend' in plex_coll_schema %}
+                                <div class="settings-form-group">
+                                    <label class="settings-title">
+                                        <input type="checkbox"
+                                               id="content-sources-{{ source_id }}-plex_collection-per_friend"
+                                               name="Content Sources.{{ source_id }}.plex_collection.per_friend"
+                                               data-section="Content Sources"
+                                               data-key="{{ source_id }}.plex_collection.per_friend"
+                                               {% if plex_coll_config.get('per_friend', False) %}checked{% endif %}>
+                                        One private collection per friend
+                                    </label>
+                                    <p class="settings-description">{{ plex_coll_schema.per_friend.description }}</p>
+                                </div>
+                                {% endif %}
                                 <div class="settings-form-group">
                                     <label for="content-sources-{{ source_id }}-plex_collection-collection_name" class="settings-title">Collection Name:</label>
                                     <input type="text"
