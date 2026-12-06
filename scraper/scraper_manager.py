@@ -1,3 +1,5 @@
+import copy
+import json
 import logging
 from typing import List, Dict, Any, Optional
 from concurrent.futures import TimeoutError
@@ -16,6 +18,7 @@ from .old_nyaa import scrape_nyaa_instance as scrape_old_nyaa_instance
 from .newznab import scrape_newznab_instance
 from utilities.settings import get_setting
 import threading
+from .request_dedup import SingleFlightGuard
 
 # --- Scraper circuit-breaker: skip repeatedly-timing-out scrapers for a backoff window ---
 # Keyed by scraper instance name. Thread-safe via a single lock.
@@ -54,6 +57,82 @@ def _circuit_is_open(instance: str) -> bool:
             logging.info(f"[CircuitBreaker] Skipping '{instance}' — in backoff for {remaining}s more")
             return True
     return False
+
+
+# --- Shared answers for ID-only addons --------------------------------------
+# Torrentio, Comet, AIOStreams and MediaFusion build their request from the
+# IMDb/TMDB ID, season/episode and the instance's own settings; the search
+# title never reaches them. scraper.py runs one scrape_all per title variant
+# (original, TMDB/Battery spelling, translated, aliases, ...) in parallel, so a
+# movie with three aliases sent the same request to a public addon four times
+# at once. Public instances read that volume as scraping and block the IP.
+# Requests that are identical share one call (SingleFlightGuard), and a
+# non-empty answer is reused for a few minutes, so the title variants and a
+# quick re-scrape of the same item (Wanted retry, manual scrape) ask once.
+ID_ONLY_SCRAPERS = frozenset({'Torrentio', 'Comet', 'AIOStreams', 'AIOStreams-API', 'MediaFusion'})
+_ID_RESULT_TTL_SECONDS = 5 * 60
+_ID_RESULT_MAX_ENTRIES = 500
+_id_result_cache: Dict[str, tuple] = {}  # key -> (stored_at, results)
+_id_result_lock = threading.Lock()
+_id_inflight = SingleFlightGuard()
+
+
+def _id_request_key(instance: str, scraper_type: str, settings: Dict[str, Any], args: Dict[str, Any]) -> str:
+    """Everything that can change an ID-only addon's request, and nothing else
+    (not the title, not the year)."""
+    content_type = str(args.get('content_type') or '').lower()
+    return json.dumps([
+        instance, scraper_type, settings,
+        args.get('imdb_id'), args.get('tmdb_id') if scraper_type.startswith('AIOStreams') else None,
+        content_type, args.get('season'), args.get('episode'),
+    ], sort_keys=True, default=str)
+
+
+def _cached_id_results(key: str) -> Optional[List[Dict[str, Any]]]:
+    now = time.monotonic()
+    with _id_result_lock:
+        hit = _id_result_cache.get(key)
+        if hit is None:
+            return None
+        if now - hit[0] > _ID_RESULT_TTL_SECONDS:
+            del _id_result_cache[key]
+            return None
+        return copy.deepcopy(hit[1])
+
+
+def _store_id_results(key: str, results: List[Dict[str, Any]]) -> None:
+    now = time.monotonic()
+    with _id_result_lock:
+        if len(_id_result_cache) >= _ID_RESULT_MAX_ENTRIES:
+            for k in [k for k, (ts, _) in _id_result_cache.items() if now - ts > _ID_RESULT_TTL_SECONDS]:
+                del _id_result_cache[k]
+            while len(_id_result_cache) >= _ID_RESULT_MAX_ENTRIES:
+                del _id_result_cache[next(iter(_id_result_cache))]
+        _id_result_cache[key] = (now, copy.deepcopy(results))
+
+
+def call_id_only_scraper(fn, instance: str, scraper_type: str, settings: Dict[str, Any],
+                         args: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """Run an ID-only addon scraper, sharing identical requests (see above).
+    Without an ID the call goes straight through."""
+    if not (args.get('imdb_id') or args.get('tmdb_id')):
+        return fn(**args)
+    key = _id_request_key(instance, scraper_type, settings, args)
+    cached = _cached_id_results(key)
+    if cached is not None:
+        logging.info(f"Scraper {instance} ({scraper_type}): reusing the answer to an identical "
+                     f"request from the last {_ID_RESULT_TTL_SECONDS // 60} min ({len(cached)} results).")
+        return cached
+
+    def fetch():
+        results = fn(**args) or []
+        if results:
+            # An empty answer may be an error the scraper swallowed; ask again next time.
+            _store_id_results(key, results)
+        return results
+
+    # Waiters get their own copy: downstream code edits result dicts in place.
+    return _id_inflight.call(key, fetch, wait_timeout=120, copy_fn=copy.deepcopy)
 
 
 class ScraperManager:
@@ -206,7 +285,11 @@ class ScraperManager:
                          common_args["episode_formats"] = episode_formats if is_anime and is_episode else None
                     # Add more elif for other scrapers if they need specific args
 
-                    results = self.scrapers[scraper_type](**common_args)
+                    if scraper_type in ID_ONLY_SCRAPERS:
+                        results = call_id_only_scraper(self.scrapers[scraper_type], instance,
+                                                       scraper_type, settings, common_args)
+                    else:
+                        results = self.scrapers[scraper_type](**common_args)
 
                 scraper_call_duration = time.time() - scraper_call_start_time
                 logging.info(f"Scraper {instance} ({scraper_type}) call took {scraper_call_duration:.2f}s, found {len(results)} results.")
