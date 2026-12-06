@@ -82,6 +82,19 @@ def _audio_languages(torrent_title, parsed_info, detected_languages):
     return [str(l).lower() for l in (parse_title(stripped).get('languages') or [])]
 
 
+def release_has_audio_language(result: Dict[str, Any], language: str) -> bool:
+    """Whether the release name says it carries this audio language (Show.S01.HINDI,
+    Show.S01.Hindi-English): the same audio check the preferred-language bonus uses."""
+    if not language:
+        return False
+    parsed_info = result.get('parsed_info') or {}
+    detected = [str(l).lower() for l in (parsed_info.get('languages') or [])]
+    if not detected:
+        return False
+    title = result.get('title') or result.get('original_title') or ''
+    return language.lower() in _audio_languages(title, parsed_info, detected)
+
+
 def rank_result_key(
     result: Dict[str, Any], all_results: List[Dict[str, Any]],
     query: str, query_year: int, query_season: int, query_episode: int,

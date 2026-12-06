@@ -9,6 +9,7 @@ from utilities.settings import get_setting
 from utilities.log_context import ContextThreadPoolExecutor, logs_for_item
 from queues.scrape_window import in_alternate_scrape_window
 from scraper.scraper import scrape
+from scraper.functions.rank_results import release_has_audio_language
 from scraper.functions.anime_utils import absolute_episode_for
 from database.core import retry_on_db_lock
 from database.not_wanted_magnets import is_magnet_not_wanted, is_url_not_wanted, is_nzb_guid_not_wanted, get_base_filename
@@ -94,6 +95,31 @@ def _other_season_episodes_pending(item: Dict[str, Any]) -> bool:
     except Exception as e:
         logging.warning(f"Could not check other pending episodes for {item.get('imdb_id')}: {e}")
         return True
+
+
+def _pack_preferred_audio_language(item) -> str | None:
+    """The audio language a season pack should carry for this item's version, or None
+    when there's nothing to check: no language other than English (English releases
+    are untagged), the version's Foreign Language Penalty is 0 (language off), or the
+    show is in that language anyway (an untagged Hindi show's pack is Hindi audio)."""
+    try:
+        from queues.config_manager import apply_version_defaults
+        from utilities.anime_detection import original_language
+        version = (item.get('version') or '').strip('*')
+        version_settings = apply_version_defaults(
+            ((get_setting('Scraping', 'versions', {}) or {}).get(version)) or {})
+        codes = [c.strip().lower() for c in str(version_settings.get('language_code') or '').split(',') if c.strip()]
+        language = next((c for c in codes if c != 'en'), None)
+        if not language:
+            return None
+        if not float(version_settings.get('foreign_language_penalty') or 0):
+            return None
+        if original_language(item.get('tmdb_id'), 'episode') == language:
+            return None
+        return language
+    except Exception as e:
+        logging.warning(f"Could not get the preferred audio language for {item.get('title')}: {e}")
+        return None
 
 
 def _aired_target(item, season, episode, item_identifier=''):
@@ -1318,7 +1344,10 @@ class ScrapingQueue:
                             item_to_process, 
                             is_multi_pack=True, # Force multi-pack
                             queue_manager=queue_manager, 
-                            check_pack_wantedness=False # Disable pack wantedness
+                            check_pack_wantedness=False, # Disable pack wantedness
+                            # The single-episode scrape just came back empty, so
+                            # don't run it again for a preferred-language episode.
+                            prefer_language_singles=False,
                         )
                         
                         fallback_results = fallback_results if fallback_results is not None else []
@@ -1523,7 +1552,8 @@ class ScrapingQueue:
             self._season_episodes_seen.setdefault(item['id'], set()).update(seen)
 
     @logs_for_item
-    def scrape_with_fallback(self, item, is_multi_pack, queue_manager, skip_filter=False, check_pack_wantedness: bool = False):
+    def scrape_with_fallback(self, item, is_multi_pack, queue_manager, skip_filter=False, check_pack_wantedness: bool = False,
+                             prefer_language_singles: bool = True):
         item_identifier = queue_manager.generate_identifier(item)
         original_season = item.get('season_number')
         original_episode = item.get('episode_number')
@@ -1794,10 +1824,26 @@ class ScrapingQueue:
             
             results = filtered_results_using_mapping # Update results list
 
-        if results or item['type'] != 'episode':
+        # Language only scores a release, so a pack in another language beats single
+        # episodes that do have the version's language: the single-episode scrape
+        # below only ran when no pack passed at all. When no pack names the preferred
+        # audio, look at the single episodes too and put those that do first.
+        pack_results = None
+        preferred_audio = None
+        if results and item['type'] == 'episode' and is_multi_pack and prefer_language_singles:
+            preferred_audio = _pack_preferred_audio_language(item)
+            if preferred_audio and not any(release_has_audio_language(r, preferred_audio) for r in results):
+                logging.info(f"No season pack for {item_identifier} has '{preferred_audio}' audio "
+                             f"({len(results)} packs); checking single episodes for it.")
+                pack_results = results
+            else:
+                preferred_audio = None
+
+        if pack_results is None and (results or item['type'] != 'episode'):
             return results, filtered_out
 
-        logging.info(f"No results for multi-pack {item_identifier}. Falling back to individual episode scraping.")
+        if pack_results is None:
+            logging.info(f"No results for multi-pack {item_identifier}. Falling back to individual episode scraping.")
 
         individual_results, individual_filtered_out = scrape(
             item['imdb_id'],
@@ -2061,6 +2107,17 @@ class ScrapingQueue:
             else:
                  logging.info(f"  After all S/E filtering, 0 individual results remain for {item_identifier}.")
 
+
+        if pack_results is not None:
+            preferred = [r for r in individual_results if release_has_audio_language(r, preferred_audio)]
+            if not preferred:
+                logging.info(f"No single episode of {item_identifier} has '{preferred_audio}' audio either; keeping the season packs.")
+                return pack_results, filtered_out
+            # The packs stay behind them, so the season still comes in if these episodes
+            # can't be added (not cached, dead NZB).
+            logging.info(f"Using {len(preferred)} single-episode result(s) with '{preferred_audio}' audio for "
+                         f"{item_identifier} ahead of {len(pack_results)} season pack(s) without it.")
+            return preferred + pack_results, filtered_out + individual_filtered_out
 
         if individual_results:
             logging.info(f"Found results for individual episode scraping of {item_identifier}.")
