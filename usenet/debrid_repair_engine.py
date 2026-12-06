@@ -24,7 +24,8 @@ import threading as _threading
 import time
 
 from utilities.repair import (
-    added_by_clyde, log_once, logged_recently, only_clydes, rows_waiting_on, send_broken_to_wanted,
+    added_by_clyde, log_once, logged_recently, note_waiting_given_up, only_clydes, rows_waiting_on,
+    send_broken_to_wanted,
 )
 
 # A torrent is re-added to the debrid once; if it breaks again within this many
@@ -522,6 +523,13 @@ def reinsert_entry(entry_name: str, info_hash: str, force: bool = False, broken_
                 f'but other items still use this torrent — reinserting by hash'
             )
             db_items = []
+        elif not db_items and not force and _torrent_sibling_count(info_hash, entry_name, set()) == 0:
+            # One of Clyde's torrents no library item plays or waits on: re-adding it
+            # would only put an unused torrent back on the account every week. Left
+            # on the mount and listed, as replace_entry does (Repair Manager offers Delete).
+            log_once(broken_id=f'debrid:{info_hash}', outcome='not_found',
+                     broken_nzb_title=entry_name, triggered_by='debrid_repair')
+            return {'outcome': 'not_found', 'message': f'No library item uses {entry_name!r}; left on the mount'}
 
         db_item = next((i for i in db_items if not _is_orphan_entry(i, info_hash)), {})
         return _readd_torrent(entry_name, info_hash, db_item)
@@ -1075,12 +1083,19 @@ def replace_entry(entry_name: str, info_hash: str, broken_files=None, job_id: st
         # Files whose items were already sent back wait for their replacement; its
         # cleanup removes them. Touching the torrent now would delete what still
         # plays until then.
+        def _waiting(name=''):
+            if not rows_waiting_on(info_hash, name):
+                return False
+            note_waiting_given_up(info_hash, name, broken_id=f'debrid:{info_hash}', broken_title=entry_name,
+                                  triggered_by='debrid_repair')
+            return True
+
         if broken_files:
             broken_files = [b for b in broken_files
-                            if not rows_waiting_on(info_hash, b.get('file_name') or b.get('name') or '')]
+                            if not _waiting(b.get('file_name') or b.get('name') or '')]
             if not broken_files:
                 return {'outcome': 'waiting', 'message': 'Already sent back to Wanted; waiting for a replacement'}
-        elif rows_waiting_on(info_hash):
+        elif _waiting():
             return {'outcome': 'waiting', 'message': 'Already sent back to Wanted; waiting for a replacement'}
 
         if broken_files:

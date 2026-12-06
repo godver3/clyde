@@ -308,6 +308,24 @@ class TestReinsertOnce(_EngineStubs):
         self.assertEqual(result['outcome'], 'waiting')
         self.assertEqual(self.sent, [])
 
+    def test_torrent_no_library_item_uses_is_not_re_added(self):
+        readds = []
+        self.stub('_readd_torrent', lambda *a, **k: readds.append(a) or {'outcome': 'reinserted'})
+        result = eng.reinsert_entry('Old.Show.S01.1080p', HASH, broken_files=[])
+        self.assertEqual(result['outcome'], 'not_found')
+        self.assertEqual(readds, [])
+        self.assertEqual(self.logged[-1]['outcome'], 'not_found')
+
+    def test_torrent_other_items_use_is_re_added(self):
+        readds = []
+        self.stub('_readd_torrent', lambda *a, **k: readds.append(a) or {'outcome': 'reinserted'})
+        self.siblings = 2
+        self.assertEqual(eng.reinsert_entry(PACK, HASH)['outcome'], 'reinserted')
+        self.siblings = 0
+        # A click on Re-add does what it says
+        self.assertEqual(eng.reinsert_entry(PACK, HASH, force=True)['outcome'], 'reinserted')
+        self.assertEqual(len(readds), 2)
+
     def test_manual_re_add_is_not_limited(self):
         self.recent = {('reinserted', eng.REINSERT_ONCE_DAYS * 24)}
         self.stub('_find_db_items_by_entry_name', lambda *a, **k: eng.AMBIGUOUS)
