@@ -206,15 +206,19 @@ def _title_numbers(normalized):
 
 
 def _drops_title_number(parsed_title, target_title):
-    """True when exactly one of the two titles carries a number (years aside):
-    'nashville' against '9-1-1.nashville'. Fuzzy scores barely notice a short
-    number — token_set_ratio rates 'nashville' 1.0 against the alias '911 Nashville'
-    and the squashed acronym check rates it 0.86 — so Nashville (2012) season packs
-    passed for 9-1-1: Nashville. The number is what tells those shows apart; it
-    can be spelled differently ('911' / '9-1-1') but not be missing."""
+    """True when the two titles' numbers differ (years aside): one has a number
+    the other lacks ('nashville' against '9-1-1.nashville'), or both have one
+    and it isn't the same ('toy story 4' against 'toy story 3').
+
+    Fuzzy scores barely notice a short number — token_set_ratio rates
+    'nashville' 1.0 against the alias '911 Nashville' and the squashed acronym
+    check rates it 0.86 — so Nashville (2012) season packs passed for 9-1-1:
+    Nashville, and a Toy Story 4 release without a year passed for Toy Story 3.
+    The number is what tells those titles apart; it can be spelled differently
+    ('911' / '9-1-1': only the digits are compared) but not be missing or other."""
     if not parsed_title or not target_title:
         return False
-    return bool(_title_numbers(parsed_title)) != bool(_title_numbers(target_title))
+    return _title_numbers(parsed_title) != _title_numbers(target_title)
 
 
 def _swaps_a_title_word(parsed_title, target_title):
@@ -1791,7 +1795,13 @@ def filter_results(
                         # For Formula 1, the 'season' parameter to this function is the event year.
                         # We match if the torrent's parsed year equals this event year.
                         # We also expect PTT to parse "Formula.1" as S01 or no season.
-                        if actual_torrent_year and actual_torrent_year == season:
+                        # TVDB-numbered releases ("Formula1.S2025E86") say the event year as
+                        # the season: parsett 1.8 reads S2025 as a season, not a year, and
+                        # the year check alone rejected all of them.
+                        if season in result_seasons:
+                            season_match = True
+                            logging.info(f"Formula 1: season {season} named in '{original_title}'")
+                        elif actual_torrent_year and actual_torrent_year == season:
                             if not result_seasons or result_seasons == [1]: # Common for F1 torrents named like "Formula.1.2024..."
                                 season_match = True
                                 logging.info(f"Formula 1: Matched event year {season} with torrent's parsed year {actual_torrent_year}. Parsed seasons from PTT: {result_seasons}. Title: '{original_title}'")
@@ -1874,7 +1884,7 @@ def filter_results(
                         if is_formula_1 and actual_torrent_year and actual_torrent_year != season:
                             reason = f"Formula 1 season/event year mismatch: expected event year S{season} (to match torrent's content year), torrent's parsed year was {actual_torrent_year}"
                         elif is_formula_1 and (result_seasons and result_seasons != [1]):
-                             reason = f"Formula 1 season parsing mismatch: expected S1 from torrent title, PTT parsed {result_seasons}"
+                             reason = f"Formula 1 event year mismatch: expected S{season}, release says {result_seasons}"
 
 
                         if explicit_season_mismatch and not is_formula_1: # Add original_title context for non-F1
