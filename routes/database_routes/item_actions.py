@@ -196,6 +196,19 @@ def _find_rescrape_candidates(ms_item_id, item_type, season_number=None, episode
     finally:
         conn.close()
 
+@database_bp.route('/item_history/<int:item_id>', methods=['GET'])
+@non_requester_required
+def item_history(item_id):
+    """The item's state changes, newest first (database/state_history.py)."""
+    from database.state_history import item_history as _item_history, history_started_at
+    try:
+        return jsonify({'success': True, 'item_id': item_id, 'history': _item_history(item_id),
+                        'kept_since': history_started_at()})
+    except Exception as e:
+        logging.error(f"Reading state history of item {item_id} failed: {e}", exc_info=True)
+        return jsonify({'success': False, 'error': 'Could not read the item history'}), 500
+
+
 @database_bp.route('/rescrape_item', methods=['POST'])
 @non_requester_required
 def rescrape_item():

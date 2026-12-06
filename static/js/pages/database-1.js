@@ -183,6 +183,7 @@ window.dbSelection = new Set();
 // infinite scroll) goes through here so they match the server-rendered rows.
 const DB_DELETE_SVG = `<svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><use href="#dbi-trash"/></svg>`;
 const DB_REFRESH_SVG = `<svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><use href="#dbi-refresh"/></svg>`;
+const DB_HISTORY_SVG = `<svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><use href="#dbi-history"/></svg>`;
 
 function dbRowCells(item, rowNumber, selectedColumns) {
     const id = dbEscape(item.id);
@@ -192,6 +193,7 @@ function dbRowCells(item, rowNumber, selectedColumns) {
     html += `<td><span style="display:flex;gap:4px;align-items:center">` +
         `<button class="db-action-btn db-action-btn-delete delete-item" data-item-id="${id}" title="Delete">${DB_DELETE_SVG}</button>` +
         `<button class="db-action-btn db-action-btn-refresh rescrape-item" data-item-id="${id}" title="Rescrape">${DB_REFRESH_SVG}</button>` +
+        `<button class="db-action-btn db-action-btn-history item-history" data-item-id="${id}" title="State history">${DB_HISTORY_SVG}</button>` +
         window.dbQuickSlot(item) +
         `</span></td>`;
     selectedColumns.forEach(column => { html += renderCell(column, dbDisplayValue(item, column)); });
@@ -1697,6 +1699,44 @@ document.addEventListener('DOMContentLoaded', function() {
                 showRescrapeConfirmation(btn.getAttribute('data-item-id'));
             }
         });
+        document.addEventListener('click', function(e) {
+            const btn = e.target.closest('.item-history');
+            if (btn) {
+                e.preventDefault();
+                showItemHistory(btn.getAttribute('data-item-id'));
+            }
+        });
+    }
+
+    // State changes of one item, newest first (database/state_history.py)
+    async function showItemHistory(itemId) {
+        const url = TPL_DATABASE.url_for_database_item_history.replace(/0$/, encodeURIComponent(itemId));
+        let data;
+        try {
+            const response = await fetch(url);
+            data = await response.json();
+            if (!response.ok || !data.success) throw new Error(data.error || response.statusText);
+        } catch (err) {
+            showPopup({ type: POPUP_TYPES.ERROR, title: 'State history', message: dbEscape(err.message || 'Request failed') });
+            return;
+        }
+        const when = value => {
+            const date = new Date(value);
+            return isNaN(date) ? dbEscape(value) : dbEscape(date.toLocaleString());
+        };
+        const rows = data.history.map(h =>
+            `<tr><td style="white-space:nowrap;padding:3px 8px">${when(h.changed_at)}</td>` +
+            `<td style="white-space:nowrap;padding:3px 8px">${dbEscape(h.old_state || 'new')} &rarr; <b>${dbEscape(h.new_state || '')}</b></td>` +
+            `<td style="padding:3px 8px">${dbEscape(h.version || '')}</td>` +
+            `<td style="padding:3px 8px;word-break:break-word">${dbEscape(h.reason || '')}</td></tr>`).join('');
+        const since = data.kept_since ? ` Kept since ${when(data.kept_since)}, up to 90 days.` : '';
+        const message = data.history.length
+            ? `<div style="max-height:60vh;overflow:auto;text-align:left"><table style="width:100%;font-size:12px;border-collapse:collapse">` +
+              `<thead><tr><th style="text-align:left;padding:3px 8px">When</th><th style="text-align:left;padding:3px 8px">Change</th>` +
+              `<th style="text-align:left;padding:3px 8px">Version</th><th style="text-align:left;padding:3px 8px">Who / why</th></tr></thead>` +
+              `<tbody>${rows}</tbody></table></div><div style="margin-top:8px;font-size:11px;opacity:.7">${since}</div>`
+            : `<div>No state changes recorded for this item yet.${since}</div>`;
+        showPopup({ type: POPUP_TYPES.INFO, title: `State history: item ${dbEscape(itemId)}`, message });
     }
 
     function attachRescrapeListeners() {

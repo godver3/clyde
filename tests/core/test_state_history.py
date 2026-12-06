@@ -106,3 +106,31 @@ def test_update_media_item_state_records_caller_and_reason(tmp_path, monkeypatch
     assert history[1]['reason'] == 'test_state_history.scraping_step: no results; wake 1/3'
     assert history[0]['reason'] == 'test_state_history.test_update_media_item_state_records_caller_and_reason: woken'
     assert history[2]['reason'] is None
+
+
+def test_database_page_item_history_endpoint(tmp_path, monkeypatch):
+    from unittest import mock
+    from flask import Flask
+    from routes.database_routes import database_bp
+    monkeypatch.setenv('USER_DB_CONTENT', str(tmp_path))
+    from database.schema_management import create_tables, migrate_schema
+    create_tables()
+    migrate_schema()
+    db = sqlite3.connect(tmp_path / 'media_items.db')
+    db.execute("INSERT INTO media_items (id, imdb_id, title, type, state, version) "
+               "VALUES (7, 'tt1', 'Movie', 'movie', 'Wanted', '1080p')")
+    db.execute("UPDATE media_items SET state = 'Scraping' WHERE id = 7")
+    db.commit()
+    db.close()
+
+    app = Flask(__name__)
+    app.secret_key = 'test'
+    app.register_blueprint(database_bp, url_prefix='/database')
+    with mock.patch('routes.models.is_user_system_enabled', return_value=False):
+        resp = app.test_client().get('/database/item_history/7')
+        empty = app.test_client().get('/database/item_history/8')
+    assert resp.status_code == 200
+    body = resp.get_json()
+    assert [(h['old_state'], h['new_state']) for h in body['history']] == [('Wanted', 'Scraping'), (None, 'Wanted')]
+    assert body['kept_since']
+    assert empty.get_json()['history'] == []

@@ -1612,6 +1612,15 @@
         transform: translateY(0);
         box-shadow: none;
     }
+    body.tangerine-theme .db-action-btn-history {
+        color: #a3a3a3;
+        border-color: rgba(163,163,163,0.2);
+    }
+    body.tangerine-theme .db-action-btn-history:hover {
+        background: rgba(82,82,82,0.35);
+        border-color: #a3a3a3;
+        transform: translateY(-1px);
+    }
     /* Bold title column */
     body.tangerine-theme .table-container td.db-col-title {
         font-weight: 600;
