@@ -19,9 +19,10 @@ import requests
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
 import database  # noqa: E402,F401  -- import order: debrid <-> database is circular
-from scraper import aiostreams, http_refusal, torrentio  # noqa: E402
+from scraper import aiostreams, comet, http_refusal, torrentio  # noqa: E402
 
 TORRENTIO_URL = 'https://torrentio.strem.fun/sort=qualitysize/stream/movie/tt0133093.json'
+COMET_URL = 'https://comet.example.org/eyJzZWNyZXQiOiJrZXkifQ==/stream/movie/tt0133093.json'
 AIO_URL = 'https://aio.example.org/api/v1/search?type=movie&id=tt0133093&requiredFields=infoHash'
 
 
@@ -44,7 +45,7 @@ class _Base(unittest.TestCase):
     def setUp(self):
         http_refusal.clear_pauses()
         self.addCleanup(http_refusal.clear_pauses)
-        for mod in (torrentio, aiostreams):
+        for mod in (torrentio, aiostreams, comet):
             patcher = mock.patch.object(mod.time, 'sleep')
             patcher.start()
             self.addCleanup(patcher.stop)
@@ -131,6 +132,45 @@ class AIOStreamsRefusalTest(_Base):
         with mock.patch.object(aiostreams.api, 'get', side_effect=side) as get:
             self.assertEqual(aiostreams.fetch_api_data(AIO_URL, 'uuid', 'pw'),
                              {'success': True, 'data': {}})
+        self.assertEqual(get.call_count, 2)
+
+
+
+def _status(status, headers=None, payload=None):
+    response = mock.Mock()
+    response.status_code = status
+    response.headers = headers or {}
+    response.json.return_value = payload if payload is not None else {}
+    return response
+
+
+class CometRefusalTest(_Base):
+    """Comet reads the status itself (api.session.get, no raise_for_status)
+    and resent a 429 four times with no pause."""
+
+    def test_429_is_sent_once_and_pauses_the_host(self):
+        with mock.patch.object(comet, '_http_get', return_value=_status(429, {'Retry-After': '120'})) as get:
+            self.assertEqual(comet.fetch_data(COMET_URL), {})
+            self.assertEqual(comet.fetch_data(COMET_URL), {})
+        self.assertEqual(get.call_count, 1)
+        self.assertGreater(http_refusal.paused_seconds(COMET_URL), 100)
+
+    def test_429_log_names_the_host_not_the_config(self):
+        with mock.patch.object(comet, '_http_get', return_value=_status(429)), \
+                self.assertLogs(level='DEBUG') as logs:
+            comet.fetch_data(COMET_URL)
+        self.assertFalse(any('eyJzZWNyZXQi' in line for line in logs.output))
+
+    def test_403_is_sent_once_without_pause(self):
+        with mock.patch.object(comet, '_http_get', return_value=_status(403)) as get:
+            self.assertEqual(comet.fetch_data(COMET_URL), {})
+        self.assertEqual(get.call_count, 1)
+        self.assertEqual(http_refusal.paused_seconds(COMET_URL), 0)
+
+    def test_5xx_still_retried(self):
+        side = [_status(502), _status(200, payload={'streams': []})]
+        with mock.patch.object(comet, '_http_get', side_effect=side) as get:
+            self.assertEqual(comet.fetch_data(COMET_URL), {'streams': []})
         self.assertEqual(get.call_count, 2)
 
 

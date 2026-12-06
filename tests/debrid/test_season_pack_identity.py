@@ -77,6 +77,8 @@ class TestEpisodeNumbersWithoutSxxExx(unittest.TestCase):
         'Kimetsu no Yaiba - Ep 05',
         '[Group] Show Title 2 - 05 [1080p]',
         '/mnt/nzb/[DB]Show - 07 (BD1080p)/[DB]Show - 07 (BD1080p).mkv',
+        '[Group] Show - 04 REPACK2 [1080p]',
+        '[Group] Show - 05 Part 2 [1080p]',
     )
     PACKS = (
         '[DB]Saiki Kusuo no Psi-nan (Season 1) (Dual Audio 10bit BD1080p x265)',
@@ -87,6 +89,11 @@ class TestEpisodeNumbersWithoutSxxExx(unittest.TestCase):
         '86 Eighty-Six (Season 1) [1080p]',
         '9-1-1.S04.1080p',
         '24 Season 3 Complete 720p',
+        # PTT reads REPACK2 / "Part 2" as episode 2 on its own.
+        'Show.S01.REPACK2.1080p.WEB-DL',
+        'Show.S01.PROPER2.1080p',
+        'Bleach Thousand-Year Blood War Part 2 1080p',
+        'Mushoku Tensei S02 Part 1 + 2 1080p',
     )
 
     def test_single_episodes_are_not_packs(self):

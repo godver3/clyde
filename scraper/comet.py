@@ -22,6 +22,7 @@ from urllib.parse import quote_plus, urlsplit
 
 from database.database_reading import get_imdb_aliases
 from routes.api_tracker import api
+from scraper.http_refusal import pause_after_rate_limit, paused_seconds
 
 MAX_RETRIES = 4
 BASE_BACKOFF_SECONDS = 0.5
@@ -155,10 +156,16 @@ def _sleep_backoff(attempt: int) -> float:
 def fetch_data(url: str) -> Dict:
     """GET a Comet JSON endpoint with the same retry/backoff as torrentio.
 
-    5xx and connection errors/timeouts are retried; other statuses (4xx) are not.
+    5xx and connection errors/timeouts are retried; 4xx is not. A 429 pauses
+    the host (scraper/http_refusal.py) instead of being asked again: repeating
+    it is how a public instance ends up banning the IP.
     Returns {} on failure.
     """
     safe = redact_url(url)
+    wait = paused_seconds(url)
+    if wait:
+        logging.debug(f"Comet: paused after a 429 ({wait:.0f}s left); skipping {safe}")
+        return {}
     for attempt in range(MAX_RETRIES):
         last = attempt == MAX_RETRIES - 1
         try:
@@ -174,7 +181,11 @@ def fetch_data(url: str) -> Dict:
                     logging.error(f"Comet: unexpected response shape from {safe} (expected a JSON object)")
                     return {}
                 return data
-            if (status >= 500 or status == 429) and not last:
+            if status == 429:
+                # The host name only: the path carries the user's config.
+                pause_after_rate_limit(url, response, "Comet")
+                return {}
+            if status >= 500 and not last:
                 wait = _sleep_backoff(attempt)
                 logging.warning(f"Comet: HTTP {status} from {safe} (attempt {attempt + 1}/{MAX_RETRIES}). Retrying in {wait:.2f}s")
                 time.sleep(wait)

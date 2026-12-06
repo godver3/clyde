@@ -32,6 +32,9 @@ class IdAddonSharedRequestTests(unittest.TestCase):
     def setUp(self):
         sm._id_result_cache.clear()
         self.addCleanup(sm._id_result_cache.clear)
+        # The guard keeps a finished answer for a 10s grace window.
+        sm._id_inflight._results.clear()
+        self.addCleanup(sm._id_inflight._results.clear)
 
     def test_title_variants_running_together_send_one_request(self):
         calls = []
@@ -60,6 +63,31 @@ class IdAddonSharedRequestTests(unittest.TestCase):
         # Each caller gets its own dicts: downstream code edits them in place.
         dicts = [v[0] for v in out.values()]
         self.assertEqual(len({id(d) for d in dicts}), 3)
+
+    def test_waiter_that_times_out_does_not_ask_again(self):
+        calls = []
+        started = threading.Event()
+        release = threading.Event()
+
+        def slow(**kwargs):
+            calls.append(kwargs['title'])
+            started.set()
+            release.wait(5)
+            return [{'title': 'The.Matrix.1999.1080p', 'info_hash': 'a' * 40}]
+
+        leader = threading.Thread(target=lambda: _call(slow))
+        leader.start()
+        self.assertTrue(started.wait(5))
+        try:
+            with mock.patch.object(sm, '_ID_WAIT_SECONDS', 0.05):
+                self.assertEqual(_call(slow, title='Matrix'), [])
+            self.assertEqual(calls, ['The Matrix'])
+        finally:
+            release.set()
+            leader.join(5)
+        # The leader's late answer still serves the next scrape.
+        self.assertEqual(len(_call(slow, title='Matrix, The')), 1)
+        self.assertEqual(calls, ['The Matrix'])
 
     def test_a_later_scrape_of_the_same_item_reuses_the_answer(self):
         fake = mock.Mock(return_value=[{'title': 'x', 'info_hash': 'b' * 40}])

@@ -72,6 +72,8 @@ def _circuit_is_open(instance: str) -> bool:
 ID_ONLY_SCRAPERS = frozenset({'Torrentio', 'Comet', 'AIOStreams', 'AIOStreams-API', 'MediaFusion'})
 _ID_RESULT_TTL_SECONDS = 5 * 60
 _ID_RESULT_MAX_ENTRIES = 500
+# How long a title variant waits for an identical request already running.
+_ID_WAIT_SECONDS = 120
 _id_result_cache: Dict[str, tuple] = {}  # key -> (stored_at, results)
 _id_result_lock = threading.Lock()
 _id_inflight = SingleFlightGuard()
@@ -131,8 +133,17 @@ def call_id_only_scraper(fn, instance: str, scraper_type: str, settings: Dict[st
             _store_id_results(key, results)
         return results
 
+    def still_waiting():
+        # The leader is still on it (a slow or hanging host). Asking that host
+        # again from every waiting variant is the burst this guard prevents;
+        # the leader's answer lands in the cache for the next scrape.
+        logging.info(f"Scraper {instance} ({scraper_type}): an identical request is still "
+                     f"running after {_ID_WAIT_SECONDS}s; not sending another.")
+        return []
+
     # Waiters get their own copy: downstream code edits result dicts in place.
-    return _id_inflight.call(key, fetch, wait_timeout=120, copy_fn=copy.deepcopy)
+    return _id_inflight.call(key, fetch, wait_timeout=_ID_WAIT_SECONDS, copy_fn=copy.deepcopy,
+                             on_wait_timeout=still_waiting)
 
 
 class ScraperManager:
