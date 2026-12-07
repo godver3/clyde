@@ -1,0 +1,289 @@
+"""music.db: the requested albums."""
+
+import json
+import os
+import sqlite3
+import time
+from contextlib import closing
+from typing import List, Optional
+
+WANTED, WORKING, READY, FAILED = 'wanted', 'working', 'ready', 'failed'
+DOWNLOADING = 'downloading'  # a song no one had cached: the debrid account is downloading it (see worker.check_downloads)
+_JSON = ('tracks', 'files', 'tried', 'only', 'before', 'songs')  # only: song titles to link ([] = the whole album);
+# before: what `only` was, to go back to when an addition can't be had; songs: [title, link] pairs
+_FIELDS = frozenset({'artist', 'credit', 'title', 'year', 'kind', 'cover', 'state', 'error', 'job_id', 'release_name', 'folder',
+                     'quality', *_JSON})
+
+
+def _path() -> str:
+    return os.path.join(os.environ.get('USER_DB_CONTENT', '/user/db_content'), 'music.db')
+
+
+def _connect() -> sqlite3.Connection:
+    conn = sqlite3.connect(_path(), timeout=20)
+    conn.row_factory = sqlite3.Row
+    conn.execute('''CREATE TABLE IF NOT EXISTS albums (
+        mbid TEXT PRIMARY KEY, artist TEXT NOT NULL, title TEXT NOT NULL, year TEXT, kind TEXT, cover TEXT,
+        state TEXT NOT NULL, error TEXT, job_id TEXT, release_name TEXT, folder TEXT, quality TEXT,
+        tracks TEXT, files TEXT, tried TEXT, only TEXT, before TEXT, added_at REAL, updated_at REAL)''')
+    album_cols = {r['name'] for r in conn.execute('PRAGMA table_info(albums)')}
+    if 'songs' not in album_cols:
+        conn.execute('ALTER TABLE albums ADD COLUMN songs TEXT')
+    if 'credit' not in album_cols:  # every artist of the song or album ("Marshmello, Khalid"); artist is the first
+        conn.execute("ALTER TABLE albums ADD COLUMN credit TEXT DEFAULT ''")
+    conn.execute('CREATE TABLE IF NOT EXISTS seerr_requests (source TEXT, request_id TEXT, PRIMARY KEY (source, request_id))')
+    conn.execute('CREATE TABLE IF NOT EXISTS listings (hash TEXT PRIMARY KEY, paths TEXT)')  # audio files of torrents looked into
+    # Not wanted: releases the mount failed for good (articles gone, encrypted, no audio). Never tried again.
+    conn.execute('CREATE TABLE IF NOT EXISTS dead_releases (key TEXT PRIMARY KEY, name TEXT, why TEXT, at REAL)')
+    # Releases (or release + song) to leave out until a time: not cached, the song is not in it... Kept over restarts and retries.
+    conn.execute('CREATE TABLE IF NOT EXISTS skips (key TEXT PRIMARY KEY, until REAL)')
+    # Search results, so a retry does not spend indexer API hits on a search made a moment ago.
+    conn.execute('CREATE TABLE IF NOT EXISTS searches (query TEXT PRIMARY KEY, at REAL, results TEXT)')
+    # Songs the debrid account downloads; started: when the torrent was added (0: waits for a free slot). The import song to
+    # mark ready when it is in.
+    conn.execute('CREATE TABLE IF NOT EXISTS downloads (mbid TEXT PRIMARY KEY, import_id INTEGER, pos INTEGER, started REAL)')
+    conn.execute('''CREATE TABLE IF NOT EXISTS imports (
+        id INTEGER PRIMARY KEY, name TEXT NOT NULL, state TEXT NOT NULL, error TEXT, plex_key TEXT, added_at REAL)''')
+    if 'kind' not in {r['name'] for r in conn.execute('PRAGMA table_info(imports)')}:
+        conn.execute("ALTER TABLE imports ADD COLUMN kind TEXT DEFAULT ''")  # 'requests': single songs, no playlist
+    if 'jellyfin_key' not in {r['name'] for r in conn.execute('PRAGMA table_info(imports)')}:
+        conn.execute('ALTER TABLE imports ADD COLUMN jellyfin_key TEXT')
+    conn.execute('''CREATE TABLE IF NOT EXISTS import_songs (
+        import_id INTEGER NOT NULL, pos INTEGER NOT NULL, title TEXT, artist TEXT, album TEXT, album_artist TEXT, isrc TEXT,
+        mbid TEXT, song TEXT, state TEXT NOT NULL, track INTEGER, disc INTEGER, cover TEXT, year TEXT, ms INTEGER,
+        PRIMARY KEY (import_id, pos))''')
+    have = {r['name'] for r in conn.execute('PRAGMA table_info(import_songs)')}
+    for name, kind in (('track', 'INTEGER'), ('disc', 'INTEGER'), ('cover', 'TEXT'), ('year', 'TEXT'), ('ms', 'INTEGER'),
+                       ('credit', 'TEXT'), ('album_credit', 'TEXT')):
+        if name not in have:
+            conn.execute(f'ALTER TABLE import_songs ADD COLUMN {name} {kind}')
+    return conn
+
+
+def _row(r) -> dict:
+    d = dict(r)
+    for k in _JSON:
+        d[k] = json.loads(d[k] or '[]')
+    return d
+
+
+def add(mbid: str, **f) -> bool:
+    """False when the album is already there."""
+    now = time.time()
+    with closing(_connect()) as c, c:
+        return c.execute(
+            'INSERT OR IGNORE INTO albums (mbid, artist, title, year, kind, cover, state, only, added_at, updated_at, credit) '
+            'VALUES (?,?,?,?,?,?,?,?,?,?,?)',
+            (mbid, f['artist'], f['title'], f.get('year', ''), f.get('kind', ''), f.get('cover', ''), WANTED,
+             json.dumps(f.get('only') or []), now, now, f.get('credit') or '')
+        ).rowcount > 0
+
+
+def update(mbid: str, **f) -> None:
+    unknown = set(f) - _FIELDS
+    if unknown:
+        raise ValueError(f'unknown fields: {unknown}')
+    cols = ', '.join(f'{k}=?' for k in f)
+    vals = [json.dumps(v) if k in _JSON else v for k, v in f.items()]
+    with closing(_connect()) as c, c:
+        c.execute(f'UPDATE albums SET {cols}, updated_at=? WHERE mbid=?', (*vals, time.time(), mbid))
+
+
+def get(mbid: str) -> Optional[dict]:
+    with closing(_connect()) as c:
+        r = c.execute('SELECT * FROM albums WHERE mbid=?', (mbid,)).fetchone()
+    return _row(r) if r else None
+
+
+def all_albums() -> List[dict]:
+    with closing(_connect()) as c:
+        return [_row(r) for r in c.execute('SELECT * FROM albums ORDER BY added_at DESC')]
+
+
+def rekey(old: str, new: str, titles: dict, **f) -> None:
+    """Give an album another id; titles: {old song title: new one}."""
+    with closing(_connect()) as c, c:
+        c.execute('UPDATE albums SET mbid=? WHERE mbid=?', (new, old))
+        for a, b in titles.items():
+            c.execute('UPDATE import_songs SET song=? WHERE mbid=? AND song=?', (b, old, a))
+        c.execute('UPDATE import_songs SET mbid=? WHERE mbid=?', (new, old))
+    update(new, **f)
+
+
+def has_job(job_id: str) -> bool:
+    with closing(_connect()) as c:
+        return c.execute('SELECT 1 FROM albums WHERE job_id=?', (job_id,)).fetchone() is not None
+
+
+def listing(info_hash: str) -> Optional[List[str]]:
+    with closing(_connect()) as c:
+        r = c.execute('SELECT paths FROM listings WHERE hash=?', (info_hash,)).fetchone()
+    return json.loads(r['paths']) if r else None
+
+
+def keep_listing(info_hash: str, paths: List[str]) -> None:
+    with closing(_connect()) as c, c:
+        c.execute('INSERT OR REPLACE INTO listings VALUES (?, ?)', (info_hash, json.dumps(paths)))
+
+
+def mark_dead(key: str, name: str, why: str) -> None:
+    with closing(_connect()) as conn, conn:
+        conn.execute('INSERT OR REPLACE INTO dead_releases VALUES (?, ?, ?, ?)', (key, name, (why or '')[:500], time.time()))
+
+
+def dead(keys: List[str]) -> set:
+    """The ones of these release keys that are not wanted."""
+    keys = list(dict.fromkeys(keys))
+    if not keys:
+        return set()
+    with closing(_connect()) as conn:
+        return {r[0] for r in conn.execute(
+            f"SELECT key FROM dead_releases WHERE key IN ({','.join('?' * len(keys))})", keys)}
+
+
+def set_skip(key: str, until: float) -> None:
+    with closing(_connect()) as conn, conn:
+        conn.execute('INSERT INTO skips VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET until=MAX(until, excluded.until)', (key, until))
+
+
+def skipped(keys: List[str], now: float) -> set:
+    keys = list(dict.fromkeys(keys))
+    if not keys:
+        return set()
+    with closing(_connect()) as conn:
+        return {r[0] for r in conn.execute(
+            f"SELECT key FROM skips WHERE until > ? AND key IN ({','.join('?' * len(keys))})", [now, *keys])}
+
+
+def clear_skips() -> None:
+    with closing(_connect()) as conn, conn:
+        conn.execute('DELETE FROM skips')
+
+
+def cached_search(query: str, newer_than: float) -> Optional[List[dict]]:
+    with closing(_connect()) as conn:
+        r = conn.execute('SELECT results FROM searches WHERE query=? AND at > ?', (query, newer_than)).fetchone()
+    return json.loads(r['results']) if r else None
+
+
+def keep_search(query: str, results: List[dict]) -> None:
+    with closing(_connect()) as conn, conn:
+        conn.execute('DELETE FROM searches WHERE at < ?', (time.time() - 7 * 86400,))
+        conn.execute('INSERT OR REPLACE INTO searches VALUES (?, ?, ?)', (query, time.time(), json.dumps(results)))
+
+
+def request_seen(source: str, request_id) -> bool:
+    with closing(_connect()) as c:
+        return c.execute('SELECT 1 FROM seerr_requests WHERE source=? AND request_id=?', (source, str(request_id))).fetchone() is not None
+
+
+def mark_request(source: str, request_id) -> None:
+    with closing(_connect()) as c, c:
+        c.execute('INSERT OR IGNORE INTO seerr_requests VALUES (?, ?)', (source, str(request_id)))
+
+
+def delete(mbid: str) -> None:
+    with closing(_connect()) as c, c:
+        c.execute('DELETE FROM albums WHERE mbid=?', (mbid,))
+        c.execute("UPDATE import_songs SET state='failed' WHERE state='downloading' AND (import_id, pos) IN "
+                  "(SELECT import_id, pos FROM downloads WHERE mbid=?)", (mbid,))  # removed while downloading
+        c.execute('DELETE FROM downloads WHERE mbid=?', (mbid,))
+
+
+def add_download(mbid: str, iid: int, pos: int) -> None:
+    with closing(_connect()) as c, c:
+        c.execute('INSERT OR REPLACE INTO downloads VALUES (?, ?, ?, 0)', (mbid, iid, pos))
+
+
+def downloads() -> List[dict]:
+    with closing(_connect()) as c:
+        return [dict(r) for r in c.execute('SELECT * FROM downloads ORDER BY rowid')]
+
+
+def drop_download(mbid: str) -> None:
+    with closing(_connect()) as c, c:
+        c.execute('DELETE FROM downloads WHERE mbid=?', (mbid,))
+
+
+def set_download(mbid: str, started: float) -> None:
+    with closing(_connect()) as c, c:
+        c.execute('UPDATE downloads SET started=? WHERE mbid=?', (started, mbid))
+
+
+# ---- imported playlists (Exportify) -------------------------------------------
+# import: matched (waits for the user) -> fetching -> done; or paused. Older ones can still be "matching".
+# song: matched -> ready | failed | downloading (-> ready | failed). mbid: the album it was found on.
+
+def add_import(name: str, songs: List[dict]) -> int:
+    with closing(_connect()) as c, c:
+        iid = c.execute("INSERT INTO imports (name, state, added_at) VALUES (?, 'matched', ?)", (name, time.time())).lastrowid
+        c.executemany("INSERT INTO import_songs (import_id, pos, title, artist, album, album_artist, isrc, track, disc, "
+                      "cover, year, ms, credit, album_credit, state) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,'matched')",
+                      [(iid, n, s['title'], s['artist'], s['album'], s['album_artist'], s['isrc'],
+                        s.get('track'), s.get('disc'), s.get('cover'), s.get('year'), s.get('ms'), s.get('credit') or '',
+                        s.get('album_credit') or '') for n, s in enumerate(songs)])
+    return iid
+
+
+def add_request(song: dict) -> int:
+    """Put a song on the list of single requests; returns the list's id."""
+    with closing(_connect()) as c, c:
+        c.execute('BEGIN IMMEDIATE')
+        row = c.execute("SELECT id FROM imports WHERE kind='requests'").fetchone()
+        iid = row['id'] if row else c.execute(
+            "INSERT INTO imports (name, state, added_at, kind) VALUES ('Requested songs', 'done', ?, 'requests')", (time.time(),)).lastrowid
+        same = c.execute('SELECT pos FROM import_songs WHERE import_id=? AND lower(artist)=lower(?) AND lower(title)=lower(?)',
+                         (iid, song['artist'], song['title'])).fetchone()
+        if same:
+            c.execute("UPDATE import_songs SET state='matched' WHERE import_id=? AND pos=?", (iid, same['pos']))
+        else:
+            c.execute("INSERT INTO import_songs (import_id, pos, title, artist, album, album_artist, isrc, cover, year, state) SELECT ?, "
+                      "COALESCE(MAX(pos), -1) + 1, ?, ?, ?, '', '', ?, ?, 'matched' FROM import_songs WHERE import_id=?",
+                      (iid, song['title'], song['artist'], song.get('album') or '', song.get('cover') or '', song.get('year') or '', iid))
+        c.execute("UPDATE imports SET state='fetching', error='' WHERE id=?", (iid,))
+    return iid
+
+
+def requested() -> List[list]:
+    with closing(_connect()) as c:
+        return [list(r) for r in c.execute("SELECT s.artist, s.title, s.state FROM import_songs s JOIN imports i ON i.id = s.import_id WHERE i.kind='requests'")]
+
+
+def imports() -> List[dict]:
+    with closing(_connect()) as c:
+        out = [dict(r) for r in c.execute('SELECT * FROM imports ORDER BY id DESC')]
+        for i in out:
+            i['counts'] = {r[0]: r[1] for r in c.execute(
+                'SELECT state, COUNT(*) FROM import_songs WHERE import_id=? GROUP BY state', (i['id'],))}
+            i['albums'] = c.execute("SELECT COUNT(DISTINCT COALESCE(NULLIF(album_artist, ''), artist) || '|' || album) FROM import_songs WHERE import_id=?",
+                                    (i['id'],)).fetchone()[0]
+    return out
+
+
+def get_import(iid: int) -> Optional[dict]:
+    return next((i for i in imports() if i['id'] == iid), None)
+
+
+def set_import(iid: int, **f) -> None:
+    if set(f) - {'state', 'error', 'plex_key', 'jellyfin_key'}:
+        raise ValueError('unknown field')
+    with closing(_connect()) as c, c:
+        c.execute(f"UPDATE imports SET {', '.join(k + '=?' for k in f)} WHERE id=?", (*f.values(), iid))
+
+
+def import_songs(iid: int, state: str = '') -> List[dict]:
+    with closing(_connect()) as c:
+        return [dict(r) for r in c.execute("SELECT * FROM import_songs WHERE import_id=? AND (?='' OR state=?) ORDER BY pos",
+                                           (iid, state, state))]
+
+
+def set_songs(iid: int, positions: List[int], state: str, mbid: Optional[str] = None, song: Optional[str] = None) -> None:
+    with closing(_connect()) as c, c:
+        c.executemany('UPDATE import_songs SET state=?, mbid=COALESCE(?, mbid), song=COALESCE(?, song) '
+                      'WHERE import_id=? AND pos=?', [(state, mbid, song, iid, p) for p in positions])
+
+
+def delete_import(iid: int) -> None:
+    with closing(_connect()) as c, c:
+        c.execute('DELETE FROM import_songs WHERE import_id=?', (iid,))
+        c.execute('DELETE FROM imports WHERE id=?', (iid,))

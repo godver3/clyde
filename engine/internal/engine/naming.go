@@ -390,14 +390,25 @@ func sortFolders(fs []namedFolder) {
 	}
 }
 
+// MusicCategory marks music jobs: the mount shows their audio files as well
+// as the allowed extensions. Other jobs' audio files stay hidden.
+const MusicCategory = "music"
+
+var audioExt = []string{"flac", "mp3", "m4a", "aac", "ogg", "opus", "wav", "aif", "aiff", "alac", "wv", "ape"}
+
+// shown reports whether the mount lists a job's file.
+func (e *Engine) shown(category, name string) bool {
+	return extAllowed(e.cfg.AllowedExt, name) || (category == MusicCategory && extAllowed(audioExt, name))
+}
+
 // HiddenByExtension reports whether res has files but the allowed
 // extensions hide every one of them.
-func (e *Engine) HiddenByExtension(res *job.Result) bool {
+func (e *Engine) HiddenByExtension(category string, res *job.Result) bool {
 	if res == nil || len(res.Entries) == 0 || len(e.cfg.AllowedExt) == 0 {
 		return false
 	}
 	for _, en := range res.Entries {
-		if extAllowed(e.cfg.AllowedExt, en.Name) {
+		if e.shown(category, en.Name) {
 			return false
 		}
 	}

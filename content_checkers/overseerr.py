@@ -332,6 +332,16 @@ def get_wanted_from_overseerr(versions: Dict[str, bool], source_id: str | None =
 
                 media = item.get('media', {})
 
+                if media.get('mediaType') == 'music' and parse_bool(source.get('music_requests', False)):
+                    requested_by = item.get('requestedBy') or {}
+                    requester = requested_by.get('displayName') or requested_by.get('email') or 'Unknown'
+                    if _source_allows_requester(allowed_requesters, requester):
+                        from music import seerr
+                        seerr.take(source_id, item.get('id'), media.get('mbId'), requester)
+                    else:
+                        ignored_by_requester += 1
+                    continue
+
                 if media.get('mediaType') in ['movie', 'tv']:
                     # Extract requester information
                     requested_by = item.get('requestedBy', {})

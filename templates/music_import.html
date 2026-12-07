@@ -1,0 +1,32 @@
+{% extends "base.html" %}
+{% block title %}Music Import{% endblock %}
+{% block head %}
+<style>
+.mi{max-width:960px;margin:0 auto;padding:16px;color:#ddd}
+.mi .card{background:#1e1e1e;border:1px solid #333;border-radius:8px;padding:14px 16px;margin-bottom:14px;overflow-wrap:anywhere}
+.mi h3{margin:0 0 8px}.mi ol{margin:0;padding-left:24px}.mi .muted{color:#999}.mi li{margin:6px 0}
+.mi .row{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:10px}
+.mi .btn{background:#2d6cdf;color:#fff;border:0;border-radius:6px;padding:8px 14px;cursor:pointer;text-decoration:none}
+.mi .btn.sec{background:#3a3a3a}.mi .btn:disabled{opacity:.5}
+.mi progress{width:100%;margin-top:8px}.mi a{color:#7fb0ff}.mi a.btn{color:#fff}
+.mi .warn{background:#2b2213;border:1px solid #6b4e1a;border-radius:8px;padding:10px 14px;margin-bottom:12px;color:#e8d2a8}
+.mi [hidden]{display:none!important}
+</style>
+{% endblock %}
+{% block content %}
+<div class="mi">
+  <h2>Music Import</h2>
+  <div class="warn" id="mi-warn" hidden></div>
+  <div class="card">
+    <h3>Liked Songs and playlists from Spotify</h3>
+    <ol>
+      <li>Open <a href="https://exportify.app/" target="_blank" rel="noopener noreferrer">Exportify</a> (language: English), log in with Spotify and export <b>Liked Songs</b>, a playlist, or everything (<b>Export All</b>, a zip). Exportify is a separate, open source site. Clyde never sees your Spotify login. <a href="https://exportify.net/" target="_blank" rel="noopener noreferrer">exportify.net</a> works too.</li>
+      <li>Upload the .csv or .zip here. <b>Nothing is fetched until you press Start.</b></li>
+      <li>Press <b>Start</b>. Clyde searches usenet and debrid for each album, two at a time, and links only your songs. MusicBrainz helps with the ones it can't find. The playlist in Plex fills up as it goes.</li>
+    </ol>
+    <form class="row" id="mi-form"><input type="file" id="mi-file" accept=".csv,.zip" required aria-label="Exportify file"><button class="btn">Upload</button></form>
+  </div>
+  <div id="mi-list"></div>
+</div>
+<script src="{{ url_for('static', filename='js/music_import.js') }}"></script>
+{% endblock %}

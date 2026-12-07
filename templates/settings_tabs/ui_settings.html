@@ -227,6 +227,18 @@
             <p class="settings-description">Enable user account system</p>
         </div>
 
+        <!-- Enable Music -->
+        <div class="settings-form-group">
+            {% set _music = settings.get('Music', {}) %}
+            <label class="settings-title">
+                <input type="checkbox" id="music-enabled" name="Music.enabled"
+                       data-section="Music" data-key="enabled"
+                       {% if _music.get('enabled', _music.get('library_path')) %}checked{% endif %}>
+                Enable Music
+            </label>
+            <p class="settings-description">Find albums and songs and add them to a Plex or Jellyfin music library. Needs the built-in mount or cli_mount. Off: the Music menu is hidden, and imports and Seerr music requests stop. Your albums stay. Reload the page after saving.</p>
+        </div>
+
         <!-- Auto Run Program -->
         <div class="settings-form-group">
             <label class="settings-title">

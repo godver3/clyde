@@ -267,6 +267,17 @@ def setup_performance_logging(log_dir):
     performance_logger.addHandler(performance_handler)
     performance_logger.propagate = False  # Prevent performance logs from propagating to root logger
 
+def setup_music_logging(log_dir):
+    """The Music pages' own log (music.log, Music -> Logs); not in debug.log."""
+    handler = logging.handlers.RotatingFileHandler(
+        os.path.join(log_dir, 'music.log'), maxBytes=10*1024*1024, backupCount=2, encoding='utf-8', errors='replace')
+    handler.setFormatter(RedactingFormatter('%(asctime)s.%(msecs)03d | %(levelname)s | [%(module)s] %(message)s',
+                                            datefmt='%Y-%m-%d %H:%M:%S'))
+    music_logger = logging.getLogger('music')
+    music_logger.setLevel(logging.INFO)
+    music_logger.addHandler(handler)
+    music_logger.propagate = False
+
 def setup_item_tracker_logging(log_dir):
     """Sets up the logger for tracking item lifecycle events."""
     tracker_file = os.path.join(log_dir, 'item_tracker.log')
@@ -317,6 +328,7 @@ def setup_logging():
     setup_queue_logging(log_dir)
     setup_performance_logging(log_dir)
     setup_item_tracker_logging(log_dir)
+    setup_music_logging(log_dir)
 
     handler_levels = [h.level for h in root_logger.handlers if h.level > logging.NOTSET]
     root_logger.setLevel(min(handler_levels) if handler_levels else logging.DEBUG)

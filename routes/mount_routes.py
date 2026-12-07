@@ -337,6 +337,8 @@ def status():
             if code == 200:
                 out['stats'] = body
             out['streams'] = c.get_streams()
+            open_files = {(x.get('folder'), x.get('file')) for x in out['streams'] or []}
+            out['songs'] = [x for x in _playing_songs(c.mount_path) if (x['folder'], x['file']) not in open_files]
             out['debrid_plans'] = _debrid_plans()
             from utilities import mount_debrid as md
             out['debrid_keys'] = [md.provider_key(p) for p in md.providers()]
@@ -470,6 +472,24 @@ def silo_test():
     return jsonify({'ok': not err, 'error': err, 'url': url, 'server': 'Silo', 'sessions': len(sessions)})
 
 
+_songs = {'at': 0.0, 'rows': []}
+
+
+def _playing_songs(mount_path: str) -> list:
+    """Songs playing from the mount as rows for the open streams table (asked at most every 5 seconds)."""
+    from music import playing
+    if not playing.enabled():
+        return []
+    if time.time() - _songs['at'] > 5:
+        from utilities import media_sessions as ms, mount_now_playing as np
+        got = [s for s in ms.sessions(get_setting) if playing.is_music(s)]
+        rows = np.now_playing(got, [], mount_path, ms.lookup(get_setting), True) if got else []
+        _songs.update(at=time.time(), rows=[
+            {'file': r['file'], 'folder': r['source'], 'protocol': r['protocol'], 'song': f"{r['title']} · {r['subtitle']}", 'user': r['user'],
+             'state': r['state'], 'progress': r['progress']} for r in rows])
+    return _songs['rows']
+
+
 @mount_bp.route('/api/now_playing')
 @admin_required
 def now_playing():
@@ -484,9 +504,11 @@ def now_playing():
     sessions = []
     # Nothing open and nothing remembered (a fully cached file is closed by
     # the player while it still plays): nothing to ask the servers about.
-    if streams or np.has_remembered():
+    from music import playing
+    music = playing.enabled()  # songs are closed while they play, so the servers are always asked
+    if streams or music or np.has_remembered():
         from utilities import media_sessions as ms
-        sessions = np.now_playing(ms.sessions(get_setting), streams, client.mount_path, ms.lookup(get_setting))
+        sessions = np.now_playing(ms.sessions(get_setting), streams, client.mount_path, ms.lookup(get_setting), music)
     return jsonify({'selected': True, 'sessions': sessions, 'open_files': len(streams)})
 
 

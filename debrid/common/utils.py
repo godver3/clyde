@@ -62,6 +62,13 @@ def resolve_torrent_title(
             return scraped_title
     return provider_name
 
+AUDIO_EXTENSIONS = ('.flac', '.mp3', '.m4a', '.aac', '.ogg', '.opus', '.wav', '.aif', '.aiff', '.alac', '.wv', '.ape')
+
+
+def is_audio_file(filename: str) -> bool:
+    return (filename or '').lower().endswith(AUDIO_EXTENSIONS)
+
+
 def is_video_file(filename: str) -> bool:
     """Check if a file is a video file based on its extension"""
     result = any(filename.lower().endswith(f'.{ext}') for ext in VIDEO_EXTENSIONS)

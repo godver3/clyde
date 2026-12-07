@@ -70,6 +70,17 @@ func (e *Engine) AddDebrid(id, name, category, provider string, files []DebridFi
 		res.Entries = append(res.Entries, job.Entry{Name: f.Name, Size: f.Size,
 			Pieces: []job.Piece{{Source: i, Offset: f.Offset, Length: f.Size}}})
 	}
+	if category == MusicCategory && e.links != nil {
+		// A disc image with its cue sheet: a file per track (cuesplit.go). Music only.
+		if fs, err := job.Open(res, nil, e.Client, e.Cache, e.cfg.readAhead(), e.links); err == nil {
+			ctx, cancel := context.WithTimeout(e.ctx, 90*time.Second)
+			if n := e.splitCueImages(ctx, res, fs); n > 0 {
+				e.log.Info("debrid: CD image split into tracks", "job", id, "tracks", n)
+			}
+			cancel()
+			fs.Close()
+		}
+	}
 	j, err := e.Store.Create(store.Job{ID: id, Name: cleanFolderName(name), Category: category, Protocol: ProtocolDebrid, Provider: provider},
 		[]byte("<nzb></nzb>"))
 	if err != nil {
