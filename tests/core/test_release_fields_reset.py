@@ -92,6 +92,9 @@ def test_replacement_reset_clears_the_release_and_remembers_it(tmp_path, monkeyp
     assert row['state'] == 'Wanted' and row['version'] == '1080p'
     assert all(row[f] is None for f in RELEASE_FIELDS), {f: row[f] for f in RELEASE_FIELDS if row[f] is not None}
     assert row['excluded_release_id'] == 'old-filled_by_magnet'
+    # The release by name too, so another indexer's copy of it is skipped as well.
+    assert json.loads(row['excluded_release_names']) == [
+        values[f] for f in ('filled_by_file', 'original_scraped_torrent_title', 'filled_by_title') if f in values]
     saved = json.loads(row['replaced_files'])
     assert saved[0]['filled_by_torrent_id'] == 'old-filled_by_torrent_id'
     assert saved[0]['debrid_folder_name'] == 'old-debrid_folder_name'
