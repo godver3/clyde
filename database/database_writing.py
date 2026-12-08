@@ -51,11 +51,23 @@ def stash_replaced_files(rows):
     return stashed
 
 
+def release_names(row: dict) -> list:
+    """The names a media_items row's release goes by: its file and its release/job title
+    (cli_mount renames jobs "Title (Year) - {imdb-...} - version - (release)")."""
+    names = []
+    for key in ('filled_by_file', 'original_scraped_torrent_title', 'filled_by_title'):
+        value = (row.get(key) or '').strip()
+        if value and value not in names:
+            names.append(value)
+    return names
+
+
 def move_to_wanted_for_replacement(cursor, where_sql, params):
     """Send the media_items rows matching where_sql back to Wanted to get a different release.
 
-    The current release is saved in excluded_release_id so the next scrape skips it for
-    these rows only (the scraper clears it after that scrape, see reset_not_wanted_check),
+    The current release is saved in excluded_release_id (its link) and
+    excluded_release_names (its names, so another indexer's copy of it is skipped too)
+    so the next scrape skips it for these rows only (the scraper clears it after that scrape, see reset_not_wanted_check),
     and the old files are stashed in replaced_files so they keep playing until the
     replacement is Collected (see cleanup_files_replaced_by_move_to_wanted). Rows already
     in Wanted/Scraping/Adding are left alone. Returns the number of rows moved; the
@@ -81,6 +93,13 @@ def move_to_wanted_for_replacement(cursor, where_sql, params):
     updated = cursor.rowcount
     for row_id, replaced_files in stashed:
         cursor.execute("UPDATE media_items SET replaced_files = ? WHERE id = ?", (replaced_files, row_id))
+    # The release by name too: excluded_release_id only matches the one link it came
+    # from, and every indexer lists the same release under its own link.
+    for row in selected:
+        names = release_names(dict(row))
+        if names:
+            cursor.execute("UPDATE media_items SET excluded_release_names = ? WHERE id = ?",
+                           (json.dumps(names), dict(row)['id']))
     # This SQL bypasses update_media_item_state, so the history rows the trigger
     # just wrote get their reason here (state_change_reason of a repair or Replace)
     from .state_history import caller_reason, current_reason, set_reasons

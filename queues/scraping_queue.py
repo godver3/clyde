@@ -1,4 +1,5 @@
 import logging
+import json
 from typing import Dict, Any
 from datetime import datetime, date, timedelta
 import time
@@ -13,25 +14,37 @@ from scraper.functions.rank_results import release_has_audio_language
 from scraper.functions.anime_utils import absolute_episode_for
 from database.core import retry_on_db_lock
 from database.state_history import state_change_reason
+from utilities.release_names import any_same_release
 from database.not_wanted_magnets import is_magnet_not_wanted, is_url_not_wanted, is_nzb_guid_not_wanted, get_base_filename
 from cli_battery.app.direct_api import DirectAPI
 from routes.notifications import send_upgrade_failed_notification
 
 
 def _is_excluded_release(item: Dict[str, Any], result: Dict[str, Any]) -> bool:
-    """True if `result` is the release the item was just moved away from via the
-    library "Move to Wanted" button (item['excluded_release_id']). One-shot,
-    per-item exclusion — unrelated to the global not-wanted lists."""
+    """True if `result` is the release the item was just moved away from (Replace, a
+    repair, a Plex report: item['excluded_release_id'] and item['excluded_release_names']).
+    The names catch the same release from another indexer or tracker, whose link differs.
+    One-shot, per-item exclusion — unrelated to the global not-wanted lists."""
     excluded = item.get('excluded_release_id')
-    if not excluded:
-        return False
     candidate = result.get('magnet') or result.get('nzb_url')
-    if not candidate:
-        return False
-    try:
-        return get_base_filename(excluded) == get_base_filename(candidate)
-    except Exception:
-        return excluded == candidate
+    if excluded and candidate:
+        try:
+            if get_base_filename(excluded) == get_base_filename(candidate):
+                return True
+        except Exception:
+            if excluded == candidate:
+                return True
+    names = item.get('excluded_release_names')
+    if names:
+        if isinstance(names, str):
+            try:
+                names = json.loads(names)
+            except ValueError:
+                names = [names]
+        titles = {result.get('original_title') or '', result.get('title') or ''}
+        if any_same_release([n for n in names if isinstance(n, str)], titles):
+            return True
+    return False
 
 
 # filter_reasons that filter_results only reaches after a result has passed the
@@ -385,7 +398,8 @@ class ScrapingQueue:
             cursor.execute("""
                 UPDATE media_items
                 SET disable_not_wanted_check = FALSE,
-                    excluded_release_id = NULL
+                    excluded_release_id = NULL,
+                    excluded_release_names = NULL
                 WHERE id = ?
             """, (item_id,))
             conn.commit()

@@ -28,6 +28,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from routes.api_tracker import api
 from utilities.settings import get_setting
 from database import plex_reported_issues as reports_db
+from utilities.release_names import any_same_release
 
 COMMUNITY_API_URL = 'https://community.plex.tv/api'
 REQUEST_TIMEOUT = 20
@@ -282,8 +283,12 @@ def handle_report(report: Dict[str, Any], plex_url: str, token: str, machine_id:
             _notify_owner(f"Plex issue reported by {report['reporter']}: {title}{quoted}. It was already "
                           f"replaced {MAX_REPLACEMENTS_PER_WINDOW} times in 24 hours, so it needs a look.")
             return 'needs_review'
+        old_releases = []
         if collected:
+            from database.database_writing import release_names
             placeholders = ','.join('?' * len(collected))
+            for r in cursor.execute(f"SELECT * FROM media_items WHERE id IN ({placeholders})", collected):
+                old_releases += [n for n in release_names(dict(r)) if n not in old_releases]
             moved = move_to_wanted_for_replacement(cursor, f"id IN ({placeholders})", collected)
             conn.commit()
         else:
@@ -296,7 +301,7 @@ def handle_report(report: Dict[str, Any], plex_url: str, token: str, machine_id:
         sync_queues_after_rescrape(collected)
         logging.info(f"{log_prefix} replacing item(s) {collected}")
         reports_db.save_report(report, 'replacing', 'Looking for a different release', title, collected,
-                               triggered=True)
+                               triggered=True, old_releases=old_releases)
         reply_to_report(token, report['id'],
                         f"Thanks for the report! Finding a different copy of {title} now. "
                         "The current one stays available until the new one is ready.")
@@ -327,12 +332,28 @@ def check_replacing_reports(token: str) -> None:
         conn = get_db_connection()
         try:
             placeholders = ','.join('?' * len(item_ids))
-            states = [r[0] for r in conn.execute(
-                f"SELECT state FROM media_items WHERE id IN ({placeholders})", item_ids).fetchall()]
+            rows = [dict(r) for r in conn.execute(
+                f"SELECT state, filled_by_file, original_scraped_torrent_title, filled_by_title "
+                f"FROM media_items WHERE id IN ({placeholders})", item_ids).fetchall()]
         finally:
             conn.close()
+        states = [r['state'] for r in rows]
         title = report.get('title') or 'The item'
-        if states and all(s == 'Collected' for s in states):
+        old = report.get('old_releases') or []
+        if states and all(s == 'Collected' for s in states) and any(
+                any_same_release(old, [r.get('filled_by_file'), r.get('original_scraped_torrent_title'),
+                                       r.get('filled_by_title')]) for r in rows):
+            # Back on the release that was reported: nothing else was taken.
+            reports_db.set_report_status(report['report_id'], 'needs_review',
+                                         'Came back with the same release')
+            logging.info(f"[PLEX_REPORTS] {title} came back with the same release for report "
+                         f"{report['report_id']}; not replaced")
+            reply_to_report(token, report['report_id'],
+                            f"Sorry, no different copy of {title} could be found yet. "
+                            "The server owner has been asked to take a look.")
+            _notify_owner(f"{title} (reported by {report.get('reporter')}) came back with the same "
+                          "release, so it wasn't replaced. It needs a look.")
+        elif states and all(s == 'Collected' for s in states):
             reply_to_report(token, report['report_id'],
                             f"{title} has been replaced with a different copy. "
                             "Let us know if it's still not working.")
