@@ -127,12 +127,20 @@ class JobReuseTests(unittest.TestCase):
 
     def test_reused_job_keeps_its_own_name(self):
         """Checking looks for the job's folder by the name the item records: a prefix
-        match (another release of the item) must record the job's name, not this one's."""
+        match (another release of the item) must record the job's name, not this one's.
+        Short names, so the two job names differ only in their release part."""
+        self.item.update({'title': 'Pizza Movie', 'year': '2026', 'imdb_id': 'tt37209937'})
+        self.result = {'title': 'Pizza.Movie.2026.1080p.DSNP.WEB-DL.DDP5.1.H.264-HHWEB',
+                       'nzb_url': HD_URL, 'parsed_info': {}}
         with _settings():
-            other_release = _name('1080p', HD.replace('DON', 'OTHER'))
-            out = self._run(other_release)
+            job = _build_nzb_title('Pizza Movie', '2026', 'tt37209937', '1080p',
+                                   'Pizza.Movies.2026.1080p.AMZN.WEB-DL.DD+5.1.H.264-playWEB', media_type='movie')
+            mine = _build_nzb_title('Pizza Movie', '2026', 'tt37209937', '1080p', self.result['title'],
+                                    media_type='movie')
+            out = self._run(job)
+        self.assertNotEqual(job, mine)
         self.assertTrue(self._reused(out))
-        self.assertEqual(out[0]['filename'], other_release)
+        self.assertEqual(out[0]['filename'], job)
 
     def test_job_being_replaced_is_not_reused(self):
         """Jayshai's Pizza Movie: the report moved the item off the playWEB job, the
