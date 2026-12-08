@@ -1312,8 +1312,27 @@ class TorrentProcessor:
                 logging.info(f'[{item_identifier}] Skipping NZB {title!r} — guid in not-wanted list')
                 return None
 
+        # Jobs holding a release this item is being moved away from (Replace, a
+        # repair, a Plex report): their files wait in replaced_files until the new
+        # one is Collected. Reusing one would bring the replaced release back.
+        _replaced_jobs = set()
+        try:
+            import json as _json_rf
+            for _old in _json_rf.loads((item or {}).get('replaced_files') or '[]'):
+                _tid = str((_old or {}).get('filled_by_torrent_id') or '')
+                if _tid.startswith('nzb:'):
+                    _replaced_jobs.add(_tid[4:])
+        except (TypeError, ValueError):
+            pass
+
         def _blocked_nzb_job_reuse(existing_hash: str) -> bool:
             """True when an existing cli_mount job must not be reused for this result."""
+            if existing_hash in _replaced_jobs:
+                logging.info(
+                    f'[{item_identifier}] Matched job {existing_hash} holds the release being '
+                    f'replaced - not reusing'
+                )
+                return True
             if is_magnet_not_wanted(existing_hash):
                 logging.warning(
                     f'[{item_identifier}] Matched job {existing_hash} is in not-wanted list - not reusing'
@@ -1341,13 +1360,13 @@ class TorrentProcessor:
             # Matches SQL's REPLACE(COALESCE(version,''),'*','') exactly.
             _item_ver = ((item or {}).get('version') or '').rstrip('*')
             if _item_imdb and _item_type:
-                _dd_q = ("SELECT filled_by_torrent_id FROM media_items "
+                _dd_q = ("SELECT filled_by_torrent_id, filled_by_file FROM media_items "
                          "WHERE imdb_id=? AND type=? AND state IN ('Adding','Checking') "
                          "AND filled_by_torrent_id LIKE 'nzb:%' "
                          "AND REPLACE(COALESCE(version,''),'*','')=? AND id!=?")
                 _dd_p = (_item_imdb, _item_type, _item_ver, _item_id)
                 if _item_type == 'episode':
-                    _dd_q = ("SELECT filled_by_torrent_id FROM media_items "
+                    _dd_q = ("SELECT filled_by_torrent_id, filled_by_file FROM media_items "
                              "WHERE imdb_id=? AND type=? AND season_number=? AND episode_number=? "
                              "AND state IN ('Adding','Checking') AND filled_by_torrent_id LIKE 'nzb:%' "
                              "AND REPLACE(COALESCE(version,''),'*','')=? AND id!=?")
@@ -1362,7 +1381,10 @@ class TorrentProcessor:
                         pass  # fall through to fresh submission / title match
                     else:
                         logging.info(f'[{item_identifier}] NZB already in-flight (DB dedup): {_existing_nzb_id} — reusing job')
-                        return {'id': _existing_nzb_id, 'filename': job_title, 'original_title': job_title,
+                        # The job's own name, as the other row has it (Checking finds
+                        # the job's folder by it).
+                        _reused_name = _dd_row[1] or job_title
+                        return {'id': _existing_nzb_id, 'filename': _reused_name, 'original_title': _reused_name,
                                 'status': 'downloading', 'files': [], 'progress': 0,
                                 '_provider': 'Usenet', '_is_nzb': True, '_nzb_url': nzb_url}, nzb_url, result
         except Exception:
@@ -1405,7 +1427,10 @@ class TorrentProcessor:
                         continue
                     _match_type = 'exact' if _exact else 'prefix'
                     logging.info(f'[{item_identifier}] NZB already in cli_mount ({_match_type} match): {_t_name} (hash={_existing_hash}) — reusing job')
-                    return {'id': _existing_hash, 'filename': job_title, 'original_title': job_title,
+                    # The job's own name: a prefix match is another release of the
+                    # item, and Checking looks for the job's folder by this name.
+                    _reused_name = _t_name or job_title
+                    return {'id': _existing_hash, 'filename': _reused_name, 'original_title': _reused_name,
                             'status': _t.get('status', 'downloading'), 'files': [], 'progress': 0,
                             '_provider': 'cli_mount', '_is_nzb': True, '_nzb_url': nzb_url}, nzb_url, result
         except Exception:

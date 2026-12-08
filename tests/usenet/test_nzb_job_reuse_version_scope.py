@@ -125,6 +125,32 @@ class JobReuseTests(unittest.TestCase):
             out = self._run(other_release)
         self.assertTrue(self._reused(out))
 
+    def test_reused_job_keeps_its_own_name(self):
+        """Checking looks for the job's folder by the name the item records: a prefix
+        match (another release of the item) must record the job's name, not this one's.
+        Short names, so the two job names differ only in their release part."""
+        self.item.update({'title': 'Pizza Movie', 'year': '2026', 'imdb_id': 'tt37209937'})
+        self.result = {'title': 'Pizza.Movie.2026.1080p.DSNP.WEB-DL.DDP5.1.H.264-HHWEB',
+                       'nzb_url': HD_URL, 'parsed_info': {}}
+        with _settings():
+            job = _build_nzb_title('Pizza Movie', '2026', 'tt37209937', '1080p',
+                                   'Pizza.Movies.2026.1080p.AMZN.WEB-DL.DD+5.1.H.264-playWEB', media_type='movie')
+            mine = _build_nzb_title('Pizza Movie', '2026', 'tt37209937', '1080p', self.result['title'],
+                                    media_type='movie')
+            out = self._run(job)
+        self.assertNotEqual(job, mine)
+        self.assertTrue(self._reused(out))
+        self.assertEqual(out[0]['filename'], job)
+
+    def test_job_being_replaced_is_not_reused(self):
+        """Jayshai's Pizza Movie: the report moved the item off the playWEB job, the
+        next scrape picked HHWEB, and the prefix match reused the playWEB job anyway."""
+        self.item['replaced_files'] = '[{"filled_by_torrent_id": "nzb:uhdjob", "filled_by_file": "old.mkv"}]'
+        with _settings():
+            out = self._run(_name('1080p', HD.replace('DON', 'OLD')))
+        self.assertFalse(self._reused(out), 'the job being replaced was reused')
+        self.client.add_nzb_content.assert_called()
+
     def test_other_versions_job_is_not_reused(self):
         with _settings():
             out = self._run(_name('2160p', UHD))
