@@ -211,6 +211,24 @@ def _item_keys(item):
     return keys
 
 
+def _year_check(item, today):
+    """How a movie release's year is checked against the item.
+
+    The item's year, or failing that its release date's year, within one year
+    either way. Many upcoming movies have neither yet (Batman: Knightfall -
+    Part 2 had no year); a waiting movie is new, so then the release must be
+    from last year or later.
+    """
+    for raw in (item.get('year'), str(item.get('release_date') or '')[:4]):
+        try:
+            year = int(raw)
+        except (TypeError, ValueError):
+            continue
+        if year > 1800:
+            return lambda y: abs(y - year) <= 1
+    return lambda y: y >= today.year - 1
+
+
 def match_releases(items, releases, today=None):
     """Pairs of (item, release) where a release is out for an item still waiting."""
     today = today or date.today()
@@ -227,12 +245,9 @@ def match_releases(items, releases, today=None):
             continue
         found = None
         if item.get('type') == 'movie':
-            try:
-                year = int(item.get('year'))
-            except (TypeError, ValueError):
-                continue
+            year_ok = _year_check(item, today)
             for key in _item_keys(item):
-                found = next((r for r in movies.get(key, []) if r.get('year') and abs(int(r['year']) - year) <= 1), None)
+                found = next((r for r in movies.get(key, []) if r.get('year') and year_ok(int(r['year']))), None)
                 if found:
                     break
         elif item.get('type') == 'episode':

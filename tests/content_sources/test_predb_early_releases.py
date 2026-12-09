@@ -167,6 +167,19 @@ def test_no_match():
     assert not predb.match_releases([_episode()], [CLAYFACE])
 
 
+def test_movie_without_a_year():
+    """Batman: Knightfall - Part 2 was waiting with no year (16 of 31 waiting movies on live)."""
+    part2 = predb.parse_release(rel(12, 'Batman.Knightfall.Part.2.Knightquest.2026.1080p.WEB.h264-GRACE'))
+    item = _movie(title='Batman: Knightfall - Part 2: Knightquest', year=None, release_date=TOMORROW)
+    assert predb.match_releases([item], [part2])
+    # no year and no date: a new release still matches, an old one doesn't
+    assert predb.match_releases([dict(item, release_date='Unknown')], [part2])
+    old = predb.parse_release(rel(13, 'Batman.Knightfall.Part.2.Knightquest.1994.1080p.BluRay.x264-OLD'))
+    assert not predb.match_releases([dict(item, release_date='Unknown')], [old])
+    # the release date's year is used when the year is missing
+    assert not predb.match_releases([dict(item, release_date='2030-05-01')], [part2])
+
+
 def test_waiting_episode_matches():
     assert predb.match_releases([_episode()], [OFFICE])
     assert not predb.match_releases([_episode(episode_number=4)], [OFFICE])
