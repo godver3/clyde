@@ -8,6 +8,12 @@ never count.
 
 Off by default: Settings → Scraping → Predb Early Releases.
 
+Two ways in: the feed of new releases (one request a run, catches a release
+within minutes) and a search for each waiting title (catches releases from
+before the check was on, or older than KEEP_SECONDS): every 2 hours within a
+week of its release date, every 6 hours within a month, else once a day,
+closest date first. predb's search matches from the start of a release name.
+
 If the first scrape finds nothing, the item goes to Sleeping and is searched
 again on the normal Sleeping schedule (sleep_duration_minutes, 30 by default,
 backing off). When it runs out of wakes, the existing early-release handling
@@ -38,6 +44,12 @@ REQUEST_TIMEOUT = 20
 
 KEEP_SECONDS = 2 * 24 * 3600     # how long a seen release can still flag items
 REFLAG_SECONDS = 6 * 3600        # gap between flags of the same item
+# Each waiting title is also searched, more often the closer its release date:
+# a real release is most likely just before the date.
+SEARCH_INTERVALS = ((7, 2 * 3600), (30, 6 * 3600))  # (within N days of the date, search every S seconds)
+SEARCH_EVERY_SECONDS = 24 * 3600 # further out, or no date: once a day
+MAX_SEARCHES_PER_RUN = 20        # spreads the searches over several runs
+SEARCH_LIMIT = 100
 
 # predb.net sections that hold movies and TV.
 _SECTION_PREFIXES = ('TV', 'X264', 'X265', 'BLURAY', 'UHD', 'DVDR', 'XVID', 'MOVIE')
@@ -169,12 +181,13 @@ def load_state(path=STATE_FILE):
             state.setdefault('last_id', 0)
             state.setdefault('releases', [])
             state.setdefault('flagged', {})
+            state.setdefault('searched', {})
             return state
     except FileNotFoundError:
         pass
     except Exception as e:
         logging.warning(f"[PREDB] Could not read {path}: {e}")
-    return {'last_id': 0, 'releases': [], 'flagged': {}}
+    return {'last_id': 0, 'releases': [], 'flagged': {}, 'searched': {}}
 
 
 def save_state(state, path=STATE_FILE):
@@ -229,6 +242,29 @@ def _year_check(item, today):
     return lambda y: y >= today.year - 1
 
 
+def _show_check(item, today):
+    """Whether an episode release can belong to this show and not an older one of the same name.
+
+    An episode row's year is the show's year. The release must be pre'd no
+    earlier than the year before it, and a year in the release name must be
+    within one of it (Line of Fire 2026 matched Line.Of.Fire.S01E10 from 2004).
+    Without a show year, the release must be from the last two years.
+    """
+    try:
+        show_year = int(item.get('year'))
+    except (TypeError, ValueError):
+        show_year = None
+
+    def ok(rel):
+        pre_year = datetime.fromtimestamp(float(rel.get('pretime') or 0)).year
+        if show_year is None:
+            return pre_year >= today.year - 2
+        if rel.get('year') and abs(int(rel['year']) - show_year) > 1:
+            return False
+        return pre_year >= show_year - 1
+    return ok
+
+
 def match_releases(items, releases, today=None):
     """Pairs of (item, release) where a release is out for an item still waiting."""
     today = today or date.today()
@@ -237,7 +273,7 @@ def match_releases(items, releases, today=None):
         if rel.get('type') == 'movie':
             movies.setdefault(rel['key'], []).append(rel)
         elif rel.get('type') == 'episode':
-            episodes.setdefault((rel['key'], rel['season'], rel['episode']), rel)
+            episodes.setdefault((rel['key'], rel['season'], rel['episode']), []).append(rel)
 
     matches = []
     for item in items:
@@ -254,13 +290,85 @@ def match_releases(items, releases, today=None):
             season, episode = item.get('season_number'), item.get('episode_number')
             if season is None or episode is None:
                 continue
+            show_ok = _show_check(item, today)
             for key in _item_keys(item):
-                found = episodes.get((key, int(season), int(episode)))
+                found = next((r for r in episodes.get((key, int(season), int(episode)), []) if show_ok(r)), None)
                 if found:
                     break
         if found:
             matches.append((item, found))
     return matches
+
+
+def search_query(title):
+    """A title as the start of a scene name: predb's search matches from the start."""
+    t = _TRAILING_YEAR_RE.sub('', str(title or '')).replace('&', ' and ').replace("'", '')
+    return re.sub(r'[^A-Za-z0-9]+', '.', t).strip('.')
+
+
+def search_releases(query, session=None):
+    """predb.net releases whose name starts with query; None when predb refuses (stop searching)."""
+    http = session or requests
+    try:
+        resp = http.get(API_URL, params={'q': query, 'limit': SEARCH_LIMIT},
+                        headers={'User-Agent': USER_AGENT}, timeout=REQUEST_TIMEOUT)
+    except requests.RequestException as e:
+        logging.warning(f"[PREDB] Search for '{query}' failed: {e}")
+        return []
+    if resp.status_code in (403, 429):
+        logging.warning(f"[PREDB] predb.net returned HTTP {resp.status_code} to a search; searching again next run.")
+        return None
+    if resp.status_code != 200:
+        logging.warning(f"[PREDB] Search for '{query}' returned HTTP {resp.status_code}.")
+        return []
+    try:
+        payload = resp.json()
+    except ValueError:
+        return []
+    data = payload.get('data') if isinstance(payload, dict) else None
+    return [r for r in data if isinstance(r, dict)] if isinstance(data, list) else []
+
+
+def days_to_release(item, today):
+    """Days until the item's release date (0 once it has passed), None when unknown."""
+    try:
+        d = datetime.strptime(str(item.get('release_date')), '%Y-%m-%d').date()
+    except ValueError:
+        return None
+    return max(0, (d - today).days)
+
+
+def search_interval(days):
+    if days is not None:
+        for within, every in SEARCH_INTERVALS:
+            if days <= within:
+                return every
+    return SEARCH_EVERY_SECONDS
+
+
+def due_searches(items, searched, now, today=None):
+    """Queries for waiting titles due a search, closest release date first.
+
+    A title is due when its last search is older than search_interval() for its
+    nearest waiting item. Unknown dates go last; never-searched breaks ties.
+    """
+    today = today or date.today()
+    nearest = {}
+    for item in items:
+        if item.get('early_release') or not _waiting(item, today):
+            continue
+        if item.get('type') not in ('movie', 'episode'):
+            continue
+        q = search_query(item.get('title'))
+        if not q:
+            continue
+        days = days_to_release(item, today)
+        if q not in nearest or (days is not None and (nearest[q] is None or days < nearest[q])):
+            nearest[q] = days
+    due = [q for q, days in nearest.items()
+           if now - float(searched.get(q) or 0) >= search_interval(days)]
+    due.sort(key=lambda q: (nearest[q] is None, nearest[q] or 0, float(searched.get(q) or 0)))
+    return due[:MAX_SEARCHES_PER_RUN]
 
 
 def _describe(item):
@@ -269,8 +377,9 @@ def _describe(item):
     return f"{item.get('title')} ({item.get('year')})"
 
 
-def check_predb_early_releases(session=None, now=None, items=None, state_path=STATE_FILE):
-    """Read new predb.net releases and flag the waiting items they match."""
+def check_predb_early_releases(session=None, now=None, items=None, state_path=STATE_FILE, sleep=time.sleep):
+    """Read new predb.net releases, search the waiting titles due a search, and
+    flag the waiting items they match."""
     if not get_setting('Scraping', 'predb_early_releases', False):
         logging.debug("[PREDB] predb.net early releases check is off")
         return 0
@@ -289,14 +398,30 @@ def check_predb_early_releases(session=None, now=None, items=None, state_path=ST
     state['last_id'] = highest
     state['releases'] = [r for r in state['releases'] if now - float(r.get('pretime') or 0) <= KEEP_SECONDS]
     state['flagged'] = {k: v for k, v in state['flagged'].items() if now - float(v) <= KEEP_SECONDS}
+    state['searched'] = {k: v for k, v in state['searched'].items() if now - float(v) <= 7 * 24 * 3600}
+
+    if items is None:
+        from database.database_reading import get_all_media_items
+        items = get_all_media_items(state=('Unreleased', 'Wanted', 'Sleeping'))
+
+    # Releases from before the feed was read (or older than KEEP_SECONDS) only
+    # turn up by searching. Found releases are matched now, not kept.
+    found, searches = [], 0
+    for i, query in enumerate(due_searches(items, state['searched'], now)):
+        if i:
+            sleep(PAGE_DELAY_SECONDS)
+        results = search_releases(query, session=session)
+        if results is None:
+            break
+        searches += 1
+        state['searched'][query] = now
+        found.extend(e for e in (parse_release(r) for r in results) if e)
 
     flagged = 0
-    if state['releases']:
-        if items is None:
-            from database.database_reading import get_all_media_items
-            items = get_all_media_items(state=('Unreleased', 'Wanted', 'Sleeping'))
+    candidates = state['releases'] + found
+    if candidates:
         from database.database_writing import update_media_item
-        for item, rel in match_releases(items, state['releases']):
+        for item, rel in match_releases(items, candidates):
             last = state['flagged'].get(str(item['id']))
             if last and now - float(last) < REFLAG_SECONDS:
                 continue
@@ -308,5 +433,6 @@ def check_predb_early_releases(session=None, now=None, items=None, state_path=ST
 
     save_state(state, state_path)
     logging.info(f"[PREDB] {len(new)} new release(s), {added} usable, {len(state['releases'])} kept; "
+                 f"{searches} title search(es), {len(found)} usable result(s); "
                  f"{flagged} item(s) flagged for early scraping.")
     return flagged

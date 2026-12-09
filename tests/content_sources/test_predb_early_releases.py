@@ -30,14 +30,23 @@ class FakeResp:
 
 
 class FakeSession:
-    """Serves pages of a newest-first feed, PAGE_LIMIT per page."""
+    """Serves pages of a newest-first feed, PAGE_LIMIT per page, and name searches."""
 
-    def __init__(self, releases, status=200, fail_from_page=None):
+    def __init__(self, releases, status=200, fail_from_page=None, search=True, search_status=200, archive=()):
         self.releases = sorted(releases, key=lambda r: -r['id'])
+        self.archive = list(archive)  # older releases: found by searching, not in the feed
         self.status, self.fail_from_page = status, fail_from_page
-        self.pages = []
+        self.search, self.search_status = search, search_status
+        self.pages, self.queries = [], []
 
     def get(self, url, params=None, headers=None, timeout=None):
+        if 'q' in params:
+            self.queries.append(params['q'])
+            if self.search_status != 200:
+                return FakeResp(self.search_status)
+            hits = [r for r in self.releases + self.archive
+                    if self.search and r['release'].lower().startswith(params['q'].lower())]
+            return FakeResp(200, {'status': 'success', 'data': hits[:params['limit']]})
         page, limit = params['page'], params['limit']
         self.pages.append(page)
         assert headers['User-Agent'] == 'Clyde'
@@ -180,6 +189,18 @@ def test_movie_without_a_year():
     assert not predb.match_releases([dict(item, release_date='2030-05-01')], [part2])
 
 
+def test_episode_of_an_older_show_with_the_same_name():
+    """Line of Fire (2026) matched the 2004 show's Line.Of.Fire.S01E10 on a live search."""
+    old = predb.parse_release(rel(20, 'Line.Of.Fire.S01E10.REAL.READNFO.WS.PDTV.XviD-VFUA', 'TV-XVID',
+                                  pretime=1099526400))  # 2004-11-04
+    item = _episode(id=5, title='Line of Fire', year=2026, season_number=1, episode_number=10)
+    assert not predb.match_releases([item], [old])
+    new = predb.parse_release(rel(21, 'Line.Of.Fire.2026.S01E10.1080p.WEB.h264-GRP', 'TV-WEB-HD-X264'))
+    assert predb.match_releases([item], [new])
+    wrong_year = predb.parse_release(rel(22, 'Line.Of.Fire.2003.S01E10.1080p.WEB.h264-GRP', 'TV-WEB-HD-X264'))
+    assert not predb.match_releases([item], [wrong_year])
+
+
 def test_waiting_episode_matches():
     assert predb.match_releases([_episode()], [OFFICE])
     assert not predb.match_releases([_episode(episode_number=4)], [OFFICE])
@@ -197,30 +218,112 @@ def on(app_settings):
 def _run(tmp_path, session, items, now=NOW):
     with mock.patch('database.database_writing.update_media_item') as upd:
         predb.check_predb_early_releases(session=session, now=now, items=items,
-                                         state_path=str(tmp_path / 'predb.json'))
+                                         state_path=str(tmp_path / 'predb.json'), sleep=lambda s: None)
     return [c.args[0] for c in upd.call_args_list]
 
 
 def test_off_by_default(app_settings, tmp_path):
     session = FakeSession([rel(10, 'Clayface.2026.1080P.WEB.H264-POKE')])
     assert _run(tmp_path, session, [_movie()]) == []
-    assert session.pages == []
+    assert session.pages == [] and session.queries == []
 
 
 def test_flags_then_waits_before_flagging_again(on, tmp_path):
     feed = [rel(10, 'Clayface.2026.1080P.WEB.H264-POKE'), rel(11, 'Clayface.2026.720P.WEB.H264-POKE')]
-    assert _run(tmp_path, FakeSession(feed), [_movie()]) == [1]
+    feed_only = dict(search=False)
+    assert _run(tmp_path, FakeSession(feed, **feed_only), [_movie()]) == [1]
     # The scrape found nothing and the item went back to Unreleased; next run is too soon.
-    assert _run(tmp_path, FakeSession(feed), [_movie()], now=NOW + 900) == []
+    assert _run(tmp_path, FakeSession(feed, **feed_only), [_movie()], now=NOW + 900) == []
     # Six hours later the release is still recent, so it's flagged again.
-    assert _run(tmp_path, FakeSession(feed), [_movie()], now=NOW + predb.REFLAG_SECONDS + 1) == [1]
-    # After two days the release no longer counts.
-    assert _run(tmp_path, FakeSession(feed), [_movie()], now=NOW + predb.KEEP_SECONDS + 3600) == []
+    assert _run(tmp_path, FakeSession(feed, **feed_only), [_movie()], now=NOW + predb.REFLAG_SECONDS + 1) == [1]
+    # After two days the feed's copy no longer counts.
+    assert _run(tmp_path, FakeSession(feed, **feed_only), [_movie()], now=NOW + predb.KEEP_SECONDS + 3600) == []
 
 
 def test_cam_release_doesnt_flag(on, tmp_path):
     feed = [rel(10, 'Clayface.2026.1080p.HDCAM.x264-GRP', 'X264-HD')]
     assert _run(tmp_path, FakeSession(feed), [_movie()]) == []
+
+
+def test_search_query():
+    assert predb.search_query('Batman: Knightfall - Part 2: Knightquest') == 'Batman.Knightfall.Part.2.Knightquest'
+    assert predb.search_query('Mike & Nick & Nick & Alice') == 'Mike.and.Nick.and.Nick.and.Alice'
+    assert predb.search_query("Doctor Who (2023)") == 'Doctor.Who'
+    assert predb.search_query("Ocean's Eleven") == 'Oceans.Eleven'
+
+
+def test_search_finds_an_older_release(on, tmp_path):
+    """A release from before the feed was read only turns up by searching."""
+    old = rel(5, 'Batman.Knightfall.Part.2.Knightquest.2026.1080p.WEB.h264-GRACE', pretime=NOW - 30 * 86400)
+    item = _movie(id=7, title='Batman: Knightfall - Part 2: Knightquest', year=None)
+    session = FakeSession([], archive=[old])
+    assert _run(tmp_path, session, [item]) == [7]
+    assert session.queries == ['Batman.Knightfall.Part.2.Knightquest']
+
+
+def test_each_title_searched_once_a_day(on, tmp_path):
+    items = [_movie(id=1), _movie(id=2, version='2160p'), _episode(id=3), _episode(id=4, episode_number=4)]
+    session = FakeSession([])
+    _run(tmp_path, session, items)
+    assert sorted(session.queries) == ['Clayface', 'The.Office']  # one search per title, not per item
+    session = FakeSession([])
+    _run(tmp_path, session, items, now=NOW + 900)
+    assert session.queries == []
+    session = FakeSession([])
+    _run(tmp_path, session, items, now=NOW + predb.SEARCH_EVERY_SECONDS + 1)
+    assert sorted(session.queries) == ['Clayface', 'The.Office']
+
+
+def test_searches_spread_over_runs_new_titles_first(on, tmp_path):
+    items = [_movie(id=i, title=f'Movie Number {i}') for i in range(25)]
+    s1 = FakeSession([])
+    _run(tmp_path, s1, items)
+    assert len(s1.queries) == predb.MAX_SEARCHES_PER_RUN
+    s2 = FakeSession([])
+    _run(tmp_path, s2, items, now=NOW + 900)
+    assert sorted(s2.queries) == sorted(set(f'Movie.Number.{i}' for i in range(25)) - set(s1.queries))
+    # a newly added title goes ahead of ones due again
+    items.append(_movie(id=99, title='Brand New'))
+    s3 = FakeSession([])
+    _run(tmp_path, s3, items, now=NOW + predb.SEARCH_EVERY_SECONDS + 1)
+    assert s3.queries[0] == 'Brand.New'
+
+
+def test_closer_release_dates_searched_first_and_more_often(on, tmp_path):
+    soon = (date.today() + timedelta(days=3)).isoformat()
+    month = (date.today() + timedelta(days=20)).isoformat()
+    far = (date.today() + timedelta(days=200)).isoformat()
+    items = [_movie(id=1, title='Far Away', release_date=far), _movie(id=2, title='No Date', release_date='Unknown'),
+             _movie(id=3, title='This Month', release_date=month), _movie(id=4, title='Out Soon', release_date=soon)]
+    s1 = FakeSession([])
+    _run(tmp_path, s1, items)
+    assert s1.queries == ['Out.Soon', 'This.Month', 'Far.Away', 'No.Date']
+    s2 = FakeSession([])
+    _run(tmp_path, s2, items, now=NOW + 2 * 3600 + 1)
+    assert s2.queries == ['Out.Soon']
+    s3 = FakeSession([])
+    _run(tmp_path, s3, items, now=NOW + 6 * 3600 + 1)
+    assert s3.queries == ['Out.Soon', 'This.Month']
+    s4 = FakeSession([])
+    _run(tmp_path, s4, items, now=NOW + 24 * 3600 + 1)
+    assert s4.queries == ['Out.Soon', 'This.Month', 'Far.Away', 'No.Date']
+
+
+def test_rate_limited_search_stops_and_retries_next_run(on, tmp_path):
+    items = [_movie(id=1), _episode(id=3)]
+    s1 = FakeSession([], search_status=429)
+    _run(tmp_path, s1, items)
+    assert len(s1.queries) == 1  # stopped at the first refusal
+    s2 = FakeSession([])
+    _run(tmp_path, s2, items, now=NOW + 900)
+    assert sorted(s2.queries) == ['Clayface', 'The.Office']
+
+
+def test_search_skips_released_and_flagged_items(on, tmp_path):
+    items = [_movie(id=1, state='Sleeping', release_date=YESTERDAY), _movie(id=2, title='Other', early_release=True)]
+    session = FakeSession([])
+    _run(tmp_path, session, items)
+    assert session.queries == []
 
 
 def test_flagged_item_leaves_unreleased(on, app_db, tmp_path):
@@ -240,7 +343,7 @@ def test_flagged_item_leaves_unreleased(on, app_db, tmp_path):
     assert not qm.move_to_wanted.called  # still waiting for its date
 
     predb.check_predb_early_releases(session=FakeSession([rel(10, 'Clayface.2026.1080P.WEB.H264-POKE')]),
-                                     now=NOW, state_path=str(tmp_path / 'predb.json'))
+                                     now=NOW, state_path=str(tmp_path / 'predb.json'), sleep=lambda s: None)
     row = conn.execute("SELECT early_release FROM media_items WHERE id = ?", (item_id,)).fetchone()
     assert row[0]
 
