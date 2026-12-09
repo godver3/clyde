@@ -20,6 +20,10 @@ class MetadataTasks:
     def task_check_trakt_early_releases(self):
         check_trakt_early_releases()
 
+    def task_check_predb_early_releases(self):
+        from content_checkers.predb import check_predb_early_releases
+        check_predb_early_releases()
+
     def task_update_show_ids(self):
         """Update show IDs (imdb_id and tmdb_id) in the database if they don't match the direct API."""
         try:

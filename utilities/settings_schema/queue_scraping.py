@@ -186,6 +186,11 @@ SECTIONS = {
             "description": "Check Trakt for early releases",
             "default": False
         },
+        "predb_early_releases": {
+            "type": "boolean",
+            "description": "Check predb.net for early releases: when a scene release of a movie or episode that is still waiting for its release date shows up on predb.net, scrape it right away. Only WEB, BluRay, HDTV and DVD releases count, never CAM, telesync or screener copies. Checks every 15 minutes.",
+            "default": False
+        },
         "trakt_rate_limit_enabled": {
             "type": "boolean",
             "description": "Enable Trakt API rate limiting to prevent 429 errors. Automatically detects VIP/Free tier and adjusts limits. Recommended: enabled.",
