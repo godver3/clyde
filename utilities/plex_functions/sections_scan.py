@@ -103,6 +103,45 @@ def _mirrored_library_path(directory: str, section_locations, max_levels: int = 
         ancestor = parent
     return None
 
+def suggest_plex_mount_path(mount_path: str, section_locations) -> Optional[str]:
+    """In Plex mode, the mount folder as Plex's libraries would see it, when the
+    configured one isn't: /media/mount/__all__ with libraries at /movies-debrid/shows
+    gives /movies-debrid/__all__ if this container can see it. None otherwise."""
+    mount = os.path.abspath(os.path.normpath(mount_path or ''))
+    name = os.path.basename(mount)
+    if not name or mount == os.sep:
+        return None
+    for loc in section_locations or []:
+        if not loc:
+            continue
+        candidate = os.path.join(os.path.dirname(os.path.abspath(os.path.normpath(loc))), name)
+        if candidate != mount and os.path.isdir(candidate):
+            return candidate
+    return None
+
+_mount_hint_warned_at: Dict[str, float] = {}
+MOUNT_HINT_WARN_INTERVAL = 3600
+
+def warn_plex_mode_no_library(directory: str, section_locations) -> None:
+    """Plex mode found no library for a release folder: say which setting to change,
+    at most once an hour per mount setting (every finished release would repeat it)."""
+    mount = (get_setting('Plex', 'mounted_file_location', '') or '').rstrip('/') \
+        or (get_setting('Usenet Provider', 'mounted_file_location', '') or '').rstrip('/')
+    now = time.time()
+    if now - _mount_hint_warned_at.get(mount, 0) < MOUNT_HINT_WARN_INTERVAL:
+        return
+    _mount_hint_warned_at[mount] = now
+    locations = sorted({os.path.abspath(os.path.normpath(l)) for l in section_locations or [] if l})
+    suggestion = suggest_plex_mount_path(mount, locations)
+    advice = (f"Set it to {suggestion!r}, the same folder as Plex sees it." if suggestion else
+              "Set it to the mount folder as Plex sees it (mount the same folder into Clyde "
+              "at Plex's path if the two containers use different paths).")
+    logger.warning(
+        f"No Plex library holds {directory!r}, so Plex can't be asked to scan it. "
+        f"Settings → Plex → Mounted file location is {mount or '(not set)'!r}, "
+        f"but Plex's libraries are at {', '.join(locations) or '(none found)'}. {advice}"
+    )
+
 # Plex mode re-scans the same release folder from two places (the Checking queue
 # and task_check_plex_files) every couple of minutes until Plex adds it: 4-6 scans
 # of a folder whose contents never change, which piles up in Plex's scan queue

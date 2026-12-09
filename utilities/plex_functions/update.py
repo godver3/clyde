@@ -247,7 +247,12 @@ def plex_update_item(item: Dict[str, Any]) -> bool:
         # Fallback: Try to match by content type folder for custom folders
         # This handles cases like /mnt/symlinked/Test/Movies where the exact path doesn't match
         # but we can infer the content type from the folder name
-        if not found_matching_section and item_type:
+        # Plex mode scans release folders on the mount, never a symlink tree: scanning
+        # their parent folder in a library that doesn't hold it does nothing in Plex
+        # but looked like a scan Plex took (and put that one folder on the cooldown,
+        # so every other release's scan was skipped for 10 minutes).
+        plex_mode = get_setting('File Management', 'file_collection_management') == 'Plex'
+        if not found_matching_section and item_type and not plex_mode:
             try:
                 from utilities.path_utils import get_content_folder_path
 
@@ -301,6 +306,16 @@ def plex_update_item(item: Dict[str, Any]) -> bool:
             )
             if not _tried_a_section:
                 item['_plex_scan_outcome'] = 'no_library'
+            if plex_mode:
+                try:
+                    from .sections_scan import warn_plex_mode_no_library
+                    _locations = []
+                    for _s in plex.library.sections():
+                        if (item_type == 'movie' and _s.type == 'movie') or (item_type == 'episode' and _s.type == 'show'):
+                            _locations.extend(getattr(_s, 'locations', None) or [])
+                    warn_plex_mode_no_library(directory, _locations)
+                except Exception as _hint_err:
+                    logger.debug(f"Plex mount hint failed: {_hint_err}")
             return False
 
         return False  # Should not be reached, but as final fallback

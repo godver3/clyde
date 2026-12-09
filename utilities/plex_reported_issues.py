@@ -289,7 +289,7 @@ def handle_report(report: Dict[str, Any], plex_url: str, token: str, machine_id:
             placeholders = ','.join('?' * len(collected))
             for r in cursor.execute(f"SELECT * FROM media_items WHERE id IN ({placeholders})", collected):
                 old_releases += [n for n in release_names(dict(r)) if n not in old_releases]
-            moved = move_to_wanted_for_replacement(cursor, f"id IN ({placeholders})", collected)
+            moved = move_to_wanted_for_replacement(cursor, f"id IN ({placeholders})", collected, priority=True)
             conn.commit()
         else:
             moved = 0
