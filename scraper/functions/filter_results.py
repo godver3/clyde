@@ -12,6 +12,12 @@ from scraper.functions.anime_utils import (absolute_from_counts, explicit_absolu
                                         full_season_counts, may_state_resolution_absolute,
                                         seasons_in_absolute_batch)
 from datetime import datetime, timezone
+
+# Cinema copies the parser doesn't flag as trash. "HD Pre" / "HDPre" is a P2P
+# tag for a pre-release theatre copy (CAM or telesync); the parser already
+# flags "PreDVD" but reads "HD Pre" as HDTV. Word boundaries keep Prey,
+# Premiere, Presents and the like out.
+_EXTRA_TRASH_RE = re.compile(r'(?<![A-Za-z0-9])HD[ ._-]?Pre(?![A-Za-z0-9])', re.IGNORECASE)
 # --- Import DirectAPI if type hinting is desired, ensure it's available in the execution path ---
 # from cli_battery.app.direct_api import DirectAPI # Or adjust path as needed
 
@@ -579,6 +585,10 @@ def filter_results(
             if filter_trash_releases and parsed_info.get('trash', False):
                 result['filter_reason'] = "Marked as trash by parser"
                 logging.info(f"Rejected: Marked as trash by parser for '{original_title}' (Size: {result['size']:.2f}GB)")
+                continue
+            if filter_trash_releases and _EXTRA_TRASH_RE.search(original_title):
+                result['filter_reason'] = "Marked as trash (HD Pre)"
+                logging.info(f"Rejected: Marked as trash (HD Pre) for '{original_title}' (Size: {result['size']:.2f}GB)")
                 continue
             
             # Language code filtering will be done after API aliases are fetched
