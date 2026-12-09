@@ -116,3 +116,19 @@ def test_adopt_refuses_a_row_that_moved_on(rs, app_db):
     conn.commit()
     assert not rs._adopt_waiting_row(rid, {'location_on_disk': '/x'})
     assert conn.execute('SELECT state FROM media_items WHERE id = ?', (rid,)).fetchone()[0] == 'Adding'
+
+
+def test_old_file_of_a_row_being_replaced_is_not_imported(rs, app_db):
+    from database.database_writing import move_to_wanted_for_replacement
+    conn = app_db()
+    old = '/mnt/clid/__all__/LOTR.2001.1080p/LOTR.2001.1080p.BluRay.mkv'
+    rid = _insert(conn, state='Collected', original_path_for_symlink=old, filled_by_file='LOTR.2001.1080p.BluRay.mkv',
+                  location_on_disk='/symlinks/Movies/LOTR (2001)/LOTR.2001.1080p.BluRay.mkv',
+                  filled_by_torrent_id='nzb:old')
+    move_to_wanted_for_replacement(conn.cursor(), "id = ?", [rid])
+    conn.commit()
+    assert rs._replacing_row(_movie(original_path_for_symlink=old)) == rid
+    assert rs._find_waiting_row(_movie(original_path_for_symlink=old)) is None
+    other = '/mnt/clid/__all__/LOTR.2001.1080p.WEB/LOTR.2001.1080p.WEB-DL.mkv'
+    assert rs._replacing_row(_movie(original_path_for_symlink=other)) is None
+    assert rs._find_waiting_row(_movie(original_path_for_symlink=other)) == (rid, '1080p')

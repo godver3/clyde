@@ -237,6 +237,21 @@ def _flush_plex_scans(items: list, task_id: str) -> None:
             logging.error(f"[RcloneScan {task_id}] Failed to trigger Plex update for {folder}: {plex_err}", exc_info=True)
 
 
+def _replacing_row(item: dict):
+    """Id of the row being sent back to replace this file, or None: the old file
+    stays on the mount until the replacement lands and must not be imported as a
+    new copy (see database/waiting_rows.row_replacing_file)."""
+    from database.core import get_db_connection
+    from database.waiting_rows import row_replacing_file
+    conn = get_db_connection()
+    try:
+        return row_replacing_file(conn, item.get('imdb_id'), item.get('tmdb_id'), item.get('type'),
+                                  item.get('season_number'), item.get('episode_number'),
+                                  item.get('original_path_for_symlink') or item.get('filled_by_file'))
+    finally:
+        conn.close()
+
+
 def _find_waiting_row(item: dict):
     """(id, version) of the not-yet-collected row this imported file fills, or None
     (see database/waiting_rows.py)."""
@@ -245,7 +260,9 @@ def _find_waiting_row(item: dict):
     conn = get_db_connection()
     try:
         return find_waiting_row(conn, item.get('imdb_id'), item.get('tmdb_id'), item.get('type'),
-                                item.get('season_number'), item.get('episode_number'), item.get('version'))
+                                item.get('season_number'), item.get('episode_number'), item.get('version'),
+                                file_path=item.get('original_path_for_symlink') or item.get('location_on_disk')
+                                or item.get('filled_by_file'))
     finally:
         conn.close()
 
@@ -944,6 +961,15 @@ def _run_rclone_to_symlink_task(rclone_mount_path_str, symlink_base_path_str, dr
                 'genres': raw_genres_list, # Store raw list for get_symlink_path
                 'content_source': item_content_source, # Use the determined content_source
             }
+            try:
+                replacing = _replacing_row(item_for_db)
+            except Exception as e:
+                replacing = None
+                logging.warning(f"[RcloneScan {task_id}] Replacement lookup failed for {item_path.name}: {e}")
+            if replacing:
+                logging.info(f"[RcloneScan {task_id}] {item_path.name} is the old file item {replacing} "
+                             f"is being replaced; not importing it")
+                continue
             # A row still waiting for this file (Wanted/Scraping/Sleeping/Unreleased)
             # is filled in place rather than duplicated; it keeps its own version.
             waiting_row = None

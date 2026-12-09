@@ -55,3 +55,50 @@ def test_row_in_checking_is_left_alone(app_db, app_settings):
     rid = _insert(conn, state='Checking')
     _sync([dict(PLEX_MOVIE)])
     assert conn.execute("SELECT state FROM media_items WHERE id = ?", (rid,)).fetchone()[0] == 'Checking'
+
+
+def _replace(conn, rid):
+    """Replace / a Plex report: the real step that sends the row back to Wanted."""
+    from database.database_writing import move_to_wanted_for_replacement
+    move_to_wanted_for_replacement(conn.cursor(), "id = ?", [rid], priority=True)
+    conn.commit()
+
+
+def _collected(conn, location=PLEX_MOVIE['location']):
+    import os
+    return _insert(conn, state='Collected', location_on_disk=location, filled_by_file=os.path.basename(location),
+                   filled_by_title='Iron Man (2008) - {imdb-tt0371746} - 1080p - (Iron.Man.2008.1080p.BluRay)',
+                   filled_by_magnet='https://indexer.example/getnzb/old', filled_by_torrent_id='nzb:old-job')
+
+
+def test_replaced_movie_is_not_collected_on_its_old_file(app_db, app_settings):
+    # Jayshai 2026-12-09 (Plex mode): after Replace, the library sync met the old file,
+    # still in Plex, filled the waiting row with it and marked it Collected again. The
+    # replacement was dropped (never scanned in) and the old version never removed.
+    conn = app_db()
+    rid = _collected(conn)
+    _replace(conn, rid)
+    _sync([dict(PLEX_MOVIE)])
+    rows = conn.execute("SELECT id, state, location_on_disk FROM media_items").fetchall()
+    assert [tuple(r) for r in rows] == [(rid, 'Wanted', None)], "old file must not fill or duplicate the row"
+
+
+def test_old_release_under_another_path_is_left_alone_too(app_db, app_settings):
+    # The same release in a category folder (Plex mode mirrors __all__ into movies/).
+    conn = app_db()
+    rid = _collected(conn)
+    _replace(conn, rid)
+    _sync([dict(PLEX_MOVIE, location='/movies-debrid/movies/Iron Man (2008) - {imdb-tt0371746} - 1080p - '
+                                       '(Iron.Man.2008.1080p.BluRay)/Iron.Man.2008.1080p.BluRay.mkv')])
+    assert [tuple(r) for r in conn.execute("SELECT id, state FROM media_items")] == [(rid, 'Wanted')]
+
+
+def test_a_different_file_still_fills_a_row_being_replaced(app_db, app_settings):
+    # A new release that turns up on its own is what the row wants: it is taken.
+    conn = app_db()
+    rid = _collected(conn)
+    _replace(conn, rid)
+    new = '/mnt/clid/__all__/Iron.Man.2008.1080p.WEB/Iron.Man.2008.1080p.AMZN.WEB-DL.mkv'
+    _sync([dict(PLEX_MOVIE, location=new)])
+    rows = conn.execute("SELECT id, state, location_on_disk FROM media_items").fetchall()
+    assert [tuple(r) for r in rows] == [(rid, 'Collected', new)]
