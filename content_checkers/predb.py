@@ -8,11 +8,11 @@ never count.
 
 Off by default: Settings → Scraping → Predb Early Releases.
 
-A scene release can reach predb an hour or two before indexers and debrid
-services carry it, so the first scrape may find nothing. The existing
-early-release handling then sends the item back to Unreleased; this check
-flags it again every REFLAG_SECONDS while the release is less than
-KEEP_SECONDS old.
+If the first scrape finds nothing, the item goes to Sleeping and is searched
+again on the normal Sleeping schedule (sleep_duration_minutes, 30 by default,
+backing off). When it runs out of wakes, the existing early-release handling
+sends it back to Unreleased; this check then flags it again (at most every
+REFLAG_SECONDS) while the release is less than KEEP_SECONDS old.
 """
 import json
 import logging

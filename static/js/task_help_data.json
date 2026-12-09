@@ -171,7 +171,7 @@
       "runs": "On by default. Does nothing unless Scraping → Trakt Early Releases is on and Trakt is set up."
     },
     "task_check_predb_early_releases": {
-      "description": "Reads new scene releases from predb.net. When a WEB, BluRay, HDTV or DVD release of a movie or episode that is still waiting for its release date shows up, the item is flagged as an early release and scraped right away. CAM, telesync, screener, foreign-language-only releases and packs don't count. A release can reach predb before indexers and debrid services have it, so a flagged item that finds nothing is flagged again every 6 hours for 2 days.",
+      "description": "Reads new scene releases from predb.net. When a WEB, BluRay, HDTV or DVD release of a movie or episode that is still waiting for its release date shows up, the item is flagged as an early release and scraped right away. CAM, telesync, screener, foreign-language-only releases and packs don't count. A flagged item that finds nothing goes to Sleeping and is searched again on the usual Sleeping schedule (every 30 minutes at first). If it runs out of wakes while the release is under 2 days old, it is flagged again.",
       "action": "Check predb.net and flag early releases.",
       "runs": "Only when Settings → Scraping → Predb Early Releases is on."
     },
