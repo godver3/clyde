@@ -170,6 +170,11 @@
       "action": "Check Trakt lists and flag early movie releases.",
       "runs": "On by default. Does nothing unless Scraping → Trakt Early Releases is on and Trakt is set up."
     },
+    "task_check_predb_early_releases": {
+      "description": "Reads new scene releases from predb.net. When a WEB, BluRay, HDTV or DVD release of a movie or episode that is still waiting for its release date shows up, the item is flagged as an early release and scraped right away. CAM, telesync, screener, foreign-language-only releases and packs don't count. A release can reach predb before indexers and debrid services have it, so a flagged item that finds nothing is flagged again every 6 hours for 2 days.",
+      "action": "Check predb.net and flag early releases.",
+      "runs": "Only when Settings → Scraping → Predb Early Releases is on."
+    },
     "task_refresh_plex_tokens": {
       "description": "Checks with plex.tv that your main Plex token and the tokens of other users' Plex watchlists are still valid, and logs any that aren't. If a watchlist stops updating, look here for an invalid token.",
       "action": "Check the Plex tokens.",

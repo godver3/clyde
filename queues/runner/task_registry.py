@@ -235,6 +235,9 @@ _SPECS = [
     # Metadata
     TaskSpec('task_refresh_release_dates', 'Refresh release dates', 'metadata', 36600),
     TaskSpec('task_check_trakt_early_releases', 'Check Trakt early releases', 'metadata', 2 * HOUR),
+    TaskSpec('task_check_predb_early_releases', 'Check predb.net early releases', 'metadata', 15 * 60,
+             setting=('Scraping', 'predb_early_releases'),
+             controlled_by='Settings → Scraping → Predb Early Releases'),
     TaskSpec('task_precompute_airing_shows', 'Airing shows for the calendar', 'metadata', 600),
     TaskSpec('task_sync_episode_metadata', 'Sync episode titles', 'metadata', DAY, default=False),
     TaskSpec('task_cleanup_title_year_suffixes', 'Clean year suffixes from titles', 'metadata', DAY, default=False),
