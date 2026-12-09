@@ -389,7 +389,9 @@ class ScrapingQueue:
     @retry_on_db_lock()
     def reset_not_wanted_check(self, item_id):
         """Reset the disable_not_wanted_check flag and any one-shot excluded_release_id
-        (set by the library "Move to Wanted" button) after scraping is complete."""
+        (set by the library "Move to Wanted" button) after scraping is complete.
+        A replacement's force_priority (Replace, a Plex report) ends with it; one set
+        by hand on an item that isn't being replaced is left as it was."""
         from database import get_db_connection
         import sqlite3
         conn = get_db_connection()
@@ -398,6 +400,9 @@ class ScrapingQueue:
             cursor.execute("""
                 UPDATE media_items
                 SET disable_not_wanted_check = FALSE,
+                    force_priority = CASE WHEN excluded_release_id IS NOT NULL
+                                            OR excluded_release_names IS NOT NULL
+                                          THEN FALSE ELSE force_priority END,
                     excluded_release_id = NULL,
                     excluded_release_names = NULL
                 WHERE id = ?

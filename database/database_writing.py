@@ -62,7 +62,7 @@ def release_names(row: dict) -> list:
     return names
 
 
-def move_to_wanted_for_replacement(cursor, where_sql, params):
+def move_to_wanted_for_replacement(cursor, where_sql, params, priority=False):
     """Send the media_items rows matching where_sql back to Wanted to get a different release.
 
     The current release is saved in excluded_release_id (its link) and
@@ -72,6 +72,11 @@ def move_to_wanted_for_replacement(cursor, where_sql, params):
     replacement is Collected (see cleanup_files_replaced_by_move_to_wanted). Rows already
     in Wanted/Scraping/Adding are left alone. Returns the number of rows moved; the
     caller commits.
+
+    priority=True (a Plex report, the Replace button: someone is waiting on it) sets
+    force_priority, so the rows skip the Wanted queue's limit and go first in Scraping.
+    The scraper clears it with excluded_release_id after that scrape, so the jump is
+    for this one replacement only. Repairs leave it off: a big batch would bury reports.
     """
     where_sql = f"({where_sql}) AND state NOT IN ('Wanted', 'Scraping', 'Adding')"
     selected = cursor.execute(f"SELECT * FROM media_items WHERE {where_sql}", params).fetchall()
@@ -86,7 +91,7 @@ def move_to_wanted_for_replacement(cursor, where_sql, params):
                 original_scraped_torrent_title = NULL,
                 upgrading_from = NULL,
                 version = TRIM(version, '*'),
-                upgrading = NULL
+                upgrading = NULL{', force_priority = TRUE' if priority else ''}
             WHERE {where_sql}""",
         (datetime.now(), *params),
     )
