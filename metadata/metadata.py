@@ -1305,16 +1305,18 @@ def get_release_date(
             median_theatrical_date = theatrical_releases[median_index]
             logging.debug(f"Median theatrical release date for {imdb_id}: {median_theatrical_date.strftime('%Y-%m-%d')}")
 
-    # Filter out digital releases that are too close to the median theatrical release
-    if median_theatrical_date and len(digital_physical_releases) == 1:
-        plausible_digital_releases = [
-            d for d in digital_physical_releases 
-            if abs((d - median_theatrical_date).days) > 3
-        ]
-        if len(plausible_digital_releases) < len(digital_physical_releases):
-            logging.info(f"Ignored {len(digital_physical_releases) - len(plausible_digital_releases)} digital release(s) for {imdb_id} due to proximity to median theatrical release.")
-    else:
-        plausible_digital_releases = digital_physical_releases
+    # Filter out digital releases that are too close to the median theatrical
+    # release: a lone one, or a few countries when most list a later date
+    # (Cliff Booth: Japan "digital" on its cinema day, 28 countries 4 weeks
+    # later on Netflix). When most digital dates sit on the cinema date it is a
+    # real same-day release and they all count.
+    plausible_digital_releases = digital_physical_releases
+    if median_theatrical_date and digital_physical_releases:
+        far = [d for d in digital_physical_releases if abs((d - median_theatrical_date).days) > 3]
+        near_count = len(digital_physical_releases) - len(far)
+        if near_count and (len(digital_physical_releases) == 1 or near_count < len(far)):
+            plausible_digital_releases = far
+            logging.info(f"Ignored {near_count} digital release(s) for {imdb_id} due to proximity to median theatrical release.")
 
     if plausible_digital_releases:
         return min(plausible_digital_releases).strftime("%Y-%m-%d")
