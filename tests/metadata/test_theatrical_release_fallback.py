@@ -26,3 +26,28 @@ def test_old_theatrical_run_still_counts():
 
 def test_digital_date_wins():
     assert _date((200, 'theatrical'), (10, 'theatrical'), (7, 'theatrical'), (-20, 'digital'), (-25, 'digital')) == _day(-20)
+
+
+def test_a_few_countries_on_the_cinema_day_are_not_the_release():
+    # Cliff Booth: in cinemas, Japan lists "digital" the same day, 28 countries
+    # list Netflix four weeks later.
+    dates = {'us': [{'date': _day(14), 'type': 'theatrical (limited)'}],
+             'tw': [{'date': _day(14), 'type': 'theatrical (limited)'}],
+             'gb': [{'date': _day(12), 'type': 'theatrical'}],
+             'jp': [{'date': _day(14), 'type': 'digital'}]}
+    for i in range(28):
+        dates[f'c{i}'] = [{'date': _day(-14), 'type': 'digital'}]
+    assert get_release_date({'title': 'Movie'}, 'tt1', release_dates=dates) == _day(-14)
+
+
+def test_same_day_release_everywhere_still_counts():
+    # Most countries stream it the day it opens in cinemas: that is the release.
+    dates = {'us': [{'date': _day(5), 'type': 'theatrical'}]}
+    for i in range(5):
+        dates[f'd{i}'] = [{'date': _day(5), 'type': 'digital'}]
+    dates['late'] = [{'date': _day(-30), 'type': 'digital'}]
+    assert get_release_date({'title': 'Movie'}, 'tt1', release_dates=dates) == _day(5)
+
+
+def test_lone_digital_on_cinema_day_is_still_ignored():
+    assert _date((10, 'theatrical'), (10, 'digital')) == 'Unknown'
