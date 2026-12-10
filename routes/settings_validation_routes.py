@@ -222,6 +222,34 @@ def validate_debrid_api_key(api_key, provider="RealDebrid"):
             return False, "Timeout while validating Debrid-Link API key"
         except requests.exceptions.RequestException as e:
             return False, f"Error validating Debrid-Link API key: {str(e)}"
+    elif provider == "Premiumize":
+        try:
+            # Premiumize takes the key as an apikey query parameter and answers
+            # a bad key with HTTP 200 + {"status": "error", "message": ...}.
+            response = requests.get(
+                "https://www.premiumize.me/api/account/info",
+                params={'apikey': api_key},
+                timeout=10
+            )
+            if response.status_code == 200:
+                try:
+                    data = response.json()
+                except ValueError:
+                    return False, "Invalid Premiumize API response format"
+                if data.get('status') == 'success':
+                    return True, "Premiumize API key is valid"
+                message = data.get('message') or 'Invalid Premiumize API response'
+                return False, f"Premiumize: {message}"
+            elif response.status_code == 401:
+                return False, "Invalid Premiumize API key"
+            elif response.status_code == 403:
+                return False, "Access denied - please check your Premiumize account"
+            else:
+                return False, f"Premiumize API error (HTTP {response.status_code})"
+        except requests.exceptions.Timeout:
+            return False, "Timeout while validating Premiumize API key"
+        except requests.exceptions.RequestException as e:
+            return False, f"Error validating Premiumize API key: {str(e)}"
 
     return False, f"Unsupported debrid provider: {provider}"
 
