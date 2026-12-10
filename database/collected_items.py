@@ -1100,9 +1100,17 @@ def _add_collected_items_impl(media_items_batch, recent=False, backfill=False, d
                         # is filled rather than duplicated: otherwise it is scraped and grabbed
                         # anyway, adding a second copy to the debrid account (Direct Mount's
                         # external-add scan collects through here). database/waiting_rows.py.
-                        from database.waiting_rows import find_waiting_row, adopt_waiting_row
+                        from database.waiting_rows import find_waiting_row, adopt_waiting_row, row_replacing_file
+                        _replacing_row = row_replacing_file(conn, imdb_id, tmdb_id, item_type,
+                                                            item.get('season_number'), item.get('episode_number'),
+                                                            current_plex_location or filename)
+                        if _replacing_row:
+                            logging.info(f"Plex item {item_identifier} (file: {filename}) is the old file item "
+                                         f"{_replacing_row} is being replaced; leaving it until the replacement lands.")
+                            continue
                         _waiting = find_waiting_row(conn, imdb_id, tmdb_id, item_type,
-                                                    item.get('season_number'), item.get('episode_number'), version)
+                                                    item.get('season_number'), item.get('episode_number'), version,
+                                                    file_path=current_plex_location or filename)
                         if _waiting and adopt_waiting_row(conn, _waiting[0], {
                                 'filled_by_file': filename, 'location_on_disk': current_plex_location,
                                 'collected_at': collected_at, 'resolution': item.get('resolution'),
