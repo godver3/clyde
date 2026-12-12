@@ -108,7 +108,8 @@ def test_order_and_pruning_survive_new_scanner(scan_db, monkeypatch):
     monkeypatch.setattr(repair_scan, 'record_repair_scan_check', record)
     sources = {kind: (client(kind), Mock()) for kind in ('nzb', 'torrent')}
     repair_engine.RollingRepairScan().run(sources, lambda: len(completed) < 2, window_start=450)
-    assert checks == completed == [('nzb', 'new'), ('nzb', 'oldest')]
+    # Oldest first within each protocol, one from each in turn.
+    assert checks == completed == [('nzb', 'new'), ('torrent', 'recent')]
     conn = repair_scan.get_db_connection()
     try:
         assert conn.execute("SELECT 1 FROM repair_scan_checks WHERE entry_name = 'removed'").fetchone() is None
@@ -116,7 +117,18 @@ def test_order_and_pruning_survive_new_scanner(scan_db, monkeypatch):
         conn.close()
 
     repair_engine.RollingRepairScan().run(sources, lambda: len(completed) < 4, window_start=650)
-    assert checks == completed == [('nzb', 'new'), ('nzb', 'oldest'), ('torrent', 'recent'), ('torrent', 'oldest')]
+    assert checks == completed == [('nzb', 'new'), ('torrent', 'recent'), ('nzb', 'oldest'), ('torrent', 'oldest')]
+
+
+def test_usenet_backlog_does_not_starve_torrents():
+    never = float('-inf')
+    candidates = [(never, 'nzb', f'n{i}') for i in range(5)] + [
+        (50.0, 'torrent', 'old-t'), (never, 'torrent', 'new-t'), (10.0, 'nzb', 'checked-n'),
+    ]
+    order = [(protocol, name) for _, protocol, name in repair_engine._alternate_protocols(candidates)]
+    assert order[:4] == [('nzb', 'n0'), ('torrent', 'new-t'), ('nzb', 'n1'), ('torrent', 'old-t')]
+    assert order[4:] == [('nzb', 'n2'), ('nzb', 'n3'), ('nzb', 'n4'), ('nzb', 'checked-n')]
+    assert list(repair_engine._alternate_protocols([])) == []
 
 
 def test_scan_checks_each_entry_once_per_window_after_restart(scan_db, monkeypatch):
