@@ -215,6 +215,21 @@ def _supports_single_entry_health(client):
     return getattr(type(client), 'get_entry_health', None) is not UnsupportedFeaturesMixin.get_entry_health
 
 
+def _alternate_protocols(candidates):
+    """Order (checked_at, protocol, name) candidates oldest check first within each
+    protocol, taking one from each protocol in turn. Sorting them all together put
+    every never-checked usenet file ahead of every torrent ('nzb' < 'torrent'), so a
+    big usenet backlog kept debrid files from being checked for weeks."""
+    queues = {}
+    for candidate in sorted(candidates):
+        queues.setdefault(candidate[1], []).append(candidate)
+    lists = [queues[protocol] for protocol in sorted(queues)]
+    for i in range(max((len(items) for items in lists), default=0)):
+        for items in lists:
+            if i < len(items):
+                yield items[i]
+
+
 class _PendingHealthCheck(NamedTuple):
     client: object
     protocol: str
@@ -490,7 +505,7 @@ class RollingRepairScan:
                         done, total - done)
             return False
 
-        for _, protocol, name in sorted(candidates):
+        for _, protocol, name in _alternate_protocols(candidates):
             if not window_open():
                 return closed()
             client = sources[protocol][0]
