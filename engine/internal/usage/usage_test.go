@@ -6,10 +6,12 @@ import (
 	"time"
 )
 
-func at(t *Tracker, s string) {
+func clock(s string) func() time.Time {
 	ts, _ := time.ParseInLocation("2006-01-02 15:04", s, time.Local)
-	t.now = func() time.Time { return ts }
+	return func() time.Time { return ts }
 }
+
+func at(t *Tracker, s string) { t.now = clock(s) }
 
 func TestObserveCountsGrowthAndResets(t *testing.T) {
 	tr := Open("")
@@ -35,8 +37,7 @@ func TestWindowAverageAndPersistence(t *testing.T) {
 	if err := tr.Flush(); err != nil {
 		t.Fatal(err)
 	}
-	re := Open(path)
-	at(re, "2026-11-20 23:45")
+	re := openWithClock(path, clock("2026-11-20 23:45"))
 	s := re.Summaries()["debrid/rd"]
 	if s.TodayBytes != 400 || s.Last30Bytes != 1000 || s.Since != "2026-11-11" || s.DaysTracked != 10 || s.AvgDailyBytes != 100 {
 		t.Fatalf("got %+v", s)
