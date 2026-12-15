@@ -1820,8 +1820,12 @@ class CheckingQueue:
                             logging.debug(f"[CheckingQueue Process] Preparing to call check_local_file_for_item for Item ID {item_in_torrent_group.get('id')}")
                             logging.debug(f"[CheckingQueue Process] Item Data: upgrading_from='{item_in_torrent_group.get('upgrading_from')}', state='{item_in_torrent_group.get('state')}', filled_by_file='{item_in_torrent_group.get('filled_by_file')}'")
 
-                            use_extended_search = time_in_queue_for_item > 900 and (time_in_queue_for_item % 900) < 300
-                            logging.debug(f"Using extended search: {use_extended_search} (time in queue: {time_in_queue_for_item:.1f}s)")
+                            # Extended search is for a finished release the plain lookup hasn't found
+                            # for 15 min, so it counts from the finish like the period does (from entry,
+                            # a long download hit it at random right after finishing, or not at all).
+                            since_finished = current_time - self._waited_since_finished(torrent_id, current_time)[0]
+                            use_extended_search = since_finished > 900 and (since_finished % 900) < 300
+                            logging.debug(f"Using extended search: {use_extended_search} ({since_finished:.1f}s since it finished, {time_in_queue_for_item:.1f}s in queue)")
 
                             processing_successful = check_local_file_for_item(
                                 item_in_torrent_group,
