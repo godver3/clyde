@@ -88,7 +88,7 @@ class CheckingQueue:
             cls._instance._torrent_providers = {}  # torrent_id -> provider name that holds it
             cls._instance._rediscovery_exhausted = set()  # probed the whole chain, nobody had it
             cls._instance._plex_stall_held_at = {}  # torrent_id -> last time its timeout was held for a stuck Plex
-            cls._instance._finished_at = {}  # torrent_id -> first pass that saw it at 100% (Plex mode's timeout clock)
+            cls._instance._finished_at = {}  # torrent_id -> first pass that saw it at 100% (the timeout clock)
             cls._instance._hidden_checked = set()  # torrent ids already found hidden by the mount's allowed extensions
             cls._instance._plex_scans = {}  # torrent_id -> times Plex accepted a scan of its folder
             cls._instance._plex_scan_tried_at = {}  # torrent_id -> last time a scan of its folder was sent
@@ -1440,6 +1440,17 @@ class CheckingQueue:
             minutes = 5
         return max(5, minutes)
 
+    def _waited_since_finished(self, torrent_id, current_time):
+        """(finished_at, seconds counted against the Checking period) for a job at 100%.
+
+        The clock starts on the first pass that sees the job finished, never when the
+        item entered Checking, and a Plex-mode hold restarts it.
+        """
+        finished_at = self._finished_at.setdefault(torrent_id, current_time)
+        # A hold restarts the clock: the job gets a full period again from the
+        # last time it was held.
+        return finished_at, current_time - max(finished_at, self._plex_stall_held_at.get(torrent_id, 0))
+
     def _calculate_dynamic_queue_period(self, items):
         """Calculate a dynamic queue period based on the number of items.
         Base period from settings + 1 minute per item in the checking queue.
@@ -1969,15 +1980,15 @@ class CheckingQueue:
                     time_in_queue = current_time - oldest_item_time
                     checking_queue_limit = self._calculate_dynamic_queue_period(current_items_for_torrent)
                     plex_mode = get_setting('File Management', 'file_collection_management') == 'Plex'
-                    # In Plex mode the period is Plex's time to add the release, so it starts
-                    # when the download finished, not when the item entered Checking (a slow
-                    # download used to leave Plex a minute or two). After a restart this is the
-                    # first pass that sees it finished, which only ever gives Plex longer.
-                    finished_at = self._finished_at.setdefault(torrent_id, current_time)
-                    clock_start = finished_at if plex_mode else oldest_item_time
-                    # A hold restarts the clock: the job gets a full period again from the
-                    # last time it was held.
-                    waited = current_time - max(clock_start, self._plex_stall_held_at.get(torrent_id, 0))
+                    # The period is the time the finished release gets to show up (on the
+                    # mount, or in Plex), so it starts when the download finished, not when
+                    # the item entered Checking. Counting from entry killed any download
+                    # that took longer than the period the moment it reached 100% (found
+                    # live 12-13: a 68 GB Debrid-Link remux, 7.5 h in Checking, deleted one
+                    # second after finishing because the mount hadn't listed it yet). After
+                    # a restart this is the first pass that sees it finished, which only
+                    # ever gives it longer.
+                    finished_at, waited = self._waited_since_finished(torrent_id, current_time)
 
                     logging.info(f"Torrent {torrent_id} has been in checking queue for {time_in_queue:.1f} seconds, {current_time - finished_at:.1f} since it finished (dynamic limit: {checking_queue_limit} seconds for {len(current_items_for_torrent)} items)")
 
