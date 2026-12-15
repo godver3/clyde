@@ -44,8 +44,12 @@ type fileFormat struct {
 
 // Open loads path (missing or unreadable starts empty). An empty path keeps
 // everything in memory.
-func Open(path string) *Tracker {
-	t := &Tracker{path: path, days: map[string]map[string]int64{}, last: map[string]int64{}, now: time.Now}
+func Open(path string) *Tracker { return openWithClock(path, time.Now) }
+
+// openWithClock is Open with the clock tests set, so the prune on load uses
+// it too (with time.Now the fixed dates in the tests aged out of the window).
+func openWithClock(path string, now func() time.Time) *Tracker {
+	t := &Tracker{path: path, days: map[string]map[string]int64{}, last: map[string]int64{}, now: now}
 	if path != "" {
 		if b, err := os.ReadFile(path); err == nil {
 			var f fileFormat
