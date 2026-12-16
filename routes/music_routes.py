@@ -145,6 +145,83 @@ def album():
         return _fail(f'MusicBrainz did not answer ({type(exc).__name__}).', 502)
 
 
+def _album_for(mbid: str, song: str = '') -> dict:
+    """The library entry for a manual search or pick: the album as it is, or a new one from the catalog."""
+    mine = store.get(mbid)
+    if mine:
+        return mine
+    if not catalog.MBID.match(mbid):
+        raise ValueError('bad id')
+    info = catalog.details(mbid)
+    return {'mbid': mbid, 'artist': info['artist'], 'title': info['title'], 'year': info['year'], 'kind': info['kind'],
+            'cover': info['cover'], 'tracks': info['tracks'], 'only': [song] if song else [], 'credit': '', 'tried': []}
+
+
+@music_bp.route('/api/releases')
+@admin_required
+def releases():
+    """Search releases (album panel): every matching release, ranked as the automatic search would try them."""
+    mbid, song = request.args.get('mbid', ''), request.args.get('song', '').strip()
+    why = worker.unavailable()
+    if why and not (worker.unavailable_for_local() == '' and _local_on()):
+        return _fail(why)
+    try:
+        album = _album_for(mbid, song)
+    except ValueError:
+        return _fail('bad id')
+    except Exception as exc:
+        return _fail(f'MusicBrainz did not answer ({type(exc).__name__}).', 502)
+    if song and song not in [t['title'] for t in album['tracks']]:
+        return _fail('That song is not on this album.')
+    found = worker.search_releases(album, song)
+    keep = ('name', 'indexer', 'quality', 'bytes', 'seeders', 'source', 'key', 'url', 'magnet', 'link', 'hash', 'dead', 'not_wanted')
+    return jsonify({'success': True, 'releases': [{k: r[k] for k in keep if k in r} for r in found],
+                    'local': _local_on(), 'debrid': bool(worker._debrid())})
+
+
+def _local_on() -> bool:
+    from music import local
+    return local.can_download()
+
+
+@music_bp.route('/api/use-release', methods=['POST'])
+@admin_required
+def use_release():
+    """Fetch the album (or one song of it) from a release picked by hand."""
+    data = request.get_json(silent=True) or {}
+    mbid, song, r = str(data.get('mbid') or ''), str(data.get('song') or '').strip(), data.get('release') or {}
+    if not isinstance(r, dict) or not r.get('name') or not r.get('key'):
+        return _fail('Pick a release.')
+    if r.get('source') == 'usenet':
+        if not str(r.get('url') or '').startswith(('http://', 'https://')):
+            return _fail('bad release')
+        r = {k: r[k] for k in ('name', 'url', 'indexer', 'bytes', 'quality', 'key') if k in r}
+    else:
+        if not (str(r.get('magnet') or '').startswith('magnet:') or str(r.get('link') or '').startswith(('http://', 'https://'))):
+            return _fail('bad release')
+        r = {**{k: r[k] for k in ('name', 'link', 'indexer', 'bytes', 'quality', 'key', 'hash', 'seeders') if k in r},
+             'magnet': str(r.get('magnet') or '')}
+    try:
+        album = _album_for(mbid, song)
+    except ValueError:
+        return _fail('bad id')
+    except Exception as exc:
+        return _fail(f'MusicBrainz did not answer ({type(exc).__name__}).', 502)
+    if not store.get(mbid):
+        store.add(mbid, **{k: album[k] for k in ('artist', 'title', 'year', 'kind', 'cover')}, only=album['only'])
+        store.update(mbid, tracks=album['tracks'])
+    elif song and album['only'] and song not in album['only']:
+        store.update(mbid, only=album['only'] + [song], before=album['only'])
+    elif not song and album['only']:
+        store.update(mbid, only=[], before=album['only'])
+    worker._useless.clear()  # picked by hand: nothing is skipped
+    try:
+        worker.use_release(mbid, r)
+    except RuntimeError as exc:
+        return _fail(f'Not now: {exc}.')
+    return jsonify({'success': True, 'mbid': mbid})
+
+
 def _warm_details(mbid):
     try:
         catalog.details(mbid)

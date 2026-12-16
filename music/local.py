@@ -18,7 +18,7 @@ from music import match, mounts, qbit, retry, store
 
 logger = logging.getLogger(__name__)
 PREFIX = 'qbit-'  # job ids of local downloads: qbit-<hash>
-AT_ONCE = 3
+AT_ONCE = 10  # mostly waiting for file lists (no bandwidth); the downloads themselves are small
 TRIES = 4  # torrents tried per album or song
 STALLED = 6 * 3600  # no progress for this long: the next torrent
 METADATA_WAIT = 30 * 60  # no file list after this long (no peers): the next torrent
@@ -43,8 +43,12 @@ def first() -> bool:
     return order() == 'first' and can_download()
 
 
-def queue(mbid: str, import_id: Optional[int] = None, pos: Optional[int] = None) -> None:
+def queue(mbid: str, import_id: Optional[int] = None, pos: Optional[int] = None, pick: Optional[dict] = None) -> None:
+    """pick: a release picked by hand (Search releases), the only one tried."""
     store.add_download(mbid, import_id, pos, via='local')
+    if pick:
+        import json
+        store.update_download(mbid, pick=json.dumps(pick))
     store.update(mbid, state=store.DOWNLOADING, error='Waiting for a free download slot.')
 
 
@@ -130,7 +134,7 @@ def check(rows: List[dict]) -> None:
             if d['hash']:
                 _move_on(qb, cfg, album, d)
             elif busy < AT_ONCE:
-                started = _start(qb, cfg, album)
+                started = _start(qb, cfg, album, d)
                 if started:
                     busy += 1
                 elif started is False:
@@ -139,11 +143,14 @@ def check(rows: List[dict]) -> None:
             logger.warning('%s - %s: %s', album['artist'], album['title'], exc)
 
 
-def _start(qb, cfg: dict, album: dict) -> Optional[bool]:
+def _start(qb, cfg: dict, album: dict, d: Optional[dict] = None) -> Optional[bool]:
     """True: a torrent was added. False: none left to try. None: later."""
+    import json
     from music import worker
     tried = list(album['tried'])
-    fresh = [r for r in _candidates(album, cfg) if r['key'] not in tried and (r.get('hash') or r['key']) not in tried]
+    picked = json.loads((d or {}).get('pick') or 'null')
+    fresh = [r for r in ([picked] if picked else _candidates(album, cfg))
+             if r['key'] not in tried and (r.get('hash') or r['key']) not in tried]
     for r in fresh[:max(0, TRIES - len(tried))]:
         magnet = worker._magnet(r)
         h = worker._hash({**r, 'magnet': magnet})

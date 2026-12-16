@@ -556,6 +556,93 @@ def _fetch(mbid: str) -> None:
     retry.fail_album(mbid, 'No complete release found.' if seen else 'No matching release found.')
 
 
+# ---- manual search (Discover / Library: "Search releases") ----
+
+def search_releases(album: dict, song: str = '') -> List[dict]:
+    """Every release that matches, ranked as the automatic search would try them: for an album, its releases in
+    the wanted quality first; for a song, releases known to hold it, then named after it (its own version first),
+    then the artist's albums and packs; most seeders first in each. A release the mount failed for good, or on the
+    Not Wanted list, is marked, not hidden."""
+    cfg = settings()
+    if song:
+        first = match.primary_artist(album['artist'])
+        found = match.holders(search_indexers(first, ' '.join(match.core(song))), first, song)
+        found += _download_candidates({**album, 'only': [song], 'tried': [], 'year': album.get('year') or ''})
+        words = set(match.normalize(song))
+        for r in found:
+            name = set(match.normalize(r['name']))
+            r.setdefault('named', words <= name)
+            r.setdefault('other_version', bool(name & OTHER_VERSIONS - words))
+            r.setdefault('has', False)
+        found.sort(key=lambda r: (not r['has'], not r['named'], r['other_version'], 'magnet' not in r, -(r.get('seeders') or 0)))
+    else:
+        title = match.plain(album['title'])
+        credit = album.get('credit') or album['artist']
+        first = album['artist'] if album.get('credit') else match.primary_artist(album['artist'])
+        results, found = [], []
+        for q in _queries(credit, title, first):
+            results += search_indexers(*q) + (search_torrents(*q) if _debrid() or _local_on() else [])
+            found = match.rank(results, first, title, max(1, len(album.get('tracks') or [])), cfg['quality'], [], credit=credit)
+            if found:
+                break
+        order = {q: n for n, q in enumerate(dict.fromkeys(r['quality'] for r in found))}
+        found.sort(key=lambda r: (order[r['quality']], -(r.get('seeders') or 0)))
+    dead = store.dead([r['key'] for r in found])
+    out, seen = [], set()
+    for r in found:
+        if r['key'] in seen:
+            continue
+        seen.add(r['key'])
+        out.append({**r, 'source': 'torrent' if 'magnet' in r else 'usenet', 'dead': r['key'] in dead, 'not_wanted': not_wanted(r)})
+    return out[:150]
+
+
+def _local_on() -> bool:
+    from music import local
+    return local.can_download()
+
+
+def use_release(mbid: str, r: dict) -> None:
+    """Fetch the album (or its songs in `only`) from the release picked by hand, in the background. Streams when the
+    mount can have it (usenet, or a torrent the debrid service has cached); a torrent no one has cached goes to
+    qBittorrent when local downloads are on."""
+    if not _claim(mbid):
+        raise RuntimeError('it is being fetched right now')
+    _pool.submit(_use_release, mbid, r)
+
+
+def _use_release(mbid: str, r: dict) -> None:
+    from music import local
+    try:
+        album, mount, cfg = store.get(mbid), mounts.get(), settings()
+        if not album:
+            return
+        name = r.get('name') or ''
+        store.update(mbid, state=store.WORKING, error='', wakes=0, next_try=0, blacklisted=0)
+        logger.info('%s - %s: release picked by hand: %s (%s)', album['artist'], album['title'], name, r.get('indexer', ''))
+        info = {'tracks': album['tracks'], 'min_tracks': 1 if album['only'] else max(1, int(len(album['tracks'] or []) * 0.9))}
+        if mount and ('magnet' not in r or _debrid()):
+            job = _submit(mount, mbid, r)
+            if job:
+                store.update(mbid, release_name=name, quality=r.get('quality') or '')
+                if _finish(mount, store.get(mbid), job, info, cfg, r.get('key', ''), r):
+                    return
+                _drop(mount, job)
+                store.update(mbid, job_id='', release_name='')
+        if 'magnet' in r and local.can_download():
+            store.update(mbid, tried=[])
+            local.queue(mbid, pick=r)
+            return
+        store.update(mbid, state=store.FAILED, error=f'The release you picked could not be used: {name}'
+                     + ('' if 'magnet' not in r else ' (not cached; switch on local downloads to download it)'))
+    except Exception as exc:
+        logger.exception('%s: the picked release failed', mbid)
+        store.update(mbid, state=store.FAILED, error=str(exc)[:200])
+    finally:
+        with _active_lock:
+            _active.discard(mbid)
+
+
 PACK_TRIES = {'artist': 5, 'charts': 3}  # torrents looked into on the debrid account, per song
 ADD_EVERY = 3  # seconds between those: the account's request limit is shared with movies and shows
 _add_lock = threading.Lock()

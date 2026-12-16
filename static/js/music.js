@@ -248,6 +248,44 @@
         if (d.success) draw(d.albums);
     }
     function close() { $('mu-modal').hidden = true; openId = ''; }
+
+    // ---- Search releases: the ranked list the automatic search would try, and a pick by hand ----
+    const size = b => !b ? '' : b >= 1e9 ? (b / 1e9).toFixed(1) + ' GB' : Math.round(b / 1e6) + ' MB';
+    async function releases(al, song) {
+        const box = $('mu-box'), mark = openId = al.mbid;
+        const back = el('button', 'mu-btn sec', '← Back');
+        back.onclick = () => open(al);
+        const head = el('div', 'mu-rel-head');
+        head.append(back, el('h3', '', 'Releases for ' + (song ? '"' + song + '" (' + al.artist + ')' : al.artist + ' - ' + al.title)));
+        box.replaceChildren(head, el('p', 'mu-muted', 'Searching usenet and torrents… this can take a minute.'));
+        const d = await api('releases?' + new URLSearchParams(song ? { mbid: al.mbid, song } : { mbid: al.mbid }));
+        if (openId !== mark) return;
+        if (!d.success) { box.replaceChildren(head, el('p', '', d.error)); return; }
+        if (!d.releases.length) { box.replaceChildren(head, el('p', 'mu-muted', 'Nothing matches on your indexers.')); return; }
+        const note = el('p', 'mu-muted', 'In the order Clyde would try them. Usenet and cached torrents stream'
+            + (d.local ? '; a torrent no one has cached is downloaded by qBittorrent.' : '; a torrent no one has cached can\'t be used (local downloads are off).'));
+        const list = el('ol', 'mu-tracks mu-rels');
+        d.releases.forEach((r, i) => {
+            const li = el('li'), t = el('span', 't');
+            t.append(el('b', '', r.name));
+            const bits = [r.source === 'usenet' ? 'Usenet' : 'Torrent', r.indexer, size(r.bytes),
+                r.source === 'torrent' ? (r.seeders || 0) + ' seeders' : ''].filter(Boolean).join(' · ');
+            t.append(el('div', 'mu-muted', bits));
+            if (r.dead || r.not_wanted) t.append(el('div', 'mu-warn-line', r.dead ? 'Failed before (broken or incomplete)' : 'On the Not Wanted list'));
+            const q = el('span', 'mu-badge ' + (r.quality === 'mp3' ? '' : 'ready'), { flac: 'FLAC', hires: '24-bit', mp3: 'MP3' }[r.quality] || r.quality || '?');
+            q.style.position = 'static';
+            const use = el('button', 'mu-btn', 'Use');
+            use.onclick = async () => {
+                use.disabled = true;
+                const res = await api('use-release', { mbid: al.mbid, song, release: r });
+                if (!res.success) { use.disabled = false; alert(res.error); return; }
+                await loadMine(); open(al);
+            };
+            li.append(el('span', 'mu-muted', i + 1), q, t, use);
+            list.append(li);
+        });
+        box.replaceChildren(head, note, list);
+    }
     async function open(a) {
         const box = $('mu-box'), first = $('mu-modal').hidden;
         const mark = openId = a.mbid || 'pending';
@@ -260,7 +298,9 @@
         openId = al.mbid;
         info.append(el('h3', '', al.title), artistLine(al),
             el('div', 'mu-muted', [al.year, al.kind, al.tracks.length + ' tracks'].filter(Boolean).join(' · ')));
-        if (m) info.append(el('div', 'mu-muted', label(m) + (m.error ? ': ' + m.error : '') + (m.release_name ? ' · ' + m.release_name : '')));
+        // A failed album's error already says Sleeping / Blacklisted and when (music/retry.py).
+        if (m) info.append(el('div', 'mu-muted', (m.state === 'failed' && m.error ? m.error : label(m) + (m.error ? ': ' + m.error : ''))
+            + (m.release_name ? ' · ' + m.release_name : '')));
         const button = (text, cls, fn) => { const b = el('button', 'mu-btn ' + cls, text); b.onclick = () => fn(b); acts.append(b); };
         const ask = async (b, body) => {
             b.disabled = true;
@@ -276,6 +316,7 @@
                 await api('remove', { mbid: m.mbid }); close(); loadMine();
             });
         }
+        button('Search releases', 'sec', () => releases(al, ''));
         button('Close', 'sec', close);
         info.append(acts); head.append(cover(al), info);
         const list = el('ol', 'mu-tracks');
@@ -288,6 +329,11 @@
                 b.onclick = () => ask(b, { song: t.title });
                 li.append(b);
             } else if (m.only.includes(t.title)) li.append(el('span', 'mu-muted', '✓'));
+            const find = el('button', 'mu-btn sec');
+            find.title = 'Search releases for this song'; find.setAttribute('aria-label', find.title + ': ' + t.title);
+            find.append(el('i', 'fa-solid fa-magnifying-glass'));
+            find.onclick = () => releases(al, t.title);
+            li.append(find);
             list.append(li);
         });
         box.replaceChildren(head, list);

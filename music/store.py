@@ -72,7 +72,8 @@ def _schema(conn: sqlite3.Connection) -> None:
     # request has no import_id / pos.
     have = {r['name'] for r in conn.execute('PRAGMA table_info(downloads)')}
     for name, kind in (('via', "TEXT DEFAULT 'rd'"), ('hash', "TEXT DEFAULT ''"), ('release_key', "TEXT DEFAULT ''"),
-                       ('selected', 'INTEGER DEFAULT 0'), ('progress', 'REAL DEFAULT 0'), ('moved_at', 'REAL DEFAULT 0')):
+                       ('selected', 'INTEGER DEFAULT 0'), ('progress', 'REAL DEFAULT 0'), ('moved_at', 'REAL DEFAULT 0'),
+                       ('pick', "TEXT DEFAULT ''")):  # a release picked by hand (JSON): the only one tried
         if name not in have:
             conn.execute(f'ALTER TABLE downloads ADD COLUMN {name} {kind}')
     conn.execute('''CREATE TABLE IF NOT EXISTS imports (
@@ -241,7 +242,7 @@ def add_download(mbid: str, iid: Optional[int], pos: Optional[int], via: str = '
                   (mbid, iid, pos, via))
 
 
-_DOWNLOAD_FIELDS = frozenset({'started', 'hash', 'release_key', 'selected', 'progress', 'moved_at'})
+_DOWNLOAD_FIELDS = frozenset({'started', 'hash', 'release_key', 'selected', 'progress', 'moved_at', 'pick'})
 
 
 def update_download(mbid: str, **f) -> None:

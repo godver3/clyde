@@ -349,3 +349,61 @@ def test_a_torrent_no_tracker_seeds_is_dropped_after_five_minutes(qb, monkeypatc
     qb.torrents_[H]['num_complete'] = 0
     local.check(store.downloads())
     assert qb.deleted == [(H, True)]
+
+
+def test_search_releases_ranks_like_the_automatic_search(db, monkeypatch):
+    monkeypatch.setattr(worker, 'settings', lambda: {'quality': 'flac', 'source': 'usenet', 'library_path': '/l'})
+    monkeypatch.setattr(worker, '_debrid', lambda: object())
+    monkeypatch.setattr(worker, 'not_wanted', lambda r: False)
+    monkeypatch.setattr(worker, 'search_indexers', lambda a, b: [{'name': 'A-B-MP3-2008-X', 'bytes': 1e8, 'url': 'http://n/1', 'indexer': 'N'}])
+    monkeypatch.setattr(worker, 'search_torrents', lambda a, b: [
+        {'name': 'A - B (2008) [FLAC]', 'bytes': 3e8, 'magnet': 'magnet:?xt=urn:btih:' + 'a' * 40, 'indexer': 'J', 'seeders': 2},
+        {'name': 'A - B (2008) FLAC', 'bytes': 3.1e8, 'magnet': 'magnet:?xt=urn:btih:' + 'b' * 40, 'indexer': 'J', 'seeders': 50}])
+    album = {'mbid': 'm', 'artist': 'A', 'title': 'B', 'tracks': [{'title': 'x'}], 'only': [], 'tried': []}
+    out = worker.search_releases(album)
+    assert [(r['quality'], r.get('seeders'), r['source']) for r in out] == [('flac', 50, 'torrent'), ('flac', 2, 'torrent'), ('mp3', None, 'usenet')]
+
+
+def test_a_picked_torrent_no_one_has_cached_goes_to_qbittorrent(qb, monkeypatch):
+    store.add('m1', artist='A', title='B')
+    store.update('m1', tracks=[{'title': 'One'}])
+    monkeypatch.setattr(worker.mounts, 'get', lambda: object())
+    monkeypatch.setattr(worker, '_debrid', lambda: object())
+    monkeypatch.setattr(worker, '_submit', lambda mount, mbid, r: '')  # not cached
+    r = {'name': 'A - B FLAC', 'key': 'k9', 'magnet': f'magnet:?xt=urn:btih:{H}', 'quality': 'flac'}
+    worker._use_release('m1', r)
+    d = store.downloads()[0]
+    assert d['via'] == 'local' and 'k9' in d['pick']
+    monkeypatch.setattr(local, '_candidates', lambda album, cfg: pytest.fail('a pick is the only release tried'))
+    local.check(store.downloads())
+    assert qb.added and store.downloads()[0]['release_key'] == 'k9'
+
+
+def test_a_picked_release_that_fails_says_so(db, monkeypatch):
+    monkeypatch.setattr(local, 'can_download', lambda: False)
+    monkeypatch.setattr(worker.mounts, 'get', lambda: object())
+    monkeypatch.setattr(worker, '_debrid', lambda: object())
+    monkeypatch.setattr(worker, '_submit', lambda mount, mbid, r: '')
+    store.add('m1', artist='A', title='B')
+    worker._use_release('m1', {'name': 'A - B FLAC', 'key': 'k', 'magnet': 'magnet:x'})
+    a = store.get('m1')
+    assert a['state'] == store.FAILED and 'switch on local downloads' in a['error']
+
+
+def test_use_release_endpoint_checks_the_release(db, monkeypatch):
+    from flask import Flask
+    from routes import music_routes
+    app = Flask(__name__)
+    used = []
+    monkeypatch.setattr(worker, 'use_release', lambda mbid, r: used.append((mbid, r)))
+    store.add('5990b23f-6412-3eaf-989c-a4831f4f95f7', artist='A', title='B')
+
+    def post(body):
+        with app.test_request_context('/music/api/use-release', method='POST', json=body):
+            resp = music_routes.use_release.__wrapped__()
+            return (resp[0] if isinstance(resp, tuple) else resp).get_json()
+    mbid = '5990b23f-6412-3eaf-989c-a4831f4f95f7'
+    assert not post({'mbid': mbid, 'release': {'name': 'x', 'key': 'k', 'source': 'usenet', 'url': 'file:///etc/passwd'}})['success']
+    assert not post({'mbid': mbid, 'release': {'name': 'x', 'key': 'k', 'source': 'torrent', 'magnet': 'javascript:1'}})['success']
+    assert post({'mbid': mbid, 'release': {'name': 'x', 'key': 'k', 'source': 'usenet', 'url': 'https://n/get/1', 'extra': 1}})['success']
+    assert used[-1] == (mbid, {'name': 'x', 'url': 'https://n/get/1', 'key': 'k'})
