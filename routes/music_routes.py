@@ -177,7 +177,7 @@ def releases():
         return _fail('That song is not on this album.')
     found = worker.search_releases(album, song)
     keep = ('name', 'indexer', 'quality', 'bytes', 'seeders', 'source', 'key', 'url', 'magnet', 'link', 'hash', 'dead', 'not_wanted',
-            'chart', 'named')
+            'chart', 'named', 'slsk', 'exact', 'free', 'queue', 'tracks')
     return jsonify({'success': True, 'releases': [{k: r[k] for k in keep if k in r} for r in found],
                     'local': _local_on(), 'debrid': worker.debrid_name(), 'artist': album['artist']})
 
@@ -209,7 +209,15 @@ def use_release():
     mbid, song, r = str(data.get('mbid') or ''), str(data.get('song') or '').strip(), data.get('release') or {}
     if not isinstance(r, dict) or not r.get('name') or not r.get('key'):
         return _fail('Pick a release.')
-    if r.get('source') == 'usenet':
+    if r.get('source') == 'soulseek':
+        p = r.get('slsk') or {}
+        files = [{'filename': str(f.get('filename') or ''), 'size': int(f.get('size') or 0)} for f in p.get('files') or [] if isinstance(f, dict)]
+        if not isinstance(p.get('username'), str) or not p['username'] or not files or not all(f['filename'] for f in files):
+            return _fail('bad release')
+        r = {'name': str(r['name']), 'key': str(r['key']), 'source': 'soulseek', 'quality': str(r.get('quality') or ''),
+             'slsk': {'username': p['username'], 'files': files, 'name': str(p.get('name') or r['name']),
+                      'quality': str(p.get('quality') or ''), 'exact': bool(p.get('exact'))}}
+    elif r.get('source') == 'usenet':
         if not str(r.get('url') or '').startswith(('http://', 'https://')):
             return _fail('bad release')
         r = {k: r[k] for k in ('name', 'url', 'indexer', 'bytes', 'quality', 'key') if k in r}

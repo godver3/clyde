@@ -17,7 +17,7 @@
                    {% if _music.get('enabled', _music.get('library_path')) %}checked{% endif %}>
             <p class="settings-description">Find albums and songs and add them to a Plex or Jellyfin music library. Needs the built-in mount or cli_mount. Off: the Music menu is hidden, and imports and Seerr music requests stop. Your albums stay. Reload the page after saving.</p>
         </div>
-
+        <div class="settings-subheader"><h5>Library</h5></div>
         <div class="settings-form-group">
             <label for="music-library_path" class="settings-title">Music Folder:</label>
             <input type="text" id="music-library_path" name="Music.library_path" class="settings-input" list="music-folders"
@@ -26,7 +26,6 @@
             <datalist id="music-folders"></datalist>
             <p class="settings-description">Albums are linked here as Artist/Album. Clyde and your media server must see this folder, and the mount, at the same path.</p>
         </div>
-
         <div class="settings-form-group">
             <label for="music-plex_library" class="settings-title">Plex Music Library:</label>
             <select id="music-plex_library" name="Music.plex_library" class="settings-input" data-section="Music" data-key="plex_library">
@@ -35,7 +34,6 @@
             </select>
             <p class="settings-description" id="music-plex-hint">Saving adds the music folder to this library if it is not in it yet.</p>
         </div>
-
         <div class="settings-form-group" id="music-jellyfin-row"{% if not _music.get('jellyfin_library') %} hidden{% endif %}>
             <label for="music-jellyfin_library" class="settings-title">Jellyfin / Emby Music Library:</label>
             <select id="music-jellyfin_library" name="Music.jellyfin_library" class="settings-input" data-section="Music" data-key="jellyfin_library">
@@ -44,7 +42,7 @@
             </select>
             <p class="settings-description">For Finamp and other Jellyfin music apps. Saving adds the music folder to this library too.</p>
         </div>
-
+        <div class="settings-subheader"><h5>Finding music</h5></div>
         <div class="settings-form-group">
             <label for="music-quality" class="settings-title">Quality:</label>
             <select id="music-quality" name="Music.quality" class="settings-input" data-section="Music" data-key="quality">
@@ -53,21 +51,18 @@
                 {% endfor %}
             </select>
         </div>
-
         <div class="settings-form-group">
             <label for="music-fallback" class="settings-title">Other Quality As Fallback:</label>
             <input type="checkbox" id="music-fallback" name="Music.fallback" data-section="Music" data-key="fallback"
                    {% if _music.get('fallback', True) %}checked{% endif %}>
             <p class="settings-description">Use another quality when there is no working release in the one above.</p>
         </div>
-
         <div class="settings-form-group">
             <label for="music-other_versions" class="settings-title">Accept Other Versions:</label>
             <input type="checkbox" id="music-other_versions" name="Music.other_versions" data-section="Music" data-key="other_versions"
                    {% if _music.get('other_versions') %}checked{% endif %}>
             <p class="settings-description">A song's length tells versions apart: a file more than 15 seconds (or 6% of a long song) off is another recording, such as an older release, a radio edit or a remix. Off: such a file is passed over and the search goes on. On: it is kept when it is no more than a quarter off, and the song says so ("another version"), so you can replace it later with Search releases.</p>
         </div>
-
         <div class="settings-form-group">
             <label for="music-source" class="settings-title">Source:</label>
             <select id="music-source" name="Music.source" class="settings-input" data-section="Music" data-key="source">
@@ -76,30 +71,16 @@
             </select>
             <p class="settings-description">The other one is searched when the first has nothing that works in the quality above.</p>
         </div>
-
         <div class="settings-form-group">
             <label for="music-knaben" class="settings-title">Also Search Knaben:</label>
             <input type="checkbox" id="music-knaben" name="Music.knaben" data-section="Music" data-key="knaben"
                    {% if _music.get('knaben') %}checked{% endif %}>
             <p class="settings-description">Knaben (knaben.org) searches many public trackers at once (The Pirate Bay, 1337x and others), with no account. Its results join the Jackett/Prowlarr ones and are used through your debrid service like them (only cached ones stream).</p>
         </div>
-
         <div class="settings-form-group">
             <p class="settings-description">Music follows the same retry rules as films and shows: an album or song that is not found sleeps and is searched again up to the Wake Limit, then it is blacklisted (Queues &amp; Upgrades: Wake Limit, Sleep Duration, Blacklist Duration; Debug: automatic unblacklisting). Releases that fail for good go on the Not Wanted list.</p>
         </div>
-    </div>
-</div>
-
-<div class="settings-section settings-card">
-    <div class="settings-section-header">
-        <svg class="expand-icon settings-toggle-icon" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7"/>
-        </svg>
-        <div class="settings-header-left">
-            <h4>Local Downloads (qBittorrent)</h4>
-        </div>
-    </div>
-    <div class="settings-section-content">
+        <div class="settings-subheader"><h5>Local downloads</h5></div>
         <div class="settings-form-group">
             <label for="music-local_download" class="settings-title">Download Music No One Has Cached:</label>
             <input type="checkbox" id="music-local_download" name="Music.local_download" data-section="Music" data-key="local_download"
@@ -115,6 +96,30 @@
             </select>
             <p class="settings-description">Last (the default): only when nothing streams from usenet or your debrid service. First: every album and song is downloaded locally, without looking for a cached copy.</p>
         </div>
+        <div class="settings-subheader"><h5>Soulseek</h5></div>
+        <div class="settings-form-group">
+            <label for="music-slsk_on" class="settings-title">Also Search Soulseek:</label>
+            <input type="checkbox" id="music-slsk_on" name="Music.slsk_on" data-section="Music" data-key="slsk_on"
+                   {% if _music.get('slsk_on') %}checked{% endif %}>
+            <p class="settings-description">Soulseek is a network where people share their own music folders: single songs, remixes and old versions that no torrent has. Tried before the torrents: each file's length and bitrate are known before it is downloaded, so the right version is picked. Needs slskd (in the example compose file, behind the same VPN). What it downloads is shared back, as Soulseek users expect.</p>
+        </div>
+        <div class="settings-form-group">
+            <label for="music-slsk_url" class="settings-title">slskd Address:</label>
+            <input type="text" id="music-slsk_url" name="Music.slsk_url" class="settings-input" data-section="Music" data-key="slsk_url"
+                   placeholder="http://127.0.0.1:5030" value="{{ _music.get('slsk_url', '') }}">
+        </div>
+        <div class="settings-form-group">
+            <label for="music-slsk_key" class="settings-title">slskd API Key:</label>
+            <input type="password" id="music-slsk_key" name="Music.slsk_key" class="settings-input" data-section="Music" data-key="slsk_key"
+                   autocomplete="new-password" value="{{ _music.get('slsk_key', '') }}">
+        </div>
+        <div class="settings-form-group">
+            <label for="music-slsk_path" class="settings-title">slskd Download Folder:</label>
+            <input type="text" id="music-slsk_path" name="Music.slsk_path" class="settings-input" data-section="Music" data-key="slsk_path"
+                   placeholder="/downloads/music/soulseek" value="{{ _music.get('slsk_path', '') }}">
+            <p class="settings-description">slskd's downloads folder, as Clyde sees it (and your media server, at the same path).</p>
+        </div>
+        <div class="settings-subheader"><h5>qBittorrent</h5></div>
         <div class="settings-form-group">
             <label for="music-qbit_url" class="settings-title">qBittorrent Address:</label>
             <input type="text" id="music-qbit_url" name="Music.qbit_url" class="settings-input" data-section="Music" data-key="qbit_url"
@@ -160,6 +165,7 @@
                    value="{{ _music.get('seed_days', 7) }}">
             <p class="settings-description">Seeding stops at whichever limit comes first; then the torrent leaves qBittorrent and the files stay in your library. -1 = no time limit. 0 = don't seed.</p>
         </div>
+        <div class="settings-subheader"><h5>VPN check</h5></div>
         <div class="settings-form-group">
             <label for="music-vpn_check_url" class="settings-title">VPN Check (gluetun Control Server):</label>
             <input type="text" id="music-vpn_check_url" name="Music.vpn_check_url" class="settings-input" data-section="Music" data-key="vpn_check_url"
@@ -172,45 +178,10 @@
                    autocomplete="new-password" value="{{ _music.get('vpn_check_key', '') }}">
         </div>
         <div class="settings-form-group">
-            <label for="music-slsk_on" class="settings-title">Also Search Soulseek:</label>
-            <input type="checkbox" id="music-slsk_on" name="Music.slsk_on" data-section="Music" data-key="slsk_on"
-                   {% if _music.get('slsk_on') %}checked{% endif %}>
-            <p class="settings-description">Soulseek is a network where people share their own music folders: single songs, remixes and old versions that no torrent has. Tried before the torrents: each file's length and bitrate are known before it is downloaded, so the right version is picked. Needs slskd (in the example compose file, behind the same VPN). What it downloads is shared back, as Soulseek users expect.</p>
-        </div>
-        <div class="settings-form-group">
-            <label for="music-slsk_url" class="settings-title">slskd Address:</label>
-            <input type="text" id="music-slsk_url" name="Music.slsk_url" class="settings-input" data-section="Music" data-key="slsk_url"
-                   placeholder="http://127.0.0.1:5030" value="{{ _music.get('slsk_url', '') }}">
-        </div>
-        <div class="settings-form-group">
-            <label for="music-slsk_key" class="settings-title">slskd API Key:</label>
-            <input type="password" id="music-slsk_key" name="Music.slsk_key" class="settings-input" data-section="Music" data-key="slsk_key"
-                   autocomplete="new-password" value="{{ _music.get('slsk_key', '') }}">
-        </div>
-        <div class="settings-form-group">
-            <label for="music-slsk_path" class="settings-title">slskd Download Folder:</label>
-            <input type="text" id="music-slsk_path" name="Music.slsk_path" class="settings-input" data-section="Music" data-key="slsk_path"
-                   placeholder="/downloads/music/soulseek" value="{{ _music.get('slsk_path', '') }}">
-            <p class="settings-description">slskd's downloads folder, as Clyde sees it (and your media server, at the same path).</p>
-        </div>
-
-        <div class="settings-form-group">
             <button type="button" class="btn btn-secondary" id="music-qbit-test">Test connection</button>
             <span class="settings-description" id="music-qbit-result"></span>
         </div>
-    </div>
-</div>
-
-<div class="settings-section settings-card">
-    <div class="settings-section-header">
-        <svg class="expand-icon settings-toggle-icon" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7"/>
-        </svg>
-        <div class="settings-header-left">
-            <h4>Album Requests From SeerrNG</h4>
-        </div>
-    </div>
-    <div class="settings-section-content">
+        <div class="settings-subheader"><h5>Album requests from SeerrNG</h5></div>
         <div class="settings-form-group">
             {# No name: the key is made and switched off by its buttons, never by Save Settings. #}
             <label for="music-lidarr-key" class="settings-title">API Key:</label>

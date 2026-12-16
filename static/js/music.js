@@ -272,10 +272,14 @@
         d.releases.forEach((r, i) => {
             const li = el('li'), t = el('span', 't');
             t.append(el('b', '', r.name));
-            const bits = [r.source === 'usenet' ? 'Usenet' : 'Torrent', r.indexer, size(r.bytes),
+            const bits = r.source === 'soulseek' ? [r.indexer, size(r.bytes), r.tracks > 1 ? r.tracks + ' files' : '',
+                r.exact ? 'the right length' : 'another version', r.free ? 'free slot' : (r.queue ? r.queue + ' in queue' : 'busy')]
+                .filter(Boolean).join(' · ') : [r.source === 'usenet' ? 'Usenet' : 'Torrent', r.indexer, size(r.bytes),
                 r.source === 'torrent' ? (r.seeders || 0) + ' seeders' : '',
                 song && r.chart ? 'chart pack: may not have it' : song && !r.named ? 'may have it' : '',
                 song && r.source === 'torrent' && r.bytes > 1e8 ? 'only the song\'s file is downloaded' : ''].filter(Boolean).join(' · ');
+            if (r.source === 'soulseek' && (i === 0 || d.releases[i - 1].source !== 'soulseek'))
+                list.append(el('li', 'mu-rel-group', 'Soulseek: people\'s own files (tried after cached copies, before torrents)'));
             t.append(el('div', 'mu-muted', bits));
             if (r.dead || r.not_wanted) t.append(el('div', 'mu-warn-line', r.dead ? 'Failed before (broken or incomplete)' : 'On the Not Wanted list'));
             const q = el('span', 'mu-badge ' + (r.quality === 'mp3' ? '' : 'ready'), { flac: 'FLAC', hires: '24-bit', mp3: 'MP3' }[r.quality] || r.quality || '?');

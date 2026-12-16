@@ -131,3 +131,33 @@ def test_local_path_finds_what_slskd_wrote(tmp_path):
     (tmp_path / 'elsewhere' / 'b.flac').write_bytes(b'x')
     assert slsk.local_path(cfg, 'x\\y\\b.flac').endswith('elsewhere/b.flac')
     assert slsk.local_path(cfg, 'x\\y\\none.flac') == ''
+
+
+def test_search_releases_lists_soulseek_files_after_the_rest(soul, monkeypatch):
+    monkeypatch.setattr(worker, '_search_releases', lambda album, song: [{'name': 'Dax - Depression [Single] FLAC', 'source': 'torrent', 'key': 't'}])
+    album = {'mbid': 'm', 'artist': 'Dax', 'title': 'Depression', 'tracks': [{'title': 'Depression', 'ms': 249000}], 'only': []}
+    out = worker.search_releases(album, 'Depression')
+    assert out[0]['source'] == 'torrent' and [r['indexer'] for r in out[1:]][:2] == ['Soulseek: flacguy', 'Soulseek: busy']
+    flac = out[1]
+    assert flac['exact'] and flac['free'] and flac['slsk']['files'][0]['filename'].endswith('01 - Depression.flac')
+
+
+def test_using_a_soulseek_row_downloads_from_that_user(soul, monkeypatch):
+    from flask import Flask
+    from routes import music_routes
+    store.add('m1', artist='Dax', title='Depression', only=['Depression'])
+    started = []
+    monkeypatch.setattr(worker, 'use_release', lambda mbid, r: started.append(r) or worker._use_release(mbid, r))
+    monkeypatch.setattr(worker, '_claim', lambda m: True)
+    app = Flask(__name__)
+    pick = {'username': 'flacguy', 'files': [{'filename': 'music\\Dax\\Depression\\01 - Depression.flac', 'size': 9}], 'name': '01 - Depression.flac'}
+    with app.test_request_context('/music/api/use-release', method='POST', json={
+            'mbid': 'm1', 'song': 'Depression', 'release': {'name': 'x', 'key': 'slsk:flacguy:f', 'source': 'soulseek', 'slsk': pick}}):
+        assert music_routes.use_release.__wrapped__().get_json()['success']
+    assert soul['downloads'][-1]['username'] == 'flacguy'
+    a = store.get('m1')
+    assert a['job_id'] == 'slsk-flacguy' and local.SLSK_ROUND in a['tried'] and json.loads(store.downloads()[0]['slsk'])['username'] == 'flacguy'
+    with app.test_request_context('/music/api/use-release', method='POST', json={
+            'mbid': 'm1', 'release': {'name': 'x', 'key': 'k', 'source': 'soulseek', 'slsk': {'username': '', 'files': []}}}):
+        resp = music_routes.use_release.__wrapped__()
+        assert not (resp[0] if isinstance(resp, tuple) else resp).get_json()['success']

@@ -203,6 +203,18 @@ def _slsk_start(scfg: dict, album: dict, d: dict) -> bool:
     return True
 
 
+def start_slsk_pick(mbid: str, pick: dict) -> None:
+    """Search releases: download from the Soulseek user picked by hand."""
+    from music import slsk
+    scfg = slsk.settings()
+    slsk.download(scfg, pick)
+    now = time.time()
+    store.update(mbid, tried=['slsk:' + pick['username'], SLSK_ROUND], job_id='slsk-' + pick['username'],
+                 release_name=f"{pick['name']} (Soulseek: {pick['username']})", quality=pick.get('quality') or '',
+                 state=store.DOWNLOADING, error='Downloading on Soulseek: waiting for the user.')
+    store.update_download(mbid, slsk=slsk.encode(pick), started=now, moved_at=now, progress=0, selected=0)
+
+
 def _slsk_move_on(scfg: dict, album: dict, d: dict) -> None:
     import json
     from music import slsk

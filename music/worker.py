@@ -577,11 +577,41 @@ def search_releases(album: dict, song: str = '') -> List[dict]:
     the wanted quality first; for a song, releases known to hold it, then named after it (its own version first),
     then the artist's albums and packs; most seeders first in each. A release the mount failed for good, or on the
     Not Wanted list, is marked, not hidden."""
+    from music import slsk
+    scfg = slsk.settings()
+    soulseek = _pool_search.submit(_soulseek_releases, scfg, album, song) if slsk.available(scfg) else None  # meanwhile
     _fresh.on = True  # what you see is a new search: current seeders
     try:
-        return _search_releases(album, song)
+        out = _search_releases(album, song)
     finally:
         _fresh.on = False
+    # Soulseek's own files: tried after the cached copies, before the torrents no one has cached.
+    return out + (soulseek.result() if soulseek else [])
+
+
+_pool_search = ThreadPoolExecutor(max_workers=2, thread_name_prefix='music-slsk-search')
+
+
+def _soulseek_releases(scfg: dict, album: dict, song: str) -> List[dict]:
+    from music import slsk
+    try:
+        if song:
+            ms = next((t.get('ms') or 0 for t in album.get('tracks') or [] if t['title'] == song), 0)
+            results = slsk.search(scfg, f"{match.primary_artist(album['artist'])} {' '.join(match.core(song))}")
+            found = slsk.song_candidates(results, album['artist'], song, ms, settings()['quality'], True)
+        else:
+            results = slsk.search(scfg, f"{album['artist']} {match.plain(album['title'])}")
+            found = slsk.album_candidates(results, album['artist'], match.plain(album['title']), len(album.get('tracks') or []),
+                                          settings()['quality'])
+    except Exception as exc:
+        logger.info('Soulseek search for %s failed: %s', album['title'], exc)
+        return []
+    free = {r['username']: (r['free'], r['queue']) for r in results}
+    return [{'name': c['name'], 'indexer': 'Soulseek: ' + c['username'], 'quality': c['quality'], 'source': 'soulseek',
+             'bytes': sum(f['size'] for f in c['files']), 'key': 'slsk:' + c['username'] + ':' + c['files'][0]['filename'],
+             'slsk': c, 'exact': c['exact'], 'free': free.get(c['username'], (False, 0))[0],
+             'queue': free.get(c['username'], (False, 0))[1], 'tracks': len(c['files']), 'dead': False, 'not_wanted': False}
+            for c in found[:40]]
 
 
 def _search_releases(album: dict, song: str) -> List[dict]:
@@ -683,6 +713,11 @@ def _use_release(mbid: str, r: dict) -> None:
         if not album:
             return
         name = r.get('name') or ''
+        if r.get('source') == 'soulseek':  # straight to that user
+            store.update(mbid, state=store.DOWNLOADING, wakes=0, next_try=0, blacklisted=0, tried=[])
+            local.queue(mbid)
+            local.start_slsk_pick(mbid, r['slsk'])
+            return
         store.update(mbid, state=store.WORKING, error='', wakes=0, next_try=0, blacklisted=0)
         logger.info('%s - %s: release picked by hand: %s (%s)', album['artist'], album['title'], name, r.get('indexer', ''))
         info = {'tracks': album['tracks'], 'min_tracks': 1 if album['only'] else max(1, int(len(album['tracks'] or []) * 0.9))}
