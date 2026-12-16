@@ -280,33 +280,29 @@ def test_vpn_status(monkeypatch):
 
 
 
-@pytest.mark.parametrize('order,rd_on,want', [
-    ('last', True, 'rd'),        # default: Real-Debrid downloads (a debrid service) come before this machine
-    ('last', False, 'local'),
-    ('before_rd', True, 'local'),
-    ('first', True, 'local'),
-])
-def test_order_of_the_download_options(qb, monkeypatch, order, rd_on, want):
+def test_songs_go_to_qbittorrent_only_when_local_downloads_are_on(qb, monkeypatch):
     from music import importer
-    qb.cfg['order'] = order
-    monkeypatch.setattr(worker, 'can_download', lambda: rd_on)
     iid = store.add_request({'artist': 'A', 'title': 'S'})
     s = {**store.import_songs(iid)[0], 'year': '', 'cover': '', 'credit': ''}
-    assert importer._download(s)
-    assert store.downloads()[0]['via'] == want
+    assert importer._download(s) and store.downloads()[0]['via'] == 'local'
+    store.drop_download(store.downloads()[0]['mbid'])
+    qb.cfg['on'] = False
+    assert importer._download(s) is False and store.downloads() == []
 
 
-def test_a_failed_real_debrid_download_goes_to_qbittorrent_when_last(qb, monkeypatch):
+def test_an_old_real_debrid_download_row_moves_to_qbittorrent_or_fails(qb, monkeypatch):
+    """Rows left by the removed Real-Debrid downloads."""
     iid = store.add_request({'artist': 'A', 'title': 'S'})
     store.add('s1', artist='A', title='S', only=['S'])
-    store.update('s1', tried=['x'])
-    store.add_download('s1', iid, 0)  # via rd
-    qb.cfg['order'] = 'last'
-    worker._download_failed(store.get('s1'), store.downloads()[0], 'no torrent with enough seeders has it')
-    a, d = store.get('s1'), store.downloads()[0]
-    assert d['via'] == 'local' and a['state'] == store.DOWNLOADING and a['tried'] == []
-    worker._download_failed(store.get('s1'), d, 'no torrent with enough seeders has it')  # local failed too: the song fails
-    assert store.get('s1') is None and store.import_songs(iid, 'failed')
+    store.add_download('s1', iid, 0, via='rd')
+    monkeypatch.setattr(local, 'check', lambda rows: None)
+    worker.check_downloads()
+    assert store.downloads()[0]['via'] == 'local'
+    store.add('s2', artist='A', title='T', only=['T'])
+    store.add_download('s2', iid, 0, via='rd')
+    qb.cfg['on'] = False
+    worker.check_downloads()
+    assert store.get('s2') is None
 
 
 def test_first_skips_cached_sources_for_albums(qb, monkeypatch):

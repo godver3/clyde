@@ -16,7 +16,7 @@ from utilities.settings import get_setting
 logger = logging.getLogger(__name__)
 SECTION = 'Music'
 TIMEOUT = 20
-ORDERS = ('last', 'before_rd', 'first')
+ORDERS = ('last', 'first')
 
 
 class QbitError(Exception):
@@ -128,8 +128,7 @@ def settings() -> dict:
             'path': path,
             'qbit_path': (get_setting(SECTION, 'qbit_download_path', '') or '').strip().rstrip('/') or path,
             'seed_ratio': number('seed_ratio', 1.0), 'seed_days': number('seed_days', 7),
-            # last: after usenet, Real-Debrid's cache and Real-Debrid downloads (if on); before_rd: before Real-Debrid
-            # downloads; first: before any cached source (everything is downloaded locally)
+            # last: when usenet and the debrid service have nothing cached; first: before them (everything downloaded locally)
             'order': next((o for o in ORDERS if o == get_setting(SECTION, 'local_order', 'last')), 'last'),
             'vpn_url': (get_setting(SECTION, 'vpn_check_url', '') or '').strip().rstrip('/'),
             'vpn_key': get_setting(SECTION, 'vpn_check_key', '') or ''}

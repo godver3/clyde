@@ -67,7 +67,7 @@ def _schema(conn: sqlite3.Connection) -> None:
     # Songs the debrid account downloads; started: when the torrent was added (0: waits for a free slot). The import song to
     # mark ready when it is in.
     conn.execute('CREATE TABLE IF NOT EXISTS downloads (mbid TEXT PRIMARY KEY, import_id INTEGER, pos INTEGER, started REAL)')
-    # via: 'rd' (Real-Debrid downloads it) or 'local' (qBittorrent on this machine, music/local.py). For local: the
+    # via: 'local' (qBittorrent on this machine, music/local.py); 'rd' only in rows from the removed Real-Debrid downloads. The
     # torrent's hash, the release key, whether its files were chosen, progress (0-1) and when it last moved. An album
     # request has no import_id / pos.
     have = {r['name'] for r in conn.execute('PRAGMA table_info(downloads)')}
@@ -235,7 +235,7 @@ def delete(mbid: str) -> None:
         c.execute('DELETE FROM downloads WHERE mbid=?', (mbid,))
 
 
-def add_download(mbid: str, iid: Optional[int], pos: Optional[int], via: str = 'rd') -> None:
+def add_download(mbid: str, iid: Optional[int], pos: Optional[int], via: str = 'local') -> None:
     with closing(_connect()) as c, c:
         c.execute('INSERT OR REPLACE INTO downloads (mbid, import_id, pos, started, via) VALUES (?, ?, ?, 0, ?)',
                   (mbid, iid, pos, via))
@@ -388,7 +388,7 @@ def queue_view(now: float) -> dict:
         if a['state'] == FAILED:
             status, sort = 'Sleeping', a['next_try']
         elif a['state'] == DOWNLOADING:
-            where = 'qBittorrent' if a['via'] == 'local' else 'Real-Debrid'
+            where = 'qBittorrent'
             status = f"Downloading on {where} {int(a['progress'] * 100)}%" if a['selected'] or a['via'] != 'local' else f'Waiting for {where}'
             sort = now - 1
         else:

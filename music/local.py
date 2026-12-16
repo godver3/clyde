@@ -5,7 +5,7 @@ keeps only that song's file. The torrent's other files are never downloaded (it 
 is in). Finished files are linked into the library like streamed ones (worker._finish: length and tag checks, Plex /
 Jellyfin, playlists, notifications); the links point at the downloaded files, so seeding goes on. qBittorrent stops
 the torrent at the seeding limits; the watcher then removes it from qBittorrent and keeps the files.
-Runs in worker.check_downloads (every 2 minutes), next to the Real-Debrid downloads.
+Runs in worker.check_downloads (every 2 minutes).
 """
 
 import logging

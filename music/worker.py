@@ -80,7 +80,6 @@ def settings() -> dict:
             'quality': get_setting(SECTION, 'quality', 'flac') or 'flac',
             'source': get_setting(SECTION, 'source', 'usenet') or 'usenet',
             'fallback': bool(get_setting(SECTION, 'fallback', True)),  # other qualities when there is none of the wanted one
-            'download': bool(get_setting(SECTION, 'download', False)),  # songs no one has cached: the debrid account downloads them
             'knaben': bool(get_setting(SECTION, 'knaben', False)),  # Knaben's search of public trackers, next to Jackett/Prowlarr
             'plex_library': str(get_setting(SECTION, 'plex_library', '') or ''),
             'jellyfin_library': str(get_setting(SECTION, 'jellyfin_library', '') or '')}
@@ -116,7 +115,7 @@ def unavailable() -> str:
         return 'Music is switched off in Settings -> Music.'
     mount = mounts.get()
     if not mount or not (mount.usenet() or _debrid()):
-        return 'Music needs the built-in mount or cli_mount, with usenet or Real-Debrid.'
+        return 'Music needs the built-in mount or cli_mount, with usenet or a debrid service.'
     if mount.problem():
         return mount.problem()
     path = settings()['library_path']
@@ -665,17 +664,8 @@ def _from_pack(mount, album: dict, r: dict, artist: str, title: str, cfg: dict) 
     return False
 
 
-# ---- songs no one has cached: the debrid account downloads them (Settings -> Music: "Let Real-Debrid Download Uncached Songs") ----
-# Real-Debrid's servers do the torrenting; this machine only asks for the song and streams it once it is there.
-DOWNLOAD_SEEDERS = 3  # fewer, and the download rarely finishes
-DOWNLOAD_AT_ONCE = 3  # the account's download slots are shared with movies and shows
-DOWNLOAD_FOR = 6 * 3600  # then the torrent is removed and the next one tried
-DOWNLOAD_TRIES = 4  # torrents tried per song, opened or downloaded
+# ---- downloads: qBittorrent on this machine (music/local.py) ----
 WATCH_EVERY = 120
-
-
-def can_download() -> bool:
-    return settings()['download'] and bool(_debrid()) and not unavailable()
 
 
 def watch_downloads() -> None:
@@ -693,32 +683,28 @@ def watch_downloads() -> None:
 
 
 def check_downloads() -> None:
-    """Start waiting downloads while there are free slots, and finish the ones the debrid account has."""
+    """Move the local downloads on (music/local.py). A song an older version had Real-Debrid download (that feature
+    is gone) goes to qBittorrent when local downloads are on, else it fails like any song not found."""
     from music import local
     rows = store.downloads()
-    local.check([d for d in rows if d.get('via') == 'local'])
-    rows, p, mount = [d for d in rows if d.get('via') != 'local'], _debrid(), mounts.get()
-    if not rows or not p or not mount:
-        return
-    busy = sum(1 for d in rows if d['started'])
-    for d in rows:
+    for d in [d for d in rows if d.get('via') != 'local']:
         album = store.get(d['mbid'])
         if not album:
-            continue
-        if d['started']:
-            _check_download(p, mount, album, d)
-        elif busy < DOWNLOAD_AT_ONCE:
-            started = _start_download(p, album)
-            if started:
-                store.set_download(album['mbid'], time.time())
-                busy += 1
-            elif started is False:
-                _download_failed(album, d, 'no torrent with enough seeders has it')
+            store.drop_download(d['mbid'])
+        elif local.can_download():
+            store.update(album['mbid'], tried=[], job_id='', release_name='')
+            local.queue(album['mbid'], d['import_id'], d['pos'])
+        else:
+            store.drop_download(d['mbid'])
+            _download_failed(album, d, 'no cached copy')
+    local.check([d for d in store.downloads() if d.get('via') == 'local'])
 
 
 def _download_candidates(album: dict) -> List[dict]:
-    """Torrents that name the artist (and the year's chart packs), with enough seeders, the ones known to hold the
-    song first, then those named after it, the most seeders first."""
+    """Torrents that may hold a song (music/local.py downloads only its file): those naming the artist, and the year's
+    chart packs, with enough seeders; the ones known to hold the song first, then those named after it, the most
+    seeders first."""
+    from music.local import SEEDERS
     artist, title = album['artist'], album['only'][0]
     found = match.packs(search_torrents(artist, title) + search_torrents(artist, ''), artist)
     if album['year']:
@@ -726,82 +712,17 @@ def _download_candidates(album: dict) -> List[dict]:
     words, out = set(match.normalize(title)), {}
     for r in found:
         known = store.listing(r['hash']) if r['hash'] else None
-        if (r['seeders'] < DOWNLOAD_SEEDERS or r['hash'] in album['tried'] or r['key'] in album['tried']
+        if (r['seeders'] < SEEDERS or r['hash'] in album['tried'] or r['key'] in album['tried']
                 or known is not None and not match.song_files(known, artist, title) or not_wanted(r)):
             continue
         out.setdefault(r['hash'] or r['key'], {**r, 'has': known is not None, 'named': words <= set(match.normalize(r['name']))})
     return sorted(out.values(), key=lambda r: (not r['has'], not r['named'], -r['seeders']))
 
 
-def _start_download(p, album: dict) -> Optional[bool]:
-    """True: the debrid account downloads it. False: no torrent has it. None: the debrid service is busy, later."""
-    from utilities import mount_debrid
-    artist, title, mbid = album['artist'], album['only'][0], album['mbid']
-    key, tried = mount_debrid.provider_key(p), list(album['tried'])
-    for r in _download_candidates(album)[:max(0, DOWNLOAD_TRIES - len(tried))]:
-        tag = r['hash'] or r['key']  # as _download_candidates knows it, before a .torrent gives the hash
-        def wanted(paths, r=r):
-            if r['hash']:
-                store.keep_listing(r['hash'], paths)
-            return match.song_files(paths, artist, title)[:1]
-        with _add_lock:
-            time.sleep(max(0, _last_add[0] + ADD_EVERY - time.time()))
-            _last_add[0] = time.time()
-        try:
-            magnet = _magnet(r)
-            tid = p.download_music(magnet, lambda t: store.update(mbid, job_id=f'{key}-{t}'), wanted) if magnet else None
-        except Exception as exc:
-            store.update(mbid, job_id='')
-            if '429' in str(exc) or 'active' in str(exc).lower():
-                logger.info('%s - %s: the debrid service is busy, downloading later (%s)', artist, title, str(exc)[:120])
-                return None
-            logger.info('%s: %s', r['name'], exc)
-            tid = None
-        tried.append(tag)
-        store.update(mbid, tried=tried)
-        if tid:
-            store.update(mbid, job_id=f'{key}-{tid}', release_name=r['name'], quality=r['quality'], state=store.DOWNLOADING,
-                         error='The debrid account is downloading it.')
-            logger.info('%s - %s: not cached anywhere, the debrid account downloads it from %s (%d seeders)',
-                        artist, title, r['name'], r['seeders'])
-            return True
-        store.update(mbid, job_id='')
-    return False
-
-
-def _check_download(p, mount, album: dict, d: dict) -> None:
-    from utilities import mount_debrid
-    job, mbid = album['job_id'], album['mbid']
-    tid = job[len(mount_debrid.provider_key(p)) + 1:] if job else ''
-    try:
-        info = _patiently(lambda: p.get_torrent_info(tid)) if tid else None
-    except Exception as exc:
-        return logger.debug('%s: %s', job, exc)  # asked again next time
-    status, late = (info or {}).get('status'), time.time() - d['started'] > DOWNLOAD_FOR
-    if status == 'downloaded':
-        found = p.mount_files(tid)
-        if found and mount.add_torrent(p, tid, found):
-            store.update(mbid, state=store.WORKING, error='')
-            if _finish(mount, store.get(mbid), job, {'tracks': album['tracks'], 'min_tracks': 1}, settings()):
-                return _download_done(album, d)
-        logger.info('%s: downloaded, but it is not the song', album['release_name'])
-    elif info and status not in ('magnet_error', 'error', 'virus', 'dead') and not late:
-        return  # still downloading
-    else:
-        if status in ('magnet_error', 'error', 'virus', 'dead') and (info or {}).get('hash'):
-            _add_not_wanted({'magnet': '', 'hash': info['hash']}, album['release_name'])  # as the Adding queue does
-        logger.info('%s: %s', album['release_name'], f"{status or 'gone'} on the debrid account" if not late else
-                    f"not downloaded in {DOWNLOAD_FOR // 3600} h ({(info or {}).get('progress', 0)}%)")
-    _drop(mount, job)
-    store.update(mbid, job_id='', release_name='', state=store.DOWNLOADING)
-    store.set_download(mbid, 0)  # the next torrent, if there is one
-
-
 def _download_done(album: dict, d: dict) -> None:
     from music import importer
     store.drop_download(album['mbid'])
     store.set_songs(d['import_id'], [d['pos']], 'ready', album['mbid'], album['only'][0])
-    logger.info('%s - %s: downloaded by the debrid account, in the library', album['artist'], album['only'][0])
     i = store.get_import(d['import_id'])
     if i and i.get('kind') != 'requests':
         importer.build_playlist(d['import_id'])
@@ -809,13 +730,6 @@ def _download_done(album: dict, d: dict) -> None:
 
 def _download_failed(album: dict, d: dict, why: str) -> None:
     logger.info('%s - %s: %s', album['artist'], album['only'][0], why)
-    from music import local
-    if d.get('via', 'rd') == 'rd' and local.order() == 'last' and local.can_download():
-        # Real-Debrid had nothing: qBittorrent on this machine is next (a fresh list of torrents to try).
-        store.update(album['mbid'], tried=[], job_id='', release_name='')
-        local.queue(album['mbid'], d['import_id'], d['pos'])
-        logger.info('%s - %s: Real-Debrid could not download it, queued for qBittorrent', album['artist'], album['only'][0])
-        return
     retry.fail_songs(d['import_id'], [d['pos']])
     store.delete(album['mbid'])  # the import's list has the missing song; no failed albums in the library
 

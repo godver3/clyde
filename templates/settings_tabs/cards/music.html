@@ -71,17 +71,10 @@
         </div>
 
         <div class="settings-form-group">
-            <label for="music-download" class="settings-title">Let Real-Debrid Download Uncached Songs:</label>
-            <input type="checkbox" id="music-download" name="Music.download" data-section="Music" data-key="download"
-                   {% if _music.get('download') %}checked{% endif %}>
-            <p class="settings-description">For a song that is in no cached release: Real-Debrid downloads it on its own servers from the torrent with the most seeders, then it streams like the rest. Only the song's file is downloaded. Up to 3 at a time; a torrent that has not finished in 6 hours is replaced by the next one.</p>
-        </div>
-
-        <div class="settings-form-group">
             <label for="music-knaben" class="settings-title">Also Search Knaben:</label>
             <input type="checkbox" id="music-knaben" name="Music.knaben" data-section="Music" data-key="knaben"
                    {% if _music.get('knaben') %}checked{% endif %}>
-            <p class="settings-description">Knaben (knaben.org) searches many public trackers at once (The Pirate Bay, 1337x and others), with no account. Its results join the Jackett/Prowlarr ones and are used through Real-Debrid like them.</p>
+            <p class="settings-description">Knaben (knaben.org) searches many public trackers at once (The Pirate Bay, 1337x and others), with no account. Its results join the Jackett/Prowlarr ones and are used through your debrid service like them (only cached ones stream).</p>
         </div>
 
         <div class="settings-form-group">
@@ -109,11 +102,11 @@
         <div class="settings-form-group">
             <label for="music-local_order" class="settings-title">Use Local Downloads:</label>
             <select id="music-local_order" name="Music.local_order" class="settings-input" data-section="Music" data-key="local_order">
-                {% for value, label in [('last', 'Last: after usenet, Real-Debrid and Real-Debrid downloads'), ('before_rd', 'Before Real-Debrid downloads (after usenet and the Real-Debrid cache)'), ('first', 'First: download everything locally')] %}
+                {% for value, label in [('last', 'Last: when usenet and your debrid service have nothing cached'), ('first', 'First: download everything locally')] %}
                 <option value="{{ value }}" {% if _music.get('local_order', 'last') == value %}selected{% endif %}>{{ label }}</option>
                 {% endfor %}
             </select>
-            <p class="settings-description">Last (the default): only when nothing streams from usenet or the Real-Debrid cache, and "Let Real-Debrid Download Uncached Songs" (if on) found nothing either. First: every album and song is downloaded locally, without looking for a cached copy.</p>
+            <p class="settings-description">Last (the default): only when nothing streams from usenet or your debrid service. First: every album and song is downloaded locally, without looking for a cached copy.</p>
         </div>
         <div class="settings-form-group">
             <label for="music-qbit_url" class="settings-title">qBittorrent Address:</label>

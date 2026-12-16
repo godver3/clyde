@@ -22,7 +22,7 @@ def prepare(new: dict, old: dict) -> str:
     for key in ('plex_library', 'jellyfin_library'):
         if key in new:
             new[key] = str(new.get(key) or '')
-    if 'local_order' in new and new['local_order'] not in ('last', 'before_rd', 'first'):
+    if 'local_order' in new and new['local_order'] not in ('last', 'first'):
         new['local_order'] = 'last'
     for key, default in (('seed_ratio', 1.0), ('seed_days', 7.0)):
         if key in new:
