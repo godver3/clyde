@@ -20,7 +20,8 @@ from utilities.settings import get_setting
 
 logger = logging.getLogger(__name__)
 SECTION = 'Music'
-SEARCH_WAIT = 25  # seconds a search collects answers
+SEARCH_COLLECT = 15  # seconds slskd collects answers
+SEARCH_WAIT = 45  # seconds until the search must have finished
 TRIES = 5  # users tried per item
 QUEUED_WAIT = 20 * 60  # a user who has not started sending after this long: the next one
 STALLED = 30 * 60  # no progress for this long: the next one
@@ -63,15 +64,21 @@ def connected(cfg: dict) -> bool:
 
 
 def search(cfg: dict, text: str) -> List[dict]:
-    """[{username, files, free, speed, queue}] of everyone who answered within SEARCH_WAIT."""
+    """[{username, files, free, speed, queue}] of everyone who answered. slskd collects for SEARCH_COLLECT seconds and
+    only hands the answers out once the search is finished: read before that, there are none (live, every song looked
+    missing when a search ran a few seconds over a fixed wait)."""
     sid = str(uuid.uuid4())
-    _call(cfg, 'post', 'searches', json={'id': sid, 'searchText': text})
-    deadline = time.time() + SEARCH_WAIT
+    _call(cfg, 'post', 'searches', json={'id': sid, 'searchText': text, 'searchTimeout': SEARCH_COLLECT * 1000,
+                                         'responseLimit': 250, 'fileLimit': 20000})
+    deadline, done = time.time() + SEARCH_WAIT, False
     while time.time() < deadline:
-        time.sleep(3)
-        state = (_call(cfg, 'get', f'searches/{sid}') or {}).get('state') or ''
-        if 'Completed' in state:
+        time.sleep(2)
+        info = _call(cfg, 'get', f'searches/{sid}') or {}
+        if info.get('isComplete') or 'Completed' in str(info.get('state') or ''):
+            done = True
             break
+    if not done:
+        raise SlskError(f'the search for "{text}" did not finish in {SEARCH_WAIT} s')
     responses = _call(cfg, 'get', f'searches/{sid}/responses') or []
     try:
         _call(cfg, 'delete', f'searches/{sid}')

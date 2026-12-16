@@ -161,3 +161,26 @@ def test_using_a_soulseek_row_downloads_from_that_user(soul, monkeypatch):
             'mbid': 'm1', 'release': {'name': 'x', 'key': 'k', 'source': 'soulseek', 'slsk': {'username': '', 'files': []}}}):
         resp = music_routes.use_release.__wrapped__()
         assert not (resp[0] if isinstance(resp, tuple) else resp).get_json()['success']
+
+
+def test_search_reads_answers_only_once_slskd_has_finished(monkeypatch):
+    calls, polls = [], iter([{'state': 'InProgress'}, {'state': 'InProgress'}, {'state': 'Completed, TimedOut', 'isComplete': True}])
+    monkeypatch.setattr(slsk.time, 'sleep', lambda s: None)
+
+    def call(cfg, method, path, **kw):
+        calls.append((method, path.split('/')[-1] if '/' in path else path))
+        if method == 'post':
+            assert kw['json']['searchTimeout'] == slsk.SEARCH_COLLECT * 1000
+            return None
+        if path.endswith('/responses'):
+            return [{'username': 'u', 'files': [{'filename': 'a.flac'}], 'hasFreeUploadSlot': True}]
+        if method == 'get':
+            return next(polls)
+    monkeypatch.setattr(slsk, '_call', call)
+    out = slsk.search({'url': 'x', 'key': 'k'}, 'Sub Urban cradles')
+    assert out[0]['username'] == 'u' and [c for c in calls if c[1] == 'responses'] == [('get', 'responses')]
+    assert calls.index(('get', 'responses')) > 3  # after the third poll said finished
+    monkeypatch.setattr(slsk, '_call', lambda *a, **k: {'state': 'InProgress'} if a[1] == 'get' else None)
+    monkeypatch.setattr(slsk, 'SEARCH_WAIT', -1)  # the wait is over before slskd says finished
+    with pytest.raises(slsk.SlskError):
+        slsk.search({'url': 'x', 'key': 'k'}, 'never ends')  # an unfinished search is not "nobody has it"
