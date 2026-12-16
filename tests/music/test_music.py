@@ -706,6 +706,17 @@ def test_a_tracker_without_magnets_is_fetched_only_when_tried(db, monkeypatch):
     assert worker._magnet(dict(again[1])) == '' and len(fetched) == 3
 
 
+def test_song_candidates_skip_other_songs_singles_and_go_by_seeders(quiet_import, monkeypatch):
+    rows = [{'name': 'Dax - Dear Alcohol [2022-Single]', 'seeders': 40}, {'name': 'Dax - Discography 2016-2023 MP3', 'seeders': 9},
+            {'name': 'Dax - Depression [Single]', 'seeders': 4}, {'name': 'Dax - Depression (Remix) Single', 'seeders': 30},
+            {'name': 'Dax - Pain Changes People [Album]', 'seeders': 12}]
+    monkeypatch.setattr(worker, 'search_torrents', lambda q, a: [
+        {**r, 'bytes': 1, 'magnet': f"magnet:?xt=urn:btih:{str(n) * 40}", 'indexer': 'j'} for n, r in enumerate(rows)])
+    store.add('x', artist='Dax', title='Depression', only=['Depression'])
+    assert [r['name'] for r in worker._download_candidates(store.get('x'))] == [
+        'Dax - Depression [Single]', 'Dax - Depression (Remix) Single', 'Dax - Pain Changes People [Album]', 'Dax - Discography 2016-2023 MP3']
+
+
 def test_song_candidates_leave_out_what_was_tried(quiet_import, monkeypatch):
     """A tracker release tried by its .torrent link is not tried again, by that name or once a search knows its hash."""
     monkeypatch.setattr(worker, 'search_torrents', lambda q, a: [

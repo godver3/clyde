@@ -701,6 +701,10 @@ def check_downloads() -> None:
     local.check([d for d in store.downloads() if d.get('via') == 'local'])
 
 
+OTHER_VERSIONS = {'remix', 'mix', 'live', 'acoustic', 'instrumental', 'karaoke', 'slowed', 'reverb', 'sped', 'cover', 'nightcore',
+                  'remastered', 'demo', 'edit', 'version', 'rework', 'bootleg'}
+
+
 def _download_candidates(album: dict) -> List[dict]:
     """Torrents that may hold a song (music/local.py downloads only its file): those naming the artist, and the year's
     chart packs, with enough seeders; the ones known to hold the song first, then those named after it, the most
@@ -713,11 +717,16 @@ def _download_candidates(album: dict) -> List[dict]:
     words, out = set(match.normalize(title)), {}
     for r in found:
         known = store.listing(r['hash']) if r['hash'] else None
+        name = set(match.normalize(r['name']))
+        if known is None and 'single' in name and not words <= name:
+            continue  # another song's single: it never holds this one
         if (r['seeders'] < SEEDERS or r['hash'] in album['tried'] or r['key'] in album['tried']
                 or known is not None and not match.song_files(known, artist, title) or not_wanted(r)):
             continue
-        out.setdefault(r['hash'] or r['key'], {**r, 'has': known is not None, 'named': words <= set(match.normalize(r['name']))})
-    return sorted(out.values(), key=lambda r: (not r['has'], not r['named'], -r['seeders']))
+        out.setdefault(r['hash'] or r['key'], {**r, 'has': known is not None, 'named': words <= name,
+                                               'other_version': bool(name & OTHER_VERSIONS - words)})
+    # Known to hold it, then named after it (its own version before remixes and live takes), then the most seeders.
+    return sorted(out.values(), key=lambda r: (not r['has'], not r['named'], r['other_version'], -r['seeders']))
 
 
 def _download_done(album: dict, d: dict) -> None:
