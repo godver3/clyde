@@ -86,13 +86,13 @@
     function draw(albums) {
         shown = albums;
         $('mu-grid').replaceChildren(...albums.map(a => {
-            const b = el('div', 'mu-card'), c = cover(a), m = find(a);
+            const b = el('div', 'mu-card'), c = cover(a), m = a.song_item ? a : find(a);
             b.tabIndex = 0; b.setAttribute('role', 'button');
             b.onkeydown = e => { if (e.key === 'Enter' && e.target === b) b.click(); };
-            c.append(quick(a, m));
+            if (!a.song_item) c.append(quick(a, m));
             if (m) c.append(el('div', 'mu-badge ' + badgeClass(m), label(m)));
             b.append(c, el('b', '', a.title), el('span', '', a.artist), el('span', '', [a.year, a.kind].filter(Boolean).join(' · ')));
-            b.onclick = () => open(a.song ? { artist: a.artist, title: a.album || a.title } : a);
+            b.onclick = () => open(a.song || a.song_item ? { artist: a.artist, title: a.album || a.title } : a);
             return b;
         }));
     }
@@ -112,6 +112,7 @@
         const d = await api('library');
         if (!d.success) return;
         mine = new Map(d.albums.map(a => [a.mbid, a]));
+        openSongs = d.songs || [];
         songs = new Map((d.requested || []).map(([artist, title, s]) => [songKey(artist, title), { ready: 'ready', failed: 'failed', nomatch: 'failed' }[s] || 'working']));
         d.albums.filter(a => a.state === 'ready').forEach(a => a.songs.forEach(s => songs.set(songKey(a.artist, s[0]), 'ready')));
         $('mu-warn').textContent = d.unavailable; $('mu-warn').hidden = !d.unavailable;
@@ -148,12 +149,51 @@
         $('mu-sort').value = value;
         drawMine();
     }
+    // ---- Library as a database: albums and the import songs not in yet, by status; select several, act on them ----
+    let openSongs = [], libFilter = pref('filter', 'all'), picked = new Set();
+    const keyOf = a => a.song_item ? 's:' + a.import_id + ':' + a.pos : 'a:' + a.mbid;
+    const bucket = a => a.state === 'ready' ? 'library' : a.state === 'failed' ? (a.blacklisted ? 'blacklisted' : a.next_try ? 'sleeping' : 'failed') : 'open';
+    const FILTERS = [['all', 'All'], ['library', 'In library'], ['open', 'Not finished'], ['sleeping', 'Sleeping'], ['blacklisted', 'Blacklisted'], ['failed', 'Failed']];
+    function songItems() {  // a downloading song is listed by the entry it downloads under
+        return openSongs.filter(s => s.state !== 'downloading').map(s => ({
+            song_item: true, import_id: s.import_id, pos: s.pos, artist: s.artist, title: s.title, album: s.album, year: s.year,
+            cover: s.cover, kind: 'Song', state: s.state === 'failed' ? 'failed' : 'wanted', blacklisted: s.blacklisted,
+            next_try: s.next_try, added_at: s.added_at, only: [s.title], songs: [], tracks: [], list: s.list_kind === 'requests' ? 'Requested' : s.list }));
+    }
+    function drawFilters(all) {
+        const counts = { all: all.length };
+        all.forEach(a => { counts[bucket(a)] = (counts[bucket(a)] || 0) + 1; });
+        $('mu-filter').replaceChildren(...FILTERS.filter(([k]) => k === 'all' || counts[k]).map(([k, name]) => {
+            const b = el('button', 'mu-chip' + (k === libFilter ? ' on' : ''), name + ' (' + (counts[k] || 0) + ')');
+            b.type = 'button';
+            b.onclick = () => { libFilter = k; keep('filter', k); picked.clear(); drawMine(); };
+            return b;
+        }));
+    }
+    function drawBulk() {
+        $('mu-bulk').hidden = !picked.size;
+        $('mu-bulk-n').textContent = picked.size + ' selected';
+    }
+    async function bulk(action) {
+        if (action === 'remove' && !confirm('Remove ' + picked.size + ' from your library (albums with their links and downloads, songs from their import list)?')) return;
+        const albums = [], songsSel = [];
+        picked.forEach(k => { const [t, x, y] = k.split(':'); if (t === 'a') albums.push(k.slice(2)); else songsSel.push([+x, +y]); });
+        document.querySelectorAll('#mu-bulk button').forEach(b => { b.disabled = true; });
+        const r = await api('bulk', { action, albums, songs: songsSel });
+        document.querySelectorAll('#mu-bulk button').forEach(b => { b.disabled = false; });
+        if (!r.success) { alert(r.error); return; }
+        picked.clear();
+        loadMine();
+    }
     function drawList(albums) {
         shown = albums;
         const [key, dir] = libSort.split(':');
-        const head = el('div', 'mu-row head');
-        head.append(el('span'));
-        [['title', 'Album', 'asc'], ['artist', 'Artist', 'asc', 1], ['year', 'Year', 'desc', 1], ['songs', 'Songs', 'desc', 1],
+        const head = el('div', 'mu-row head'), all = el('input');
+        all.type = 'checkbox'; all.title = 'Select all shown'; all.setAttribute('aria-label', all.title);
+        all.checked = albums.length > 0 && albums.every(a => picked.has(keyOf(a)));
+        all.onchange = () => { albums.forEach(a => all.checked ? picked.add(keyOf(a)) : picked.delete(keyOf(a))); drawMine(); };
+        head.append(all, el('span'));
+        [['title', 'Album / song', 'asc'], ['artist', 'Artist', 'asc', 1], ['year', 'Year', 'desc', 1], ['songs', 'Songs', 'desc', 1],
          ['quality', 'Quality', 'asc', 1], ['status', 'Status', 'asc'], ['added', 'Added', 'desc', 1]].forEach(([k, name, first, small]) => {
             const b = el('button', k === key ? 'on' : '', name + (k === key ? (dir === 'asc' ? ' ▲' : ' ▼') : ''));
             b.type = 'button'; b.title = 'Sort by ' + name.toLowerCase();
@@ -163,31 +203,38 @@
         });
         head.append(el('span'));
         $('mu-grid').replaceChildren(head, ...albums.map(a => {
-            const r = el('div', 'mu-row'), m = find(a) || a, total = (a.tracks || []).length, n = songCount(a);
+            const r = el('div', 'mu-row'), m = a.song_item ? a : (find(a) || a), total = (a.tracks || []).length, n = songCount(a);
             r.tabIndex = 0; r.setAttribute('role', 'button');
             r.onkeydown = e => { if (e.key === 'Enter' && e.target === r) r.click(); };
+            const box = el('input');
+            box.type = 'checkbox'; box.checked = picked.has(keyOf(a)); box.setAttribute('aria-label', 'Select ' + a.title);
+            box.onclick = e => e.stopPropagation();
+            box.onchange = () => { box.checked ? picked.add(keyOf(a)) : picked.delete(keyOf(a)); drawBulk(); };
             const c = cover(a), status = el('span');
             status.append(el('span', 'mu-badge ' + badgeClass(m), label(m)));
             if (m.error && m.state === 'failed') status.title = m.error;
             const name = el('b', '', a.title);
+            if (a.song_item) name.append(el('span', 'kind', ' · song' + (a.list ? ' from ' + a.list : '')));
             name.append(el('span', 'sub', a.artist));  // phones: the artist under the album
-            r.append(c, name, el('span', 'dim sm-hide', a.artist), el('span', 'dim sm-hide', a.year || ''),
+            r.append(box, c, name, el('span', 'dim sm-hide', a.artist), el('span', 'dim sm-hide', a.year || ''),
                 el('span', 'dim sm-hide', n ? (total && !a.only.length && n <= total ? n + '/' + total : String(n)) : ''),
                 el('span', 'dim sm-hide', a.state === 'ready' ? QUALITY[a.quality] || '' : ''), status,
-                el('span', 'dim sm-hide', a.added_at ? new Date(a.added_at * 1000).toLocaleDateString() : ''), quick(a, m));
-            r.onclick = () => open(a);
+                el('span', 'dim sm-hide', a.added_at ? new Date(a.added_at * 1000).toLocaleDateString() : ''),
+                a.song_item ? el('span') : quick(a, m));
+            r.onclick = () => open(a.song_item ? { artist: a.artist, title: a.album || a.title } : a);
             return r;
         }));
+        drawBulk();
     }
     function drawMine() {
-        const q = $('mu-q').value.trim().toLowerCase(), all = [...mine.values()];
-        const hits = sorted(all.filter(a => (a.artist + ' ' + a.title).toLowerCase().includes(q)));
+        const q = $('mu-q').value.trim().toLowerCase(), all = [...mine.values(), ...songItems()];
+        drawFilters(all);
+        const hits = sorted(all.filter(a => (libFilter === 'all' || bucket(a) === libFilter) && (a.artist + ' ' + a.title).toLowerCase().includes(q)));
         $('mu-grid').classList.toggle('mu-list', libView === 'list');
         document.querySelectorAll('.mu-views button').forEach(b => b.classList.toggle('on', b.dataset.view === libView));
-        $('mu-count').textContent = all.length ? (hits.length === all.length ? all.length : hits.length + ' of ' + all.length) +
-            (all.length === 1 ? ' album' : ' albums') : '';
-        if (libView === 'list' && hits.length) drawList(hits); else draw(hits);
-        note(hits.length ? '' : all.length ? 'Nothing matches.' : 'No albums yet. Find one under Music, Discover.');
+        $('mu-count').textContent = all.length ? (hits.length === all.length ? all.length : hits.length + ' of ' + all.length) + ' items' : '';
+        if (libView === 'list' && hits.length) drawList(hits); else { draw(hits.filter(a => !a.song_item).concat(hits.filter(a => a.song_item))); drawBulk(); }
+        note(hits.length ? '' : all.length ? 'Nothing here.' : 'No albums yet. Find one under Music, Discover.');
     }
     async function poll() {
         const before = openId && (mine.get(openId) || {}).state;
@@ -390,6 +437,9 @@
         $('mu-sort').value = libSort;
         if ($('mu-sort').value !== libSort) setSort('added:desc');
         $('mu-sort').onchange = () => setSort($('mu-sort').value);
+        document.querySelectorAll('#mu-bulk button[data-act]').forEach(b => {
+            b.onclick = () => b.dataset.act === 'clear' ? (picked.clear(), drawMine()) : bulk(b.dataset.act);
+        });
         document.querySelectorAll('.mu-views button').forEach(b => {
             b.onclick = () => { libView = b.dataset.view; keep('view', libView); drawMine(); };
         });

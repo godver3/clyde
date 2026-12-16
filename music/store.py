@@ -346,6 +346,20 @@ def set_songs(iid: int, positions: List[int], state: str, mbid: Optional[str] = 
                       'WHERE import_id=? AND pos=?', [(state, mbid, song, iid, p) for p in positions])
 
 
+def open_songs() -> List[dict]:
+    """Songs of imports (and requests) that are not in the library: what the Library lists next to its albums."""
+    with closing(_connect()) as c:
+        return [dict(r) for r in c.execute(
+            "SELECT s.import_id, s.pos, s.artist, s.title, s.album, s.year, s.cover, s.state, s.wakes, s.next_try, s.blacklisted, "
+            "i.name AS list, i.kind AS list_kind, i.added_at FROM import_songs s JOIN imports i ON i.id = s.import_id "
+            "WHERE s.state != 'ready' ORDER BY i.id, s.pos")]
+
+
+def delete_import_songs(iid: int, positions: List[int]) -> None:
+    with closing(_connect()) as c, c:
+        c.executemany('DELETE FROM import_songs WHERE import_id=? AND pos=?', [(iid, p) for p in positions])
+
+
 def delete_import(iid: int) -> None:
     with closing(_connect()) as c, c:
         c.execute('DELETE FROM import_songs WHERE import_id=?', (iid,))

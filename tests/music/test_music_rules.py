@@ -332,3 +332,45 @@ def test_imported_song_gets_its_year_from_the_isrc(db):
     from music import importer
     aid, _ = importer._song_album({'artist': 'Dax', 'title': 'Depression', 'year': '', 'cover': '', 'isrc': 'USUG12200123', 'ms': 249000})
     assert store.get(aid)['year'] == '2022'
+
+
+def _bulk(body):
+    from flask import Flask
+    from routes import music_routes
+    with Flask(__name__).test_request_context('/music/api/bulk', method='POST', json=body):
+        resp = music_routes.bulk.__wrapped__()
+        return (resp[0] if isinstance(resp, tuple) else resp).get_json()
+
+
+def test_library_lists_the_import_songs_not_in_yet(db):
+    song = {'artist': 'A', 'album': 'B', 'album_artist': '', 'isrc': ''}
+    iid = store.add_import('Liked', [{**song, 'title': 'S1'}, {**song, 'title': 'S2'}, {**song, 'title': 'S3'}])
+    store.set_songs(iid, [0], 'ready')
+    retry.fail_songs(iid, [1])
+    rows = store.open_songs()
+    assert [(r['title'], r['state'], r['list']) for r in rows] == [('S2', 'failed', 'Liked'), ('S3', 'matched', 'Liked')]
+
+
+def test_bulk_try_again_and_remove(db, conf, monkeypatch):
+    from music import importer
+    started, removed, imports = [], [], []
+    monkeypatch.setattr(worker, 'start', started.append)
+    monkeypatch.setattr(worker, 'remove', lambda mbid: removed.append(mbid) or store.delete(mbid))
+    monkeypatch.setattr(importer, 'start', imports.append)
+    store.add('m1', artist='A', title='B')
+    retry.fail_album('m1', 'No matching release found.')
+    store.update('m1', blacklisted=time.time(), next_try=0)
+    store.add('m2', artist='C', title='D')
+    store.update('m2', state=store.READY)
+    song = {'artist': 'A', 'album': 'B', 'album_artist': '', 'isrc': ''}
+    iid = store.add_import('Liked', [{**song, 'title': 'S1'}, {**song, 'title': 'S2'}])
+    retry.fail_songs(iid, [0, 1])
+    store.set_song_retry(iid, [0], 24, 0, time.time())  # blacklisted
+    r = _bulk({'action': 'retry', 'albums': ['m1', 'm2'], 'songs': [[iid, 0]]})
+    assert r['done'] == 2 and started == ['m1'] and imports == [iid]  # a whole album in the library is not searched again
+    a = store.get('m1')
+    assert a['state'] == store.WANTED and a['blacklisted'] == 0 and a['wakes'] == 0
+    assert store.song_retries(iid, [0]) == {0: (0, 0)} and store.import_songs(iid, 'matched')[0]['pos'] == 0
+    r = _bulk({'action': 'remove', 'albums': ['m2'], 'songs': [[iid, 1]]})
+    assert r['done'] == 2 and removed == ['m2'] and [s['pos'] for s in store.import_songs(iid)] == [0]
+    assert not _bulk({'action': 'nuke'})['success']

@@ -260,7 +260,65 @@ def library():
     progress = {d['mbid']: d['progress'] for d in store.downloads() if d.get('via') == 'local' and d.get('selected')}
     albums = [{**a, 'progress': progress[a['mbid']]} if a['mbid'] in progress else a for a in store.all_albums()]
     return jsonify({'success': True, 'albums': albums, 'requested': store.requested(), 'settings': worker.settings(),
-                    'unavailable': worker.unavailable()})
+                    'unavailable': worker.unavailable(), 'songs': store.open_songs()})
+
+
+@music_bp.route('/api/bulk', methods=['POST'])
+@admin_required
+def bulk():
+    """The Library's actions on a selection: {action: retry|remove, albums: [mbid], songs: [[import id, pos]]}.
+    retry: searched again from the start (also takes it off the blacklist); remove: albums out of the library (links,
+    mount job, downloads), songs off their import's list."""
+    data = request.get_json(silent=True) or {}
+    action = data.get('action')
+    albums = [str(m) for m in data.get('albums') or [] if isinstance(m, str)][:2000]
+    songs = [(int(i), int(p)) for i, p in (data.get('songs') or [])[:5000] if str(i).isdigit() and str(p).isdigit()]
+    if action not in ('retry', 'remove'):
+        return _fail('unknown action')
+    done = 0
+    for mbid in albums:
+        a = store.get(mbid)
+        if not a:
+            continue
+        if action == 'remove':
+            worker.remove(mbid)
+            done += 1
+        elif a['state'] in (store.FAILED, store.READY) and (a['state'] == store.FAILED or a['only']):
+            store.update(mbid, state=store.WANTED, error='', tried=[], wakes=0, next_try=0, blacklisted=0)
+            worker.start(mbid)
+            done += 1
+    by_import = {}
+    for iid, pos in songs:
+        by_import.setdefault(iid, []).append(pos)
+    for iid, positions in by_import.items():
+        rows = {s['pos']: s for s in store.import_songs(iid)}
+        positions = [p for p in positions if p in rows and rows[p]['state'] != 'ready']
+        if not positions:
+            continue
+        if action == 'remove':
+            for p in positions:  # a song being downloaded: its download goes too
+                if rows[p]['state'] == 'downloading':
+                    _drop_song_download(rows[p])
+            store.delete_import_songs(iid, positions)
+        else:
+            positions = [p for p in positions if rows[p]['state'] != 'downloading']
+            retry.reset_songs(iid, positions)
+            store.set_songs(iid, positions, 'matched')
+            if (store.get_import(iid) or {}).get('state') != 'fetching':
+                store.set_import(iid, state='fetching', error='')
+            importer.start(iid)
+        done += len(positions)
+    logger.info('Library: %s on %d items', action, done)
+    return jsonify({'success': True, 'done': done})
+
+
+def _drop_song_download(s: dict) -> None:
+    """The entry a downloading import song is fetched under (importer._song_album), removed with its download."""
+    import hashlib
+    from music import match
+    aid = worker.DIRECT + hashlib.sha1(repr(('pack', match.normalize(s['artist']), match.normalize(match.plain(s['title'])))).encode()).hexdigest()[:20]
+    if store.get(aid):
+        worker.remove(aid)
 
 
 @music_bp.route('/api/request', methods=['POST'])

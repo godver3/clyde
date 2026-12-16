@@ -47,7 +47,7 @@ a.mu-chip{text-decoration:none}.mu-link{color:#7fb0ff}
 .mu-views button{background:#111;color:#999;border:0;padding:8px 12px;cursor:pointer}
 .mu-views button.on{background:#2d6cdf;color:#fff}
 .mu-grid.mu-list{display:block}
-.mu-row{display:grid;grid-template-columns:44px minmax(0,2fr) minmax(0,1.4fr) 56px 64px 92px 100px 96px 84px;gap:12px;align-items:center;padding:6px 8px;border-bottom:1px solid #2a2a2a;cursor:pointer}
+.mu-row{display:grid;grid-template-columns:20px 44px minmax(0,2fr) minmax(0,1.4fr) 56px 64px 92px 100px 96px 84px;gap:12px;align-items:center;padding:6px 8px;border-bottom:1px solid #2a2a2a;cursor:pointer}
 .mu-row:hover,.mu-row:focus{background:#1c1c1c;outline:none}
 .mu-row>*{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .mu-row .mu-cover{width:44px;font-size:1em;border-radius:4px}
@@ -60,13 +60,16 @@ a.mu-chip{text-decoration:none}.mu-link{color:#7fb0ff}
 .mu-row .dim{color:#999}
 .mu-row .sub{display:none;font-size:.85em;color:#999;font-weight:normal;overflow:hidden;text-overflow:ellipsis}
 .mu-badge.sleeping{background:#a8741a}
+.mu-bulk{position:sticky;top:0;z-index:5;display:flex;gap:8px;align-items:center;background:#1e2a3d;border:1px solid #2d6cdf;border-radius:8px;padding:8px 12px;margin-bottom:10px}
+.mu-row .kind{color:#9ab;font-weight:normal;font-size:.85em}
+.mu-row input[type=checkbox]{width:16px;height:16px;margin:0}
 .mu-rel-head{display:flex;gap:10px;align-items:center}.mu-rel-head h3{margin:0}
 .mu-rels li{align-items:center}.mu-rels b{font-weight:600;overflow-wrap:anywhere}
 .mu-warn-line{color:#f0a35a;font-size:.85em}
 .mu-cached{color:#4ade80}
 .mu-rel-group{color:#9ab;font-size:.85em;padding-top:12px!important;border-bottom:1px solid #333}
 @media(max-width:600px){.mu-grid{grid-template-columns:repeat(2,1fr);gap:12px}.mu-head .mu-cover{width:96px}
-  .mu-row{grid-template-columns:44px minmax(0,1fr) auto auto;gap:8px}.mu-row .sm-hide{display:none}.mu-row .sub{display:block}
+  .mu-row{grid-template-columns:20px 44px minmax(0,1fr) auto auto;gap:8px}.mu-row .sm-hide{display:none}.mu-row .sub{display:block}
   .mu-top .mu-search{flex:1 1 100%;max-width:none}}
 </style>
 {% endblock %}
@@ -92,6 +95,15 @@ a.mu-chip{text-decoration:none}.mu-link{color:#7fb0ff}
     {% endif %}
   </div>
   <div class="mu-warn" id="mu-warn" hidden></div>
+  {% if page == 'library' %}
+  <div id="mu-filter" class="mu-chips"></div>
+  <div id="mu-bulk" class="mu-bulk" hidden>
+    <span id="mu-bulk-n"></span>
+    <button type="button" class="mu-btn" data-act="retry">Try again</button>
+    <button type="button" class="mu-btn sec" data-act="remove">Remove</button>
+    <button type="button" class="mu-btn sec" data-act="clear">Clear</button>
+  </div>
+  {% endif %}
   {% if page == 'discover' %}
   <div class="mu-modes" role="tablist"><button class="mu-mode on" data-mode="albums">Albums</button><button class="mu-mode" data-mode="songs">Songs</button></div>
   <div id="mu-chips" class="mu-chips">
