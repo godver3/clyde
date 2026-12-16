@@ -1192,3 +1192,15 @@ def test_a_release_without_the_song_is_not_opened_again_for_it(db, monkeypatch):
     store.add('s2', artist='T', title='Freaks', only=['Freaks - Extended Mix'])  # another song may still be in it
     worker._fetch('s2')
     assert opened == ['u', 'u']
+
+
+def test_pick_exact_takes_a_file_named_with_the_other_credited_artists():
+    title = 'Water Verve (Mixed) - DJ Quicksilver Remix'
+    context = 'Mark Van Dale, Enrico, DJ Quicksilver Mark Van Dale ' + title
+    for f in ('music/18 - Mark Van Dale & Enrico - Water Verve (DJ Quicksilver remix).flac',
+              'x/312-mark_van_dale_with_enrico-water_verve_(dj_quicksilver_remix).flac'):
+        assert match.pick_exact([f], [{'title': title, 'artist': 'Mark Van Dale'}], context) == {title: f}
+    # The original is not the remix, and the remix is not the original.
+    assert match.pick_exact(['Mark Van Dale & Enrico - Water Verve.flac'], [{'title': title, 'artist': 'Mark Van Dale'}], context) == {}
+    assert match.pick_exact(['Mark Van Dale - Water Verve (DJ Quicksilver remix).flac'],
+                            [{'title': 'Water Verve', 'artist': 'Mark Van Dale'}], 'Mark Van Dale Water Verve') == {}

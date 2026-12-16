@@ -339,13 +339,18 @@ def pick_exact(files: List[str], songs: List[dict], context: str) -> dict:
     shared = set.intersection(*map(set, names)) if len(names) > 2 else set()
     out = {}
     for s in songs:
-        noise = set(normalize(f"{context} {s.get('artist') or ''}")) | shared | {'track', 'feat', 'ft'}
+        # Joining and guest words too: "Mark Van Dale & Enrico - Water Verve", "..._with_enrico-water_verve" (context
+        # holds every credited artist).
+        noise = set(normalize(f"{context} {s.get('artist') or ''}")) | shared | {'track'} | CONNECTORS | GUEST_WORDS
 
         def is_noise(words):
             return all(w.isdigit() or w in noise for w in words)
         hits = []
-        for want in (normalize(s['title']), normalize(plain(s['title']))):
-            hits = [i for i, n in enumerate(names) if any(
+        # Then the words a file of it is named with (song_words): "Water Verve (Mixed) - DJ Quicksilver Remix" is
+        # filed as "Water Verve (DJ Quicksilver remix)".
+        for want in dict.fromkeys(map(tuple, (normalize(s['title']), normalize(plain(s['title'])), song_words(s['title'])))):
+            want = list(want)
+            hits = [i for i, n in enumerate(names) if want and any(
                 n[k:k + len(want)] == want and is_noise(n[:k]) and is_noise(n[k + len(want):])
                 for k in range(len(n) - len(want) + 1))]
             if hits:

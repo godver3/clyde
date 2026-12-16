@@ -520,3 +520,19 @@ def test_a_running_song_torrent_stops_when_qbittorrent_is_for_albums_only(qb, mo
     qb.cfg['mode'] = 'albums'
     local.check(store.downloads())
     assert qb.deleted == [(H, True)] and store.downloads() == [] and store.import_songs(iid, 'failed')
+
+
+def test_removing_a_torrent_keeps_files_another_library_entry_links_to(qb, tmp_path):
+    # A chart pack gave song A; its torrent is now removed for song B (or B is removed): A's file stays.
+    (qb.dl / H).mkdir()
+    (qb.dl / H / 'a.flac').write_bytes(b'a')
+    (qb.dl / H / 'b.flac').write_bytes(b'b')
+    lib = tmp_path / 'lib'
+    lib.mkdir()
+    (lib / 'a.flac').symlink_to(qb.dl / H / 'a.flac')
+    store.add('songA', artist='A', title='Song A', only=['Song A'])
+    store.update('songA', files=[str(lib / 'a.flac')], state=store.READY)
+    qb.torrents_[H] = {'hash': H}
+    local.forget(local.PREFIX + H)
+    assert qb.deleted == [(H, False)]
+    assert (qb.dl / H / 'a.flac').exists() and not (qb.dl / H / 'b.flac').exists()

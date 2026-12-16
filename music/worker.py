@@ -991,7 +991,7 @@ def _finish(mount, album: dict, job: str, info: dict, cfg: dict, key: str = '', 
         time.sleep(0.5)
     wanted = [t for t in info['tracks'] if not album['only'] or t['title'] in album['only']]
     if album['mbid'].startswith(DIRECT):
-        picked = match.pick_exact(files, wanted, f"{album['artist']} {album['title']}")
+        picked = match.pick_exact(files, wanted, f"{album.get('credit') or ''} {album['artist']} {album['title']}")
     elif files and sum(map(match.obfuscated, files)) * 2 > len(files):
         # Hashes for names: their order says nothing about the track order. The files' tags and lengths do.
         picked = match.pick_tagged(probe(files), wanted) if len(files) <= 200 else {}

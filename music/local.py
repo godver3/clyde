@@ -408,12 +408,37 @@ def _limits(cfg: dict) -> tuple:
     return (ratio if ratio > 0 else -1), (int(days * 1440) if days > 0 else -1)
 
 
+def _linked_files(info_hash: str, cfg: dict) -> set:
+    """Files of this torrent's folder that library links point at. One torrent (a chart pack, a discography) can
+    give several songs or albums: removing it for one must not take the others' files."""
+    root = os.path.realpath(folder(info_hash, cfg)) + os.sep
+    used = set()
+    for album in store.all_albums():
+        for link in album.get('files') or []:
+            try:
+                target = os.path.realpath(link) if os.path.islink(link) else ''
+            except OSError:
+                target = ''
+            if target.startswith(root):
+                used.add(target)
+    return used
+
+
 def _remove_torrent(qb, info_hash: str, cfg: dict) -> None:
+    used = _linked_files(info_hash, cfg)
     try:
-        qb.delete(info_hash, True)
+        qb.delete(info_hash, not used)
     except Exception as exc:
         logger.warning('removing %s from qBittorrent failed: %s', info_hash, exc)
-    _rmtree(folder(info_hash, cfg), cfg)
+    if not used:
+        return _rmtree(folder(info_hash, cfg), cfg)
+    # Other library entries use some of its files: only the rest go.
+    for base, _, names in os.walk(folder(info_hash, cfg)):
+        for name in names:
+            path = os.path.join(base, name)
+            if os.path.realpath(path) not in used:
+                _remove_file(path, {'path': cfg['path']})
+    logger.info('%s: %d of its files are kept, other library entries use them', info_hash, len(used))
 
 
 def _rmtree(path: str, cfg: dict) -> None:
@@ -449,4 +474,5 @@ def forget(job: str) -> None:
         _remove_torrent(qbit.client(cfg), h, cfg)
     except Exception as exc:
         logger.warning('removing %s failed: %s', job, exc)
-        _rmtree(folder(h, cfg), cfg)
+        if not _linked_files(h, cfg):
+            _rmtree(folder(h, cfg), cfg)
