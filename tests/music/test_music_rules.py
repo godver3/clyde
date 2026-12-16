@@ -374,3 +374,53 @@ def test_bulk_try_again_and_remove(db, conf, monkeypatch):
     r = _bulk({'action': 'remove', 'albums': ['m2'], 'songs': [[iid, 1]]})
     assert r['done'] == 2 and removed == ['m2'] and [s['pos'] for s in store.import_songs(iid)] == [0]
     assert not _bulk({'action': 'nuke'})['success']
+
+
+@pytest.mark.parametrize('release,artist,title,ok', [
+    ('Black Tiger Sex Machine - Zombie vs O Fortuna [2019] FLAC', 'Black Tiger Sex Machine', 'Zombie x O Fortuna', True),
+    ('Mark Van Dale & Enrico - Water Verve (DJ Quicksilver Remix) Vinyl FLAC', 'Mark Van Dale', 'Water Verve (Mixed) - DJ Quicksilver Remix', True),
+    ('Axwell Λ Ingrosso - More Than You Know (2017) FLAC', 'Axwell /\\ Ingrosso', 'More Than You Know', True),
+    ('mgk - Home with X Ambassadors & Bebe Rexha (2017) [FLAC]', 'mgk', 'Home', True),
+    ('Nine Inch Nails - Ghosts V Together FLAC', 'Nine Inch Nails', 'Ghosts', False),
+    ('Mark Van Dale & Enrico - Water Verve (Original Mix) FLAC', 'Mark Van Dale', 'Water Verve (Mixed) - DJ Quicksilver Remix', False),
+    ('Some Band - Other Song - Water Verve FLAC', 'Mark Van Dale', 'Water Verve', False),
+])
+def test_usenet_and_torrent_names_match_like_people_write_them(release, artist, title, ok):
+    from music import match
+    assert match.matches(release, artist, title) is ok
+
+
+def test_search_wordings_keep_the_remix(monkeypatch):
+    qs = worker._queries('Mark Van Dale', 'Water Verve (Mixed) - DJ Quicksilver Remix')
+    assert ('Mark Van Dale', 'water verve dj quicksilver remix') in qs  # "(Mixed)" is not searched; the remixer is
+
+
+def test_artist_aliases_from_musicbrainz_are_kept(db, monkeypatch):
+    from music import catalog
+    asked = []
+    monkeypatch.setattr(catalog, '_mb', lambda path, **k: asked.append(k['query']) or {'artists': [
+        {'score': 100, 'name': 'Machine Gun Kelly', 'aliases': [{'name': 'MGK'}, {'name': 'mgk'}, {'name': 'Colson Baker'}]}]})
+    store.add('seed', artist='x', title='y')
+    assert catalog.artist_aliases('mgk') == ['Machine Gun Kelly', 'Colson Baker']  # "MGK" is mgk itself
+    assert catalog.artist_aliases('mgk')[0] == 'Machine Gun Kelly' and len(asked) == 1  # kept in music.db
+
+
+def test_a_torrent_search_outside_audio_when_audio_finds_nothing(db, monkeypatch):
+    calls = []
+
+    def search(a, b, any_category=False):
+        calls.append(any_category)
+        return [{'name': 'mgk - Home (2017) FLAC', 'bytes': 3e7, 'magnet': 'magnet:?xt=urn:btih:' + 'a' * 40, 'indexer': 'j', 'seeders': 9}] if any_category else []
+    monkeypatch.setattr(worker, 'search_torrents', search)
+    monkeypatch.setattr(worker, 'search_indexers', lambda a, b: [])
+    monkeypatch.setattr(worker, 'unavailable', lambda: '')
+    monkeypatch.setattr(worker, '_debrid', lambda: object())
+    monkeypatch.setattr(worker, 'settings', lambda: {'source': 'debrid', 'quality': 'flac', 'library_path': '/l', 'fallback': True})
+    monkeypatch.setattr(worker.catalog, 'artist_aliases', lambda n: [])
+    monkeypatch.setattr(worker.mounts, 'get', lambda: SimpleNamespace(usenet=lambda: False))
+    tried = []
+    monkeypatch.setattr(worker, '_submit', lambda mount, mbid, r: tried.append(r['name']) or '')
+    store.add('x-1', artist='mgk', title='Home', only=['Home'])
+    store.update('x-1', tracks=[{'title': 'Home'}])
+    worker._fetch('x-1')
+    assert True in calls and tried == ['mgk - Home (2017) FLAC']

@@ -147,6 +147,40 @@ def search(query: str) -> List[dict]:
     return _cached('s:' + query.lower(), 3600, load)
 
 
+ALIASES_FOR = 30 * 86400
+
+
+def artist_aliases(name: str) -> List[str]:
+    """The artist's other names on MusicBrainz ("mgk" -> "Machine Gun Kelly"): the best match's own name when it
+    differs, then its aliases. Kept in music.db for 30 days; [] when MusicBrainz does not answer."""
+    from music import store
+    key = 'alias:' + (name or '').lower().strip()
+    if not key[6:]:
+        return []
+    try:
+        hit = store.kept_details(key, time.time() - ALIASES_FOR)
+    except Exception:
+        hit = None
+    if hit is not None:
+        return hit.get('names') or []
+    try:
+        found = _mb('artist', query=f'artist:{_quote(name)} OR alias:{_quote(name)}', limit=3).get('artists') or []
+    except Exception as exc:
+        logger.debug('artist aliases of %s: %s', name, exc)
+        return []
+    best = next((a for a in found if int(a.get('score') or 0) >= 95), None)
+    names = []
+    if best:
+        for n in [best.get('name')] + [x.get('name') for x in best.get('aliases') or []]:
+            if n and n.lower() != name.lower() and n not in names and len(names) < 6:
+                names.append(n)
+    try:
+        store.keep_details(key, {'names': names})
+    except Exception:
+        pass
+    return names
+
+
 def search_songs(query: str) -> List[dict]:
     """Songs as Discover song cards, from Apple's public search (fast, and it ranks "song artist" well, where
     MusicBrainz's free text did not); MusicBrainz finds the album when one is opened."""

@@ -300,13 +300,15 @@ def _search_indexer(name: str, cfg: dict, q: str) -> List[dict]:
     return out
 
 
-def search_torrents(artist: str, album: str) -> List[dict]:
+def search_torrents(artist: str, album: str, any_category: bool = False) -> List[dict]:
+    """any_category: also outside Audio (3000), for trackers that file music elsewhere; the names still decide."""
     from routes.api_tracker import api
     out, q = [], match.query_text(f'{artist} {album}')
     scrapers = [(n, c) for n, c in (get_setting('Scrapers') or {}).items()
                 if c.get('type') in ('Jackett', 'Prowlarr') and c.get('enabled') and (c.get('url') or '').strip()]
     knaben = bool(get_setting(SECTION, 'knaben', False))
-    cache = 'torrents:' + ','.join(sorted(n for n, _ in scrapers)) + (',knaben' if knaben else '') + ':' + q
+    knaben = knaben and not any_category  # Knaben is asked for Audio only, and was asked already
+    cache = ('torrents-any:' if any_category else 'torrents:') + ','.join(sorted(n for n, _ in scrapers)) + (',knaben' if knaben else '') + ':' + q
     cached = None if getattr(_fresh, 'on', False) else store.cached_search(cache, time.time() - TORRENT_SEARCH_FOR)
     if cached is not None:
         for r in cached:  # a .torrent fetched since the search was kept
@@ -318,7 +320,7 @@ def search_torrents(artist: str, album: str) -> List[dict]:
         kind, url = cfg.get('type'), (cfg.get('url') or '').rstrip('/')
         try:
             if kind == 'Jackett':
-                params = {'apikey': cfg.get('api', ''), 'Query': q, 'Category[]': '3000'}
+                params = {'apikey': cfg.get('api', ''), 'Query': q, **({} if any_category else {'Category[]': '3000'})}
                 if cfg.get('enabled_indexers'):
                     params['Tracker[]'] = [t.strip() for t in cfg['enabled_indexers'].split(',') if t.strip()]
                 rows = api.get(f'{url}/api/v2.0/indexers/all/results', params=params, timeout=60).json().get('Results') or []
@@ -326,7 +328,7 @@ def search_torrents(artist: str, album: str) -> List[dict]:
                         for r in rows]
             else:
                 rows = api.get(f'{url}/api/v1/search', headers={'X-Api-Key': cfg.get('api', '')}, timeout=60,
-                               params={'query': q, 'categories': '3000', 'type': 'search'}).json()
+                               params={'query': q, 'type': 'search', **({} if any_category else {'categories': '3000'})}).json()
                 rows = [(r.get('title'), r.get('size'), r.get('magnetUrl'), r.get('infoHash'), r.get('seeders'), r.get('downloadUrl'))
                         for r in rows if r.get('protocol') != 'usenet']
             for title, size, magnet, info_hash, seeders, link in rows:
@@ -415,9 +417,13 @@ def _magnet(r: dict) -> str:
 
 
 def _queries(artist: str, title: str, first: str = '') -> List[tuple]:
+    """Search wordings, each only when the last found nothing: the credit as the catalog spells it, its first artist,
+    the title without guests and notes but with a remix's name ("water verve dj quicksilver remix"), then the bare
+    title (the remix's name gone too; the length tells versions apart later)."""
     first, short = first or match.primary_artist(artist), ' '.join(match.bare(title))
+    words = ' '.join(match.song_words(title))
     out, seen = [], set()
-    for q in ((artist, title), (first, title), (first, short)):
+    for q in ((artist, title), (first, title), (first, words), (first, short)):
         key = tuple(match.normalize(' '.join(q)))
         if q[1] and key not in seen:
             seen.add(key)
@@ -525,6 +531,19 @@ def _fetch(mbid: str) -> None:
             found = match.rank(results, first, title, info['min_tracks'], cfg['quality'], tried, credit=credit)
             if found:
                 break
+        # The artist under another name ("Machine Gun Kelly" for mgk; MusicBrainz's aliases).
+        for alias in [] if found else catalog.artist_aliases(first)[:2]:
+            for query in _queries(alias, title, alias)[1:3]:
+                results += search(*query)
+                found = match.rank(results, alias, title, info['min_tracks'], cfg['quality'], tried)
+                if found:
+                    logger.info('%s - %s: found under the artist name %s', album['artist'], album['title'], alias)
+                    break
+            if found:
+                break
+        if not found and search is search_torrents:  # trackers that file music outside Audio
+            results += search_torrents(first, title, any_category=True)
+            found = match.rank(results, first, title, info['min_tracks'], cfg['quality'], tried, credit=credit)
         if n < len(sources) or not cfg.get('fallback', True):
             found = [r for r in found if r['quality'] == cfg['quality']]
         # Per quality and per source: torrents that are not cached must not use up the tries for usenet.

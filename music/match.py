@@ -24,8 +24,28 @@ def normalize(text: str) -> List[str]:
     t = re.sub('â€[“”™˜]?|Â', ' ', text or '')  # a dash or quote in the wrong encoding
     t = unicodedata.normalize('NFKD', t)
     t = ''.join(c for c in t if not unicodedata.combining(c)).lower()
-    t = re.sub(r"['’`´]", '', t).replace('&', ' and ')
+    t = re.sub(r"['’`´]", '', t).replace('&', ' and ').replace('λ', ' ')  # "Axwell Λ Ingrosso" is "Axwell /\ Ingrosso"
     return re.sub(r'[\W_]+', ' ', t).split()
+
+
+# Words that only join: "Zombie x O Fortuna" = "Zombie vs O Fortuna", "Axwell & Ingrosso" = "Axwell Ingrosso".
+CONNECTORS = {'x', 'vs', 'versus', 'and'}
+GUEST_WORDS = {'feat', 'ft', 'featuring', 'with'}
+# Parts of a title nobody files under: "(feat. X)", "(from DreamWorks Animation's "TROLLS")", "(Mixed)", "[Explicit]".
+_NOISE = re.compile(r'\s*[\(\[][^)\]]*\b(feat|ft|featuring|with|from|explicit|clean|mixed|official|remaster(ed)?)\b[^)\]]*[\)\]]', re.I)
+
+
+def song_words(title: str) -> List[str]:
+    """The words a release or file of this song is named with: guests and notes dropped, joining words dropped, a
+    remix's name kept ("Water Verve (Mixed) - DJ Quicksilver Remix" -> water verve dj quicksilver remix)."""
+    t = _NOISE.sub('', title or '')
+    t = re.sub(r'\s+(feat\.?|ft\.?|featuring)\s.*$', '', t, flags=re.I)
+    return [w for w in normalize(t) if w not in CONNECTORS and w not in GUEST_WORDS] or normalize(title)
+
+
+def _joined(words: List[str]) -> List[str]:
+    """One spelling for the joining words a title can use: "Zombie vs O Fortuna" = "Zombie x O Fortuna"."""
+    return ['x' if w in ('vs', 'versus') else w for w in words]
 
 
 def query_text(text: str) -> str:
@@ -81,7 +101,7 @@ def matches(release: str, artist: str, album: str, credit: str = '') -> bool:
     rest = re.sub(r'^(\s*(\([^)]*\)|\[[^\]]*\]))+\s*(?=\S)', '', release or '')
     if _find(normalize(rest), normalize(artist)) >= 0:
         release = rest
-    words, a, b = normalize(release), normalize(artist), normalize(album)
+    words, a, b = _joined(normalize(release)), _joined(normalize(artist)), _joined(normalize(_NOISE.sub('', album or '')))
     if not a or not b or _VIDEO.search(' '.join(words)):
         return False
     if a[0] == 'the' and len(a) > 1 and _find_artist(words, a)[0] < 0:
@@ -106,7 +126,7 @@ def matches(release: str, artist: str, album: str, credit: str = '') -> bool:
         return False
     catalog = False
     for w in words[i + len(b):]:  # "Ghosts V" is not "Ghosts"
-        if _MARK.match(w) or w in ('feat', 'ft', 'featuring'):  # "Song (feat. X) - Single-FLAC": guests follow
+        if _MARK.match(w) or w in GUEST_WORDS:  # "Song (feat. X) - Single-FLAC", "Home with X Ambassadors": guests follow
             return True
         # "756792112-2", "B01N308TZ9"
         catalog = catalog or bool(re.fullmatch(r'\d{5,}|(?=.*\d.*\d)(?=.*[a-z])[a-z0-9]{8,}', w))

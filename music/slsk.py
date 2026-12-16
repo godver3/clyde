@@ -9,7 +9,6 @@ works, its torrents are tried. slskd is meant to run behind the VPN (gluetun), l
 import json
 import logging
 import os
-import re
 import time
 import uuid
 from typing import List, Optional
@@ -106,21 +105,12 @@ def _quality(f: dict) -> str:
     return 'mp3'
 
 
-CONNECTORS = {'x', 'vs', 'versus', 'and', 'with', 'feat', 'ft', 'featuring'}  # "Zombie x O Fortuna" = "Zombie vs O Fortuna"
-# Parts of a title nobody files under: "(feat. X)", "(from DreamWorks Animation's "TROLLS")", "(Mixed)", "[Explicit]".
-_NOISE = re.compile(r'\s*[\(\[][^)\]]*\b(feat|ft|featuring|with|from|explicit|clean|mixed|official|remaster(ed)?)\b[^)\]]*[\)\]]', re.I)
+CONNECTORS = match.CONNECTORS | match.GUEST_WORDS
+song_words = match.song_words
 
 
 def _words(text: str) -> set:
     return {w for w in match.normalize(text) if w not in CONNECTORS}
-
-
-def song_words(title: str) -> List[str]:
-    """The words a file of this song is named with: guests and notes dropped, a remix's name kept
-    ("Water Verve (Mixed) - DJ Quicksilver Remix" -> water verve dj quicksilver remix)."""
-    t = _NOISE.sub('', title or '')
-    t = re.sub(r'\s+(feat\.?|ft\.?|featuring)\s.*$', '', t, flags=re.I)
-    return [w for w in match.normalize(t) if w not in CONNECTORS] or match.core(title)
 
 
 def song_queries(artist: str, title: str) -> List[tuple]:
