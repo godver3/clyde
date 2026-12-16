@@ -240,6 +240,15 @@ def test_qbit_client_logs_in_again_when_the_session_expires(monkeypatch):
     assert c.session.headers['Referer'] == 'http://q'
 
 
+def test_share_limits_send_what_qbittorrent_5_requires(monkeypatch):
+    c = qbit.Client('http://q', 'u', 'p')
+    c._logged_in = True
+    sent = []
+    monkeypatch.setattr(c.session, 'request', lambda m, url, **k: sent.append(k['data']) or FakeResponse())
+    c.share_limits(H, 1.0, 10080)
+    assert sent[0]['shareLimitAction'] == 'Stop' and 'shareLimitsMode' in sent[0] and sent[0]['seedingTimeLimit'] == 10080
+
+
 def test_qbit_5_answers_a_login_with_204(monkeypatch):
     c = qbit.Client('http://q', 'u', 'p')
     monkeypatch.setattr(c.session, 'post', lambda url, **k: FakeResponse(204, ''))

@@ -55,7 +55,9 @@ def _schema(conn: sqlite3.Connection) -> None:
         if name not in album_cols:
             conn.execute(f'ALTER TABLE albums ADD COLUMN {name} {kind}')
     conn.execute('CREATE TABLE IF NOT EXISTS seerr_requests (source TEXT, request_id TEXT, PRIMARY KEY (source, request_id))')
-    conn.execute('CREATE TABLE IF NOT EXISTS listings (hash TEXT PRIMARY KEY, paths TEXT)')  # audio files of torrents looked into
+    conn.execute('CREATE TABLE IF NOT EXISTS listings (hash TEXT PRIMARY KEY, paths TEXT)')
+    # MusicBrainz album details (catalog.details), kept over restarts: each one costs two slow MusicBrainz calls.
+    conn.execute('CREATE TABLE IF NOT EXISTS details (mbid TEXT PRIMARY KEY, at REAL, data TEXT)')  # audio files of torrents looked into
     # Not wanted: releases the mount failed for good (articles gone, encrypted, no audio). Never tried again.
     conn.execute('CREATE TABLE IF NOT EXISTS dead_releases (key TEXT PRIMARY KEY, name TEXT, why TEXT, at REAL)')
     # Releases (or release + song) to leave out until a time: not cached, the song is not in it... Kept over restarts and retries.
@@ -154,6 +156,19 @@ def listing(info_hash: str) -> Optional[List[str]]:
 def keep_listing(info_hash: str, paths: List[str]) -> None:
     with closing(_connect()) as c, c:
         c.execute('INSERT OR REPLACE INTO listings VALUES (?, ?)', (info_hash, json.dumps(paths)))
+
+
+def kept_details(mbid: str, since: float) -> Optional[dict]:
+    if not os.path.exists(_path()):
+        return None  # no music.db: music is not used, and none is made for a lookup
+    with closing(_connect()) as c:
+        r = c.execute('SELECT data FROM details WHERE mbid=? AND at>=?', (mbid, since)).fetchone()
+    return json.loads(r['data']) if r else None
+
+
+def keep_details(mbid: str, data: dict) -> None:
+    with closing(_connect()) as c, c:
+        c.execute('INSERT OR REPLACE INTO details VALUES (?, ?, ?)', (mbid, time.time(), json.dumps(data)))
 
 
 def mark_dead(key: str, name: str, why: str) -> None:

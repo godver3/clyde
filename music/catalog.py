@@ -283,6 +283,9 @@ def new_releases() -> List[dict]:
     return _listed('new', 6 * 3600, load)
 
 
+DETAILS_FOR = 30 * 86400  # album details hardly change
+
+
 def details(mbid: str) -> dict:
     """The album, its track list, and the smallest official edition's track count."""
     def load():
@@ -299,4 +302,31 @@ def details(mbid: str) -> dict:
         editions.sort(key=lambda e: e[0])
         return {**_album(g), 'tracks': editions[0][1] if editions else [],
                 'min_tracks': min((len(t) for _, t in editions), default=0)}
-    return _cached('d:' + mbid, 86400, load)
+    def kept():  # music.db's copy (30 days), else MusicBrainz
+        from music import store
+        try:
+            hit = store.kept_details(mbid, time.time() - DETAILS_FOR)
+        except Exception:
+            hit = None
+        if hit:
+            return hit
+        value = load()
+        try:
+            store.keep_details(mbid, value)
+        except Exception as exc:
+            logger.debug('keeping the details of %s failed: %s', mbid, exc)
+        return value
+    return _cached('d:' + mbid, 86400, kept)
+
+
+def quick_details(mbid: str) -> Optional[dict]:
+    """The album's details if they are at hand (memory or music.db), without asking MusicBrainz."""
+    with _lock:
+        hit = _cache.get('d:' + mbid)
+    if hit and hit[0] > time.time():
+        return hit[1]
+    from music import store
+    try:
+        return store.kept_details(mbid, time.time() - DETAILS_FOR)
+    except Exception:
+        return None

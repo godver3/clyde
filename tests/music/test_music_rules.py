@@ -212,3 +212,38 @@ def test_music_notifications_format():
                                        {'type': 'music', 'title': 'A - S1', 'year': '', 'version': '', 'new_state': 'Collected'}],
                                       'discord')
     assert '🎵 **Avicii - Stories** (2015) [FLAC] → Collected' in out and '🎵 **A - S1** → Collected' in out
+
+
+def test_album_details_survive_a_restart(db, monkeypatch):
+    from music import catalog
+    calls = []
+    monkeypatch.setattr(catalog, '_mb', lambda path, **k: calls.append(path) or (
+        {'id': 'g1', 'title': 'B', 'artist-credit': [{'name': 'A', 'artist': {'id': 'a1'}}], 'first-release-date': '2001'}
+        if path.startswith('release-group') else {'releases': [{'status': 'Official', 'date': '2001',
+                                                               'media': [{'tracks': [{'position': 1, 'title': 'S'}]}]}]}))
+    monkeypatch.setattr(catalog, '_cache', {})
+    store.add('seed', artist='x', title='y')  # music.db exists (it is never made for a lookup alone)
+    assert catalog.details('g1')['tracks'][0]['title'] == 'S' and len(calls) == 2
+    catalog._cache.clear()  # a restart
+    assert catalog.quick_details('g1')['title'] == 'B' and catalog.details('g1')['title'] == 'B' and len(calls) == 2
+
+
+def test_library_album_opens_without_musicbrainz(db, monkeypatch):
+    from flask import Flask
+    from music import catalog
+    from routes import music_routes
+    monkeypatch.setattr(catalog, '_cache', {})
+    warmed = []
+    monkeypatch.setattr(music_routes, '_warm_details', warmed.append)
+    monkeypatch.setattr(catalog, 'details', lambda m: pytest.fail('no MusicBrainz call for a library album'))
+    mbid = '5990b23f-6412-3eaf-989c-a4831f4f95f7'
+    store.add(mbid, artist='Nine Inch Nails', title='The Slip', year='2008')
+    store.update(mbid, tracks=[{'title': '999,999', 'n': 1}])
+    app = Flask(__name__)
+    with app.test_request_context(f'/music/api/album?mbid={mbid}'):
+        resp = music_routes.album.__wrapped__() if hasattr(music_routes.album, '__wrapped__') else music_routes.album()
+    d = resp.get_json()
+    assert d['success'] and d['album']['title'] == 'The Slip' and d['album']['tracks'][0]['title'] == '999,999'
+    import time as _t
+    _t.sleep(0.2)
+    assert warmed == [mbid]

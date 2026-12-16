@@ -134,10 +134,22 @@ def album():
             return jsonify({'success': True, 'album': mine, 'mine': mine})
         if not catalog.MBID.match(mbid):
             return _fail('bad id')
-        info = catalog.details(mbid)
+        info = catalog.quick_details(mbid)
+        if not info and mine and mine.get('tracks'):
+            # In the library with its track list: shown at once; MusicBrainz's details load for next time.
+            threading.Thread(target=_warm_details, args=(mbid,), daemon=True, name='music-details').start()
+            return jsonify({'success': True, 'album': {**mine, 'artist_mbid': ''}, 'mine': mine})
+        info = info or catalog.details(mbid)
         return jsonify({'success': True, 'album': info, 'mine': mine or worker.same_album(info['artist'], info['title'])})
     except Exception as exc:
         return _fail(f'MusicBrainz did not answer ({type(exc).__name__}).', 502)
+
+
+def _warm_details(mbid):
+    try:
+        catalog.details(mbid)
+    except Exception as exc:
+        logger.debug('details of %s: %s', mbid, type(exc).__name__)
 
 
 @music_bp.route('/api/library')

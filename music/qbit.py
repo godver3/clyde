@@ -96,8 +96,11 @@ class Client:
 
     def share_limits(self, info_hash: str, ratio: float, minutes: int) -> None:
         """ratio / minutes: -1 no limit. qBittorrent stops the torrent when one is reached."""
+        # shareLimitAction / shareLimitsMode: required since qBittorrent 5.x (Web API 2.16), ignored by older ones.
+        # Stop: the torrent stops at the limit, and local.sweep_seeding takes it out with its files kept.
         self._ok('post', 'torrents/setShareLimits', data={
-            'hashes': info_hash, 'ratioLimit': ratio, 'seedingTimeLimit': minutes, 'inactiveSeedingTimeLimit': -1})
+            'hashes': info_hash, 'ratioLimit': ratio, 'seedingTimeLimit': minutes, 'inactiveSeedingTimeLimit': -1,
+            'shareLimitAction': 'Stop', 'shareLimitsMode': 'Default'})
 
     def start(self, info_hash: str) -> None:
         r = self._call('post', 'torrents/start', data={'hashes': info_hash})  # 5.x
