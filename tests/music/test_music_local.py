@@ -262,3 +262,40 @@ def test_vpn_status(monkeypatch):
     assert qbit.vpn_status(cfg) == (False, 'the VPN is stopped')
     assert qbit.vpn_status({'vpn_url': '', 'vpn_key': ''}) == (True, '')
 
+
+
+@pytest.mark.parametrize('order,rd_on,want', [
+    ('last', True, 'rd'),        # default: Real-Debrid downloads (a debrid service) come before this machine
+    ('last', False, 'local'),
+    ('before_rd', True, 'local'),
+    ('first', True, 'local'),
+])
+def test_order_of_the_download_options(qb, monkeypatch, order, rd_on, want):
+    from music import importer
+    qb.cfg['order'] = order
+    monkeypatch.setattr(worker, 'can_download', lambda: rd_on)
+    iid = store.add_request({'artist': 'A', 'title': 'S'})
+    s = {**store.import_songs(iid)[0], 'year': '', 'cover': '', 'credit': ''}
+    assert importer._download(s)
+    assert store.downloads()[0]['via'] == want
+
+
+def test_a_failed_real_debrid_download_goes_to_qbittorrent_when_last(qb, monkeypatch):
+    iid = store.add_request({'artist': 'A', 'title': 'S'})
+    store.add('s1', artist='A', title='S', only=['S'])
+    store.update('s1', tried=['x'])
+    store.add_download('s1', iid, 0)  # via rd
+    qb.cfg['order'] = 'last'
+    worker._download_failed(store.get('s1'), store.downloads()[0], 'no torrent with enough seeders has it')
+    a, d = store.get('s1'), store.downloads()[0]
+    assert d['via'] == 'local' and a['state'] == store.DOWNLOADING and a['tried'] == []
+    worker._download_failed(store.get('s1'), d, 'no torrent with enough seeders has it')  # local failed too: the song fails
+    assert store.get('s1') is None and store.import_songs(iid, 'failed')
+
+
+def test_first_skips_cached_sources_for_albums(qb, monkeypatch):
+    qb.cfg['order'] = 'first'
+    monkeypatch.setattr(worker, 'unavailable', lambda: pytest.fail('no cached search when local is first'))
+    store.add('m1', artist='A', title='B')
+    worker._fetch('m1')
+    assert store.downloads()[0]['via'] == 'local' and store.get('m1')['state'] == store.DOWNLOADING

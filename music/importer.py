@@ -262,14 +262,15 @@ def _album_version(s: dict, base: str) -> tuple:
 
 
 def _download(s: dict) -> bool:
-    """No one has the song cached: qBittorrent on this machine downloads it (opt-in), else the debrid account
-    (worker.check_downloads finishes both)."""
+    """No one has the song cached: Real-Debrid downloads it on its servers (opt-in), and when that finds nothing,
+    qBittorrent on this machine (opt-in; Local downloads -> Order can put it before Real-Debrid downloads).
+    worker.check_downloads finishes both; a failed Real-Debrid download hands the song to qBittorrent."""
     from music import local
-    if local.can_download():
+    if local.can_download() and (local.order() != 'last' or not worker.can_download()):
         aid, _ = _song_album(s)
         local.queue(aid, s['import_id'], s['pos'])
         store.set_songs(s['import_id'], [s['pos']], 'downloading')
-        logger.info('%s - %s: not cached anywhere, queued for qBittorrent', s['artist'], s['title'])
+        logger.info('%s - %s: queued for qBittorrent', s['artist'], s['title'])
         return True
     if not worker.can_download():
         return False
@@ -309,15 +310,16 @@ def _get_album(iid: int, songs: List[dict]) -> None:
 def _get_songs(iid: int, songs: List[dict]) -> None:
     if _state(iid) != 'fetching':
         return  # paused or removed
-    why = worker.unavailable() or ('Your indexers have reached their daily limit. Press Continue tomorrow.'
-                                   if worker.out_of_quota() else '')
+    from music import local
+    why = worker.unavailable_for_local() if local.first() else worker.unavailable() or (
+        'Your indexers have reached their daily limit. Press Continue tomorrow.' if worker.out_of_quota() else '')
     if why:
         logger.info('import paused: %s', why)
         return store.set_import(iid, state='paused', error=why)
     # Matched before (an older import, or a retry): the backup then needs no new lookup, unless it was another recording.
     known = [s for s in songs if s['mbid'] and s['song'] and not s['mbid'].startswith(worker.DIRECT)
              and match.normalize(match.plain(s['song'])) == match.normalize(match.plain(s['title']))]
-    got = _direct(songs)
+    got = {} if local.first() else _direct(songs)
     for pos, found in got.items():  # before the backup runs: it can give the album its MusicBrainz id
         store.set_songs(iid, [pos], 'ready', *found)
     for s in songs:
@@ -325,6 +327,9 @@ def _get_songs(iid: int, songs: List[dict]) -> None:
             continue
         if _state(iid) != 'fetching':
             return
+        if local.first():  # Local downloads -> Order "first": no cached sources, straight to qBittorrent
+            _download(s)
+            continue
         mbid, song = _single(s)
         if mbid:
             store.set_songs(iid, [s['pos']], 'ready', mbid, song)

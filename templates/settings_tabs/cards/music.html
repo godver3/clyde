@@ -104,7 +104,16 @@
             <label for="music-local_download" class="settings-title">Download Music No One Has Cached:</label>
             <input type="checkbox" id="music-local_download" name="Music.local_download" data-section="Music" data-key="local_download"
                    {% if _music.get('local_download') %}checked{% endif %}>
-            <p class="settings-description">Off by default. Only after every cached source (usenet, Real-Debrid) has nothing: qBittorrent on your machine downloads the album, or only the song's file from a bigger torrent. The music is then in your library as real files. Tried before "Let Real-Debrid Download Uncached Songs" when both are on. Run qBittorrent behind a VPN: the example compose file (gluetun + qBittorrent) sends all of its traffic through the VPN and none without it.</p>
+            <p class="settings-description">Off by default. qBittorrent on your machine downloads the album, or only the song's file from a bigger torrent, and the music is in your library as real files. Run qBittorrent behind a VPN: the example compose file (gluetun + qBittorrent) sends all of its traffic through the VPN and none without it.</p>
+        </div>
+        <div class="settings-form-group">
+            <label for="music-local_order" class="settings-title">Use Local Downloads:</label>
+            <select id="music-local_order" name="Music.local_order" class="settings-input" data-section="Music" data-key="local_order">
+                {% for value, label in [('last', 'Last: after usenet, Real-Debrid and Real-Debrid downloads'), ('before_rd', 'Before Real-Debrid downloads (after usenet and the Real-Debrid cache)'), ('first', 'First: download everything locally')] %}
+                <option value="{{ value }}" {% if _music.get('local_order', 'last') == value %}selected{% endif %}>{{ label }}</option>
+                {% endfor %}
+            </select>
+            <p class="settings-description">Last (the default): only when nothing streams from usenet or the Real-Debrid cache, and "Let Real-Debrid Download Uncached Songs" (if on) found nothing either. First: every album and song is downloaded locally, without looking for a cached copy.</p>
         </div>
         <div class="settings-form-group">
             <label for="music-qbit_url" class="settings-title">qBittorrent Address:</label>

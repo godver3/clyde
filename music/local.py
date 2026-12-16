@@ -32,6 +32,16 @@ def can_download() -> bool:
     return cfg['on'] and bool(cfg['url'] and cfg['path']) and not worker.unavailable_for_local()
 
 
+def order() -> str:
+    """Where local downloads come (qbit.ORDERS); 'last' by default."""
+    return qbit.settings()['order']
+
+
+def first() -> bool:
+    """Local downloads before any cached source (someone who wants real files)."""
+    return order() == 'first' and can_download()
+
+
 def queue(mbid: str, import_id: Optional[int] = None, pos: Optional[int] = None) -> None:
     store.add_download(mbid, import_id, pos, via='local')
     store.update(mbid, state=store.DOWNLOADING, error='Waiting for a free download slot.')

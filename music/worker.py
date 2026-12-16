@@ -474,6 +474,10 @@ def _drop(mount, job: str) -> None:
 
 def _fetch(mbid: str) -> None:
     album, cfg, mount = store.get(mbid), settings(), mounts.get()
+    from music import local
+    if not album['only'] and not album['job_id'] and local.first():  # Local downloads -> Order "first"
+        logger.info('%s - %s: queued for qBittorrent (local downloads first)', album['artist'], album['title'])
+        return local.queue(mbid)
     why = unavailable()
     if why:
         return retry.fail_album(mbid, why, counts=False)  # not searched: uses no wake
@@ -546,7 +550,6 @@ def _fetch(mbid: str) -> None:
     if old:  # keep what was there
         return store.update(mbid, state=store.READY, job_id=old, release_name=album['release_name'], only=album['before'],
                             quality=album['quality'], error='No release found for the addition.')
-    from music import local
     if not album['only'] and local.can_download():  # nothing cached: qBittorrent downloads the album (opt-in)
         logger.info('%s - %s: nothing cached, queued for qBittorrent', album['artist'], album['title'])
         return local.queue(mbid)
@@ -806,6 +809,13 @@ def _download_done(album: dict, d: dict) -> None:
 
 def _download_failed(album: dict, d: dict, why: str) -> None:
     logger.info('%s - %s: %s', album['artist'], album['only'][0], why)
+    from music import local
+    if d.get('via', 'rd') == 'rd' and local.order() == 'last' and local.can_download():
+        # Real-Debrid had nothing: qBittorrent on this machine is next (a fresh list of torrents to try).
+        store.update(album['mbid'], tried=[], job_id='', release_name='')
+        local.queue(album['mbid'], d['import_id'], d['pos'])
+        logger.info('%s - %s: Real-Debrid could not download it, queued for qBittorrent', album['artist'], album['only'][0])
+        return
     retry.fail_songs(d['import_id'], [d['pos']])
     store.delete(album['mbid'])  # the import's list has the missing song; no failed albums in the library
 
