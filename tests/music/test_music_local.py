@@ -333,3 +333,19 @@ def test_queue_view_for_the_queue_page(db):
     assert [(i['name'], i['status']) for i in v['items']] == [
         ('A - Album One', 'Searching'), ('B - Two', 'Downloading on qBittorrent 42%'), ('C - Three', 'Sleeping')]
     assert v['blacklisted'] == 1 and v['waiting'] == 1
+
+
+def test_a_torrent_no_tracker_seeds_is_dropped_after_five_minutes(qb, monkeypatch):
+    monkeypatch.setattr(local, '_candidates', lambda album, cfg: [{'name': 'A-B-FLAC', 'key': 'k1', 'quality': 'flac', 'seeders': 9}])
+    _album()
+    local.check(store.downloads())
+    qb.torrents_[H].update(num_complete=0, num_seeds=0)
+    local.check(store.downloads())
+    assert qb.deleted == []  # just added: its trackers may not have answered yet
+    store.update_download('m1', started=time.time() - local.NO_SEEDERS_WAIT - 1)
+    qb.torrents_[H]['num_complete'] = 1  # one seeder somewhere: it waits
+    local.check(store.downloads())
+    assert qb.deleted == []
+    qb.torrents_[H]['num_complete'] = 0
+    local.check(store.downloads())
+    assert qb.deleted == [(H, True)]

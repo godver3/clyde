@@ -22,6 +22,7 @@ AT_ONCE = 3
 TRIES = 4  # torrents tried per album or song
 STALLED = 6 * 3600  # no progress for this long: the next torrent
 METADATA_WAIT = 30 * 60  # no file list after this long (no peers): the next torrent
+NO_SEEDERS_WAIT = 5 * 60  # ...or after this long when its trackers report no seeder
 SEEDERS = 3
 
 
@@ -176,6 +177,9 @@ def _move_on(qb, cfg: dict, album: dict, d: dict) -> None:
         if not files:
             if now - d['started'] > METADATA_WAIT:
                 return _next(qb, album, d, 'no file list (no peers)')
+            # The trackers know of no seeder at all (Jackett's seeder counts are often old): the next torrent.
+            if now - d['started'] > NO_SEEDERS_WAIT and not info.get('num_complete') and not info.get('num_seeds'):
+                return _next(qb, album, d, 'its trackers know of no seeder')
             return
         store.keep_listing(h, [f['name'] for f in files])  # a pack is looked into once
         keep = _wanted_files(album, files)
