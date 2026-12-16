@@ -162,6 +162,17 @@ def verify_media_file(file_data: Dict[str, Any], media_library: Dict[str, List[D
         logger.error(f"Error verifying file in media server: {str(e)}", exc_info=True)
         return False
 
+def _full_scan_for(path: str) -> bool:
+    """A full scan of the Plex library that holds path (utilities.plex_functions.scan_whole_section)."""
+    try:
+        from utilities.plex_functions.scan_cleanup import _file_management_plex, scan_whole_section
+        plex = _file_management_plex()
+        return bool(plex and scan_whole_section(plex, os.path.dirname(path)))
+    except Exception as e:
+        logger.warning(f"Full Plex library scan for {os.path.basename(path)} failed: {e}")
+        return False
+
+
 def run_media_verification_scan(max_files: int = 500, recent_only: bool = False, max_attempts: int = 10) -> Tuple[int, int]:
     """
     Run a verification scan to check if symlinked files are in the configured media server (Plex or Jellyfin/Emby).
@@ -541,8 +552,11 @@ def _run_plex_verification_scan(max_files: int, recent_only: bool, max_attempts:
                 # Prepare item data for plex_update_item
                 item_for_update = {'full_path': file_data['full_path'], 'title': file_data['title']}
 
-                # Attempt the Plex update using the imported function
-                update_result = plex_update_item(item_for_update)
+                # From the 2nd failure the folder scan has been ignored once already: Plex then gets a full scan of
+                # the library (Symlinked/Local only, at most hourly per library), which finds what the folder scans don't.
+                update_result = current_attempts >= 2 and _full_scan_for(file_data['full_path'])
+                if not update_result:
+                    update_result = plex_update_item(item_for_update)
                 if update_result:
                     logger.info(f"Successfully triggered Plex directory scan potentially including: {base_filename}")
                 else:

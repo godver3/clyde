@@ -30,6 +30,39 @@ def _file_management_plex():
         return None
     return plexapi.server.PlexServer(plex_url, plex_token, timeout=30)
 
+WHOLE_SCAN_EVERY = 3600  # a full library scan at most once an hour per library
+_whole_scans = {}  # section key -> when Clyde last asked for a full scan of it
+
+
+def scan_whole_section(plex, path):
+    """Ask Plex for a full scan of the library that holds path. Returns the library's title, '' when none (or not
+    Symlinked/Local mode).
+
+    Plex sometimes ignores a folder scan: a Replace of Clayface (Symlinked/Local) got 11 folder scans over 16 hours
+    and stayed missing, while "Scan Library Files" found it at once. Only in Symlinked/Local mode: there a library
+    holds links, and a full scan is cheap. In Plex (Direct Mount) mode it would walk the whole mount.
+    """
+    if get_setting('File Management', 'file_collection_management') != 'Symlinked/Local':
+        return ''
+    path = os.path.abspath(os.path.normpath(path))
+    for section in plex.library.sections():
+        locations = [os.path.abspath(os.path.normpath(loc)) for loc in (getattr(section, 'locations', None) or [])]
+        if not any((path + '/').startswith(loc.rstrip('/') + '/') for loc in locations):
+            continue
+        key = str(section.key)
+        if time.time() - _whole_scans.get(key, float('-inf')) < WHOLE_SCAN_EVERY:
+            logger.info(f"[PLEX_FULL_SCAN] {section.title} was fully scanned under an hour ago; not again for {path}")
+            return section.title
+        _whole_scans[key] = time.time()
+        try:
+            section.update()  # no path: the whole library
+            logger.info(f"[PLEX_FULL_SCAN] Plex ignored the folder scan of {path}; asked for a full scan of {section.title}")
+        except Exception as e:
+            logger.warning(f"[PLEX_FULL_SCAN] Full scan of {section.title} failed: {e}")
+        return section.title
+    return ''
+
+
 def _wait_for_plex_file(plex, item_title, item_path, episode_title, timeout, interval):
     """Poll until Plex has item_path under item_title; returns (owner, media) or (None, None)."""
     deadline = time.time() + timeout
@@ -68,6 +101,9 @@ def remove_replaced_plex_media_after_scan(item_title, new_path, old_paths, episo
             return False
 
         owner, _ = _wait_for_plex_file(plex, item_title, new_path, episode_title, timeout, interval)
+        if owner is None and scan_whole_section(plex, os.path.dirname(new_path)):
+            # The folder scan was ignored: a full scan of the library, then one more wait.
+            owner, _ = _wait_for_plex_file(plex, item_title, new_path, episode_title, timeout, interval)
         if owner is None:
             logger.warning(f"[REPLACE_PLEX] Plex hadn't picked up {os.path.basename(new_path)} after {timeout}s; "
                            f"leaving the replaced version(s) of {item_title} in Plex so the item isn't removed")
