@@ -250,6 +250,7 @@
     function close() { $('mu-modal').hidden = true; openId = ''; }
 
     // ---- Search releases: the ranked list the automatic search would try, and a pick by hand ----
+    const CHECK_FIRST = 8;  // torrents checked against the debrid service on their own; the rest on a click
     const size = b => !b ? '' : b >= 1e9 ? (b / 1e9).toFixed(1) + ' GB' : Math.round(b / 1e6) + ' MB';
     async function releases(al, song) {
         const box = $('mu-box'), mark = openId = al.mbid;
@@ -262,8 +263,11 @@
         if (openId !== mark) return;
         if (!d.success) { box.replaceChildren(head, el('p', '', d.error)); return; }
         if (!d.releases.length) { box.replaceChildren(head, el('p', 'mu-muted', 'Nothing matches on your indexers.')); return; }
-        const note = el('p', 'mu-muted', 'In the order Clyde would try them. Usenet and cached torrents stream'
-            + (d.local ? '; a torrent no one has cached is downloaded by qBittorrent.' : '; a torrent no one has cached can\'t be used (local downloads are off).'));
+        const note = el('p', 'mu-muted', 'In the order Clyde would try them. Usenet and torrents cached on '
+            + (d.debrid || 'your debrid service') + ' stream'
+            + (d.local ? '; a torrent no one has cached is downloaded by qBittorrent.' : '; a torrent no one has cached can\'t be used (local downloads are off).')
+            + (d.debrid ? ' The first torrents are checked against ' + d.debrid + ' as you look.' : ''));
+        const checks = [];
         const list = el('ol', 'mu-tracks mu-rels');
         d.releases.forEach((r, i) => {
             const li = el('li'), t = el('span', 't');
@@ -283,8 +287,28 @@
             };
             li.append(el('span', 'mu-muted', i + 1), q, t, use);
             list.append(li);
+            if (r.source === 'torrent' && d.debrid) {
+                const status = el('div', 'mu-muted', checks.length < CHECK_FIRST ? 'Checking ' + d.debrid + '…' : '');
+                t.append(status);
+                const check = async () => {
+                    status.textContent = 'Checking ' + d.debrid + '…';
+                    const c = await api('release-cached', { release: r, artist: d.artist, song });
+                    if (openId !== mark) return;
+                    status.replaceChildren();
+                    if (c.success && c.cached === true) status.append(el('span', 'mu-cached', 'Cached on ' + c.service));
+                    else if (c.success && c.cached === false) status.textContent = 'Not cached' + (d.local ? ' · qBittorrent downloads it' : '');
+                    else status.textContent = 'Cache unknown (' + d.debrid + ' busy)';
+                };
+                if (checks.length < CHECK_FIRST) checks.push(check);
+                else {
+                    const b = el('button', 'mu-btn sec', 'Check ' + d.debrid);
+                    b.onclick = () => { b.remove(); check(); };
+                    status.append(b);
+                }
+            }
         });
         box.replaceChildren(head, note, list);
+        for (const check of checks) await check();  // one at a time: the service's request limit is shared
     }
     async function open(a) {
         const box = $('mu-box'), first = $('mu-modal').hidden;

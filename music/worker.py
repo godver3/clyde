@@ -602,6 +602,48 @@ def _local_on() -> bool:
     return local.can_download()
 
 
+_cache_known: dict = {}  # torrent hash (+ song) -> (cached on the debrid service?, when it was checked)
+CACHE_KNOWN_FOR = 6 * 3600
+
+
+def debrid_name() -> str:
+    p = _debrid()
+    return getattr(p, 'PROVIDER_NAME', '') or (type(p).__name__.replace('Provider', '') if p else '')
+
+
+def release_cached(r: dict, artist: str = '', song: str = '') -> Optional[bool]:
+    """Whether the debrid service has this torrent's audio (the song's file, for a song) cached; None when it
+    can't be told (no debrid service, no hash, the service is busy). Checked the way the automatic search does: the
+    torrent is added for its audio and removed again. Remembered CACHE_KNOWN_FOR."""
+    p = _debrid()
+    if not p or 'magnet' not in r:
+        return None
+    magnet = _magnet(r)
+    h = _hash({**r, 'magnet': magnet})
+    if not h:
+        return None
+    key = h + (song or '')
+    hit = _cache_known.get(key)
+    if hit and time.time() - hit[1] < CACHE_KNOWN_FOR:
+        return hit[0]
+    wanted = (lambda paths: match.song_files(paths, artist, song)[:1]) if song else None
+    with _add_lock:
+        time.sleep(max(0, _last_add[0] + ADD_EVERY - time.time()))
+        _last_add[0] = time.time()
+    try:
+        tid = _patiently(lambda: p.add_music(magnet, lambda t: None, wanted))
+    except Exception as exc:
+        logger.info('%s: cache check failed (%s)', r.get('name'), type(exc).__name__)
+        return None
+    if tid:
+        try:
+            p.remove_torrent(tid, 'Music: cache check')
+        except Exception as exc:
+            logger.debug('removing the cache-check torrent %s failed: %s', tid, exc)
+    _cache_known[key] = (bool(tid), time.time())
+    return bool(tid)
+
+
 def use_release(mbid: str, r: dict) -> None:
     """Fetch the album (or its songs in `only`) from the release picked by hand, in the background. Streams when the
     mount can have it (usenet, or a torrent the debrid service has cached); a torrent no one has cached goes to
@@ -621,7 +663,9 @@ def _use_release(mbid: str, r: dict) -> None:
         store.update(mbid, state=store.WORKING, error='', wakes=0, next_try=0, blacklisted=0)
         logger.info('%s - %s: release picked by hand: %s (%s)', album['artist'], album['title'], name, r.get('indexer', ''))
         info = {'tracks': album['tracks'], 'min_tracks': 1 if album['only'] else max(1, int(len(album['tracks'] or []) * 0.9))}
-        if mount and ('magnet' not in r or _debrid()):
+        known = _cache_known.get(_hash({**r, 'magnet': r.get('magnet') or ''}) + (album['only'][0] if len(album['only']) == 1 else ''))
+        uncached = bool(known) and known[0] is False and time.time() - known[1] < CACHE_KNOWN_FOR
+        if mount and ('magnet' not in r or _debrid()) and not (uncached and local.can_download()):
             job = _submit(mount, mbid, r)
             if job:
                 store.update(mbid, release_name=name, quality=r.get('quality') or '')

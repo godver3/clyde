@@ -407,3 +407,37 @@ def test_use_release_endpoint_checks_the_release(db, monkeypatch):
     assert not post({'mbid': mbid, 'release': {'name': 'x', 'key': 'k', 'source': 'torrent', 'magnet': 'javascript:1'}})['success']
     assert post({'mbid': mbid, 'release': {'name': 'x', 'key': 'k', 'source': 'usenet', 'url': 'https://n/get/1', 'extra': 1}})['success']
     assert used[-1] == (mbid, {'name': 'x', 'url': 'https://n/get/1', 'key': 'k'})
+
+
+def test_cache_check_for_the_release_list(db, monkeypatch):
+    class P:
+        PROVIDER_NAME = 'TorBox'
+        added, removed = [], []
+
+        def add_music(self, magnet, on_added, wanted=None):
+            self.added.append((magnet, wanted is not None))
+            return 't1' if 'a' * 40 in magnet else None
+
+        def remove_torrent(self, tid, reason=None):
+            self.removed.append(tid)
+    p = P()
+    monkeypatch.setattr(worker, '_debrid', lambda: p)
+    monkeypatch.setattr(worker, '_cache_known', {})
+    monkeypatch.setattr(worker, 'ADD_EVERY', 0)
+    cached = {'name': 'x', 'magnet': 'magnet:?xt=urn:btih:' + 'a' * 40, 'key': 'k1'}
+    assert worker.debrid_name() == 'TorBox'
+    assert worker.release_cached(cached) is True and p.removed == ['t1']  # checked, then taken off the account
+    assert worker.release_cached(cached) is True and len(p.added) == 1  # remembered
+    assert worker.release_cached({'name': 'y', 'magnet': 'magnet:?xt=urn:btih:' + 'b' * 40, 'key': 'k2'}, 'A', 'Song') is False
+    assert p.added[-1][1] is True  # a song: only its file counts
+    assert worker.release_cached({'name': 'u', 'url': 'http://n/1', 'key': 'k3'}) is None  # usenet: not a debrid question
+
+
+def test_use_skips_the_debrid_service_for_a_torrent_known_uncached(qb, monkeypatch):
+    store.add('m1', artist='A', title='B')
+    monkeypatch.setattr(worker.mounts, 'get', lambda: object())
+    monkeypatch.setattr(worker, '_debrid', lambda: object())
+    monkeypatch.setattr(worker, '_submit', lambda *a: pytest.fail('known uncached: straight to qBittorrent'))
+    monkeypatch.setattr(worker, '_cache_known', {H: (False, time.time())})
+    worker._use_release('m1', {'name': 'A - B', 'key': 'k', 'magnet': f'magnet:?xt=urn:btih:{H}'})
+    assert store.downloads()[0]['via'] == 'local'

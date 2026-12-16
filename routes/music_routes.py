@@ -176,7 +176,21 @@ def releases():
     found = worker.search_releases(album, song)
     keep = ('name', 'indexer', 'quality', 'bytes', 'seeders', 'source', 'key', 'url', 'magnet', 'link', 'hash', 'dead', 'not_wanted')
     return jsonify({'success': True, 'releases': [{k: r[k] for k in keep if k in r} for r in found],
-                    'local': _local_on(), 'debrid': bool(worker._debrid())})
+                    'local': _local_on(), 'debrid': worker.debrid_name(), 'artist': album['artist']})
+
+
+@music_bp.route('/api/release-cached', methods=['POST'])
+@admin_required
+def release_cached():
+    """Search releases: is this torrent cached on the debrid service? {cached: true|false|null, service}"""
+    data = request.get_json(silent=True) or {}
+    r = data.get('release') or {}
+    magnet = str(r.get('magnet') or '')
+    if not isinstance(r, dict) or not (magnet.startswith('magnet:') or str(r.get('link') or '').startswith(('http://', 'https://'))):
+        return _fail('bad release')
+    r = {**{k: r[k] for k in ('name', 'link', 'hash', 'key') if k in r}, 'magnet': magnet}
+    cached = worker.release_cached(r, str(data.get('artist') or ''), str(data.get('song') or ''))
+    return jsonify({'success': True, 'cached': cached, 'service': worker.debrid_name()})
 
 
 def _local_on() -> bool:
