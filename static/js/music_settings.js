@@ -1,11 +1,15 @@
+// Settings -> Music (templates/settings_tabs/cards/music.html): fills the Plex and Jellyfin library lists and the
+// folder suggestions, and runs the SeerrNG key buttons. The rest is saved by Save Settings.
 (function () {
     'use strict';
     const $ = id => document.getElementById(id);
+    if (!$('music-plex_library')) return;
     async function api(path, body) {
         try {
-            return await (await fetch('/music/api/' + path, body ? {
+            const r = await fetch('/music/api/' + path, body ? {
                 method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body)
-            } : {})).json();
+            } : {});
+            return await r.json();
         } catch (e) { return { success: false, error: 'Clyde did not answer.' }; }
     }
     function option(value, text) {
@@ -13,48 +17,36 @@
         o.value = value; o.textContent = text;
         return o;
     }
-    async function load() {
-        const d = await api('library');
-        if (!d.success) return;
-        const s = d.settings;
-        $('ms-path').value = s.library_path; $('ms-quality').value = s.quality; $('ms-source').value = s.source; $('ms-fallback').checked = s.fallback; $('ms-download').checked = s.download; $('ms-knaben').checked = s.knaben;
-        $('ms-warn').textContent = d.unavailable; $('ms-warn').hidden = !d.unavailable;
-        // Until Plex answers, keep the linked library selected: saving must not unlink it.
-        if (s.plex_library) { $('ms-plex').replaceChildren(option('', 'Not linked'), option(s.plex_library, 'Linked library')); $('ms-plex').value = s.plex_library; }
-        const j = await api('jellyfin-libraries');
-        $('ms-jelly-row').hidden = j.success && !j.enabled && !s.jellyfin_library;
-        $('ms-jelly').replaceChildren(option('', 'Not linked'), ...(j.libraries || []).map(l => option(l.key, l.title)),
-            ...(j.success ? [option('new', 'Create a new Music library')] : s.jellyfin_library ? [option(s.jellyfin_library, 'Linked library')] : []));
-        $('ms-jelly').value = [...$('ms-jelly').options].some(o => o.value === s.jellyfin_library) ? s.jellyfin_library : '';
+    // Until the server answers, the linked library stays selected (the template renders it): saving must not unlink it.
+    async function loadPlex() {
+        const select = $('music-plex_library'), linked = select.value;
         const p = await api('plex-libraries');
-        if (!p.success) { $('ms-hint').textContent = p.error; return; }
-        $('ms-plex').replaceChildren(option('', 'Not linked'), ...p.libraries.map(l => option(l.key, l.title + ' (' + p.server + ')')), option('new', 'Create a new Music library'));
-        $('ms-plex').value = p.libraries.some(l => l.key === s.plex_library) ? s.plex_library : '';
-        $('ms-folders').replaceChildren(...p.libraries.flatMap(l => l.folders).map(f => option(f, f)));
-        $('ms-plex').onchange = () => {  // the library's own folder is the natural choice
-            const l = p.libraries.find(x => x.key === $('ms-plex').value);
-            if (l && !l.folders.includes($('ms-path').value)) $('ms-path').value = l.folders[0] || '';
-        };
+        if (!p.success) { $('music-plex-hint').textContent = p.error; return; }
+        select.replaceChildren(option('', 'Not linked'), ...p.libraries.map(l => option(l.key, l.title + ' (' + p.server + ')')),
+            option('new', 'Create a new Music library'));
+        select.value = p.libraries.some(l => l.key === linked) ? linked : '';
+        $('music-folders').replaceChildren(...p.libraries.flatMap(l => l.folders).map(f => option(f, f)));
+        select.addEventListener('change', () => {  // the library's own folder is the natural choice
+            const l = p.libraries.find(x => x.key === select.value);
+            if (l && !l.folders.includes($('music-library_path').value)) $('music-library_path').value = l.folders[0] || '';
+        });
     }
-    $('ms-form').onsubmit = async e => {
-        e.preventDefault();
-        const b = e.target.querySelector('button');
-        b.disabled = true;
-        const r = await api('settings', { library_path: $('ms-path').value, quality: $('ms-quality').value, source: $('ms-source').value,
-            fallback: $('ms-fallback').checked, download: $('ms-download').checked, knaben: $('ms-knaben').checked, plex_library: $('ms-plex').value, jellyfin_library: $('ms-jelly').value });
-        b.disabled = false;
-        if (!r.success) { alert(r.error); return; }
-        b.textContent = 'Saved';
-        setTimeout(() => { b.textContent = 'Save'; }, 2000);
-        load();
-    };
+    async function loadJellyfin() {
+        const select = $('music-jellyfin_library'), linked = select.value;
+        const j = await api('jellyfin-libraries');
+        $('music-jellyfin-row').hidden = j.success && !j.enabled && !linked;
+        if (!j.success) return;
+        select.replaceChildren(option('', 'Not linked'), ...(j.libraries || []).map(l => option(l.key, l.title)),
+            option('new', 'Create a new Music library'));
+        select.value = [...select.options].some(o => o.value === linked) ? linked : '';
+    }
     async function key(body) {
         const r = await api('lidarr-key', body);
-        if (r.success) $('ms-key').value = r.key; else alert(r.error);
+        if (r.success) $('music-lidarr-key').value = r.key; else alert(r.error);
     }
-    $('ms-host').textContent = location.host;
-    $('ms-key-new').onclick = () => { if (!$('ms-key').value || confirm('The old key stops working.')) key({ on: true }); };
-    $('ms-key-off').onclick = () => key({ on: false });
-    key();
-    load();
+    $('music-host').textContent = location.host;
+    $('music-lidarr-new').onclick = () => { if (!$('music-lidarr-key').value || confirm('The old key stops working.')) key({ on: true }); };
+    $('music-lidarr-off').onclick = () => key({ on: false });
+    loadPlex();
+    loadJellyfin();
 })();

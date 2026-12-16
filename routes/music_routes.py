@@ -1,26 +1,28 @@
 """Music page: discover and library. Playback is left to Plex / Plexamp."""
 
-import gzip
 import logging
 import os
 import secrets
 import threading
 import time
-import uuid
 
 from flask import Blueprint, abort, jsonify, render_template, request
 
-from music import catalog, importer, jellyfin, store, worker
+from music import catalog, importer, jellyfin, retry, store, worker
 from routes.models import admin_required
 from utilities.settings import get_setting, set_setting
 
 music_bp = Blueprint('music', __name__)
-logger = logging.getLogger('music.page')  # music.log
+logger = logging.getLogger('music.page')
+
+
+# Settings -> Music fills its library lists and the SeerrNG key from these, also while Music is off.
+_SETTINGS_ENDPOINTS = {'music.plex_libraries', 'music.jellyfin_libraries', 'music.lidarr_key'}
 
 
 @music_bp.before_request
 def _only_when_enabled():
-    if not worker.enabled():
+    if not worker.enabled() and request.endpoint not in _SETTINGS_ENDPOINTS:
         abort(404)
 
 
@@ -89,71 +91,6 @@ def artists():
 @admin_required
 def import_page():
     return render_template('music_import.html')
-
-
-@music_bp.route('/settings')
-@admin_required
-def settings_page():
-    return render_template('music_settings.html')
-
-
-@music_bp.route('/logs')
-@admin_required
-def logs_page():
-    return render_template('music_logs.html')
-
-
-def _log_lines(count: int, level: str = 'ALL') -> list:
-    """The newest lines of music.log and its rotated copies, oldest first."""
-    path = os.path.join(os.environ.get('USER_LOGS', '/user/logs'), 'music.log')
-    out = []
-    for p in (path, f'{path}.1', f'{path}.2'):
-        if len(out) >= count or not os.path.exists(p):
-            break
-        with open(p, encoding='utf-8', errors='replace') as f:
-            out = [x.rstrip('\n') for x in f if x.strip() and (level == 'ALL' or f'| {level} |' in x)] + out
-    return out[-count:]
-
-
-@music_bp.route('/api/logs')
-@admin_required
-def logs():
-    """music.log in the shape logs_page.js polls (like the mount log)."""
-    lines = _log_lines(max(1, min(request.args.get('lines', 1000, type=int), 10000)), request.args.get('level', 'all').upper())
-    resp = jsonify({'success': True, 'lines': lines, 'total': len(lines)})
-    resp.headers['Cache-Control'] = 'no-store'
-    return resp
-
-
-@music_bp.route('/api/logs/share', methods=['POST'])
-@admin_required
-def share_logs():
-    """Upload music.log; the Logs page's status endpoint reports on the task."""
-    from routes.log_viewer_routes import upload_tasks
-    task_id = str(uuid.uuid4())
-    upload_tasks[task_id] = {'status': 'collecting', 'progress': 10, 'url': None, 'error': None,
-                             'message': 'Collecting music logs...', 'timestamp': time.time()}
-    threading.Thread(target=_upload_log, args=(task_id,), daemon=True).start()
-    return jsonify({'success': True, 'task_id': task_id, 'message': 'Music log upload started in background'})
-
-
-def _upload_log(task_id):
-    from routes.log_viewer_routes import upload_tasks, upload_to_paste_cnet
-    from utilities.log_redaction import scrub
-    task = upload_tasks[task_id]
-    try:
-        lines = [scrub(x) for x in _log_lines(200000)]
-        if not lines:
-            raise ValueError('nothing logged yet')
-        task.update({'status': 'uploading_to_pastebin', 'progress': 50, 'message': 'Uploading music logs...'})
-        url = upload_to_paste_cnet(gzip.compress('\n'.join(lines).encode('utf-8')), task_id, filename='music.log.gz')
-        if not url:
-            raise ValueError('paste.c-net.org returned no link')
-        task.update({'status': 'completed', 'progress': 100, 'url': url, 'message': 'Music logs uploaded'})
-    except Exception as exc:
-        logger.warning('sharing the log failed: %s', exc)
-        task.update({'status': 'failed', 'error': f'Music log upload failed: {exc}', 'message': 'Failed: music log upload error.'})
-    task['timestamp'] = time.time()
 
 
 @music_bp.route('/api/discover/<row>')
@@ -256,7 +193,7 @@ def request_album():
             only = []
         worker._useless.clear()  # asked for by hand: nothing is skipped
         # A release that is already on the mount is linked again, not fetched again.
-        store.update(mbid, only=only, before=mine['only'], state=store.WANTED, error='', tried=[])
+        store.update(mbid, only=only, before=mine['only'], state=store.WANTED, error='', tried=[], wakes=0, next_try=0, blacklisted=0)
     asked = store.get(mbid)
     logger.info('requested: %s - %s%s', asked['artist'], asked['title'], f' (song: {song})' if song else '')
     worker.start(mbid)
@@ -318,50 +255,6 @@ def lidarr_key():
     return jsonify({'success': True, 'key': get_setting(worker.SECTION, 'lidarr_key', '') or ''})
 
 
-@music_bp.route('/api/settings', methods=['POST'])
-@admin_required
-def save_settings():
-    data = request.get_json(silent=True) or {}
-    path = str(data.get('library_path') or '').strip().rstrip('/')
-    if path and (not os.path.isabs(path) or not os.path.isdir(path)):
-        return _fail('The folder must be a full path that exists inside the Clyde container.')
-    if data.get('quality') not in ('flac', 'hires', 'mp3'):
-        return _fail('bad quality')
-    if data.get('source') not in ('usenet', 'debrid'):
-        return _fail('bad source')
-    library = str(data.get('plex_library') or '')
-    if library:
-        if not path:
-            return _fail('Choose a music folder for the Plex library.')
-        try:
-            library = worker.link_library(library, path)
-        except ValueError as exc:
-            return _fail(str(exc))
-        except Exception as exc:
-            logger.warning('linking the Plex library failed: %s', type(exc).__name__)
-            return _fail(f'Plex refused the change ({type(exc).__name__}). Plex must see the same folder as Clyde.')
-    jelly = str(data.get('jellyfin_library') or '')
-    if jelly:
-        if not path:
-            return _fail('Choose a music folder for the Jellyfin library.')
-        try:
-            jelly = jellyfin.link_library(jelly, path)
-        except ValueError as exc:
-            return _fail(str(exc))
-        except Exception as exc:
-            logger.warning('linking the Jellyfin library failed: %s', type(exc).__name__)
-            return _fail(f'Jellyfin refused the change ({type(exc).__name__}). It must see the same folder as Clyde.')
-    set_setting(worker.SECTION, 'jellyfin_library', jelly)
-    set_setting(worker.SECTION, 'plex_library', library)
-    set_setting(worker.SECTION, 'fallback', bool(data.get('fallback', True)))
-    set_setting(worker.SECTION, 'download', bool(data.get('download', False)))
-    set_setting(worker.SECTION, 'knaben', bool(data.get('knaben', False)))
-    set_setting(worker.SECTION, 'source', data['source'])
-    set_setting(worker.SECTION, 'library_path', path)
-    set_setting(worker.SECTION, 'quality', data['quality'])
-    return jsonify({'success': True})
-
-
 # ---- Exportify imports ---------------------------------------------------------
 
 @music_bp.route('/api/imports')
@@ -402,7 +295,9 @@ def import_action(iid, action):
         if i['state'] == 'done':  # try the songs that could not be had again
             worker._useless.clear()
             for state in ('failed', 'nomatch'):
-                store.set_songs(iid, [s['pos'] for s in store.import_songs(iid, state)], 'matched')
+                positions = [s['pos'] for s in store.import_songs(iid, state)]
+                retry.reset_songs(iid, positions)  # asked for by hand: a new start, no wakes used
+                store.set_songs(iid, positions, 'matched')
         # Paused while matching: some songs were not looked up yet.
         store.set_songs(iid, [s['pos'] for s in store.import_songs(iid, 'new')], 'matched')
         store.set_import(iid, state='fetching', error='')

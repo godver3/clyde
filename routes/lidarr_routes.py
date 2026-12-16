@@ -1,5 +1,5 @@
 """A minimal Lidarr (API v1) in front of Clyde's Music library, so SeerrNG can send album requests to Clyde and
-see which albums are there. Own API key (Music -> Settings); off without one and while Music is off.
+see which albums are there. Own API key (Settings -> Music); off without one and while Music is off.
 
 Only what SeerrNG calls is answered. Quality, folders and profiles are Clyde's own settings: the profile and
 root folder lists hold one entry each.
@@ -12,7 +12,7 @@ from datetime import datetime, timezone
 
 from flask import Blueprint, jsonify, request
 
-from music import catalog, store, worker
+from music import catalog, retry, store, worker
 from utilities.settings import get_setting
 
 lidarr_bp = Blueprint('lidarr', __name__)
@@ -144,7 +144,7 @@ def _answer(method: str, parts: list):
     if what == 'command':
         if method == 'POST' and str(body.get('name')) == 'AlbumSearch':
             for album in filter(None, (_by_id(i) for i in body.get('albumIds') or [] if isinstance(i, int))):
-                if album['state'] == store.FAILED:
-                    worker.request_album(album['mbid'])
+                if album['state'] == store.FAILED:  # a search now counts as a wake; a blacklisted album waits its time
+                    retry.wake_album(album['mbid'])
         return jsonify({'id': 1, 'name': str(body.get('name') or ''), 'status': 'completed', 'state': 'completed'}), 201 if method == 'POST' else 200
     return jsonify({'message': 'NotFound'}), 404

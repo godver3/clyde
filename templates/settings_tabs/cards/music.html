@@ -1,0 +1,115 @@
+{# Settings card; rendered from templates/settings_tabs/page_music.html. Saved with Save Settings like every other
+   setting; routes/settings_routes/page.py checks the folder and links the Plex/Jellyfin library (music/config.py). #}
+{% set _music = settings.get('Music', {}) %}
+<div class="settings-section settings-card">
+    <div class="settings-section-header">
+        <svg class="expand-icon settings-toggle-icon" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7"/>
+        </svg>
+        <div class="settings-header-left">
+            <h4>Music</h4>
+        </div>
+    </div>
+    <div class="settings-section-content">
+        <div class="settings-form-group">
+            <label for="music-enabled" class="settings-title">Enable Music:</label>
+            <input type="checkbox" id="music-enabled" name="Music.enabled" data-section="Music" data-key="enabled"
+                   {% if _music.get('enabled', _music.get('library_path')) %}checked{% endif %}>
+            <p class="settings-description">Find albums and songs and add them to a Plex or Jellyfin music library. Needs the built-in mount or cli_mount. Off: the Music menu is hidden, and imports and Seerr music requests stop. Your albums stay. Reload the page after saving.</p>
+        </div>
+
+        <div class="settings-form-group">
+            <label for="music-library_path" class="settings-title">Music Folder:</label>
+            <input type="text" id="music-library_path" name="Music.library_path" class="settings-input" list="music-folders"
+                   data-section="Music" data-key="library_path" placeholder="/mnt/symlinked/Music"
+                   value="{{ _music.get('library_path', '') }}">
+            <datalist id="music-folders"></datalist>
+            <p class="settings-description">Albums are linked here as Artist/Album. Clyde and your media server must see this folder, and the mount, at the same path.</p>
+        </div>
+
+        <div class="settings-form-group">
+            <label for="music-plex_library" class="settings-title">Plex Music Library:</label>
+            <select id="music-plex_library" name="Music.plex_library" class="settings-input" data-section="Music" data-key="plex_library">
+                <option value="">Not linked</option>
+                {% if _music.get('plex_library') %}<option value="{{ _music.get('plex_library') }}" selected>Linked library</option>{% endif %}
+            </select>
+            <p class="settings-description" id="music-plex-hint">Saving adds the music folder to this library if it is not in it yet.</p>
+        </div>
+
+        <div class="settings-form-group" id="music-jellyfin-row"{% if not _music.get('jellyfin_library') %} hidden{% endif %}>
+            <label for="music-jellyfin_library" class="settings-title">Jellyfin / Emby Music Library:</label>
+            <select id="music-jellyfin_library" name="Music.jellyfin_library" class="settings-input" data-section="Music" data-key="jellyfin_library">
+                <option value="">Not linked</option>
+                {% if _music.get('jellyfin_library') %}<option value="{{ _music.get('jellyfin_library') }}" selected>Linked library</option>{% endif %}
+            </select>
+            <p class="settings-description">For Finamp and other Jellyfin music apps. Saving adds the music folder to this library too.</p>
+        </div>
+
+        <div class="settings-form-group">
+            <label for="music-quality" class="settings-title">Quality:</label>
+            <select id="music-quality" name="Music.quality" class="settings-input" data-section="Music" data-key="quality">
+                {% for value, label in [('flac', 'FLAC'), ('hires', '24-bit FLAC'), ('mp3', 'MP3')] %}
+                <option value="{{ value }}" {% if _music.get('quality', 'flac') == value %}selected{% endif %}>{{ label }}</option>
+                {% endfor %}
+            </select>
+        </div>
+
+        <div class="settings-form-group">
+            <label for="music-fallback" class="settings-title">Other Quality As Fallback:</label>
+            <input type="checkbox" id="music-fallback" name="Music.fallback" data-section="Music" data-key="fallback"
+                   {% if _music.get('fallback', True) %}checked{% endif %}>
+            <p class="settings-description">Use another quality when there is no working release in the one above.</p>
+        </div>
+
+        <div class="settings-form-group">
+            <label for="music-source" class="settings-title">Source:</label>
+            <select id="music-source" name="Music.source" class="settings-input" data-section="Music" data-key="source">
+                <option value="usenet" {% if _music.get('source', 'usenet') == 'usenet' %}selected{% endif %}>Usenet first</option>
+                <option value="debrid" {% if _music.get('source') == 'debrid' %}selected{% endif %}>Debrid first</option>
+            </select>
+            <p class="settings-description">The other one is searched when the first has nothing that works in the quality above.</p>
+        </div>
+
+        <div class="settings-form-group">
+            <label for="music-download" class="settings-title">Let Real-Debrid Download Uncached Songs:</label>
+            <input type="checkbox" id="music-download" name="Music.download" data-section="Music" data-key="download"
+                   {% if _music.get('download') %}checked{% endif %}>
+            <p class="settings-description">For a song that is in no cached release: Real-Debrid downloads it on its own servers from the torrent with the most seeders, then it streams like the rest. Only the song's file is downloaded. Up to 3 at a time; a torrent that has not finished in 6 hours is replaced by the next one.</p>
+        </div>
+
+        <div class="settings-form-group">
+            <label for="music-knaben" class="settings-title">Also Search Knaben:</label>
+            <input type="checkbox" id="music-knaben" name="Music.knaben" data-section="Music" data-key="knaben"
+                   {% if _music.get('knaben') %}checked{% endif %}>
+            <p class="settings-description">Knaben (knaben.org) searches many public trackers at once (The Pirate Bay, 1337x and others), with no account. Its results join the Jackett/Prowlarr ones and are used through Real-Debrid like them.</p>
+        </div>
+
+        <div class="settings-form-group">
+            <p class="settings-description">Music follows the same retry rules as films and shows: an album or song that is not found sleeps and is searched again up to the Wake Limit, then it is blacklisted (Queues &amp; Upgrades: Wake Limit, Sleep Duration, Blacklist Duration; Debug: automatic unblacklisting). Releases that fail for good go on the Not Wanted list.</p>
+        </div>
+    </div>
+</div>
+
+<div class="settings-section settings-card">
+    <div class="settings-section-header">
+        <svg class="expand-icon settings-toggle-icon" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7"/>
+        </svg>
+        <div class="settings-header-left">
+            <h4>Album Requests From SeerrNG</h4>
+        </div>
+    </div>
+    <div class="settings-section-content">
+        <div class="settings-form-group">
+            {# No name: the key is made and switched off by its buttons, never by Save Settings. #}
+            <label for="music-lidarr-key" class="settings-title">API Key:</label>
+            <input type="text" id="music-lidarr-key" class="settings-input" readonly placeholder="Off" value="{{ _music.get('lidarr_key', '') }}">
+            <div style="display:flex;gap:8px;margin-top:8px">
+                <button type="button" class="btn btn-secondary" id="music-lidarr-new">New key</button>
+                <button type="button" class="btn btn-secondary" id="music-lidarr-off">Switch off</button>
+            </div>
+            <p class="settings-description">SeerrNG only takes music requests with a Lidarr server set up. Clyde can be that server: in SeerrNG, Settings, Services, add a Lidarr server with Clyde's host name and port (<code id="music-host"></code>), URL base <code>/lidarr</code> and this API key, test it, pick the only profile and folder, and make it the default. Off without a key.</p>
+        </div>
+    </div>
+</div>
+<script src="{{ url_for('static', filename='js/music_settings.js') }}"></script>

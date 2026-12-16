@@ -110,6 +110,12 @@
                     </svg>
                     Subtitles
                 </div>
+                <div class="settings-nav-item" data-tab="music">
+                    <svg class="settings-nav-icon" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 19V6l12-3v13M9 19c0 1.105-1.343 2-3 2s-3-.895-3-2 1.343-2 3-2 3 .895 3 2zm12-3c0 1.105-1.343 2-3 2s-3-.895-3-2 1.343-2 3-2 3 .895 3 2zM9 10l12-3"/>
+                    </svg>
+                    Music
+                </div>
             </div>
             <div class="settings-nav-section">
                 <div class="settings-nav-section-title">System</div>
@@ -182,6 +188,9 @@
                 </div>
                 <div id="subtitles" class="settings-tab-content" style="display: none;">
                     {% include 'settings_tabs/page_subtitles.html' %}
+                </div>
+                <div id="music" class="settings-tab-content" style="display: none;">
+                    {% include 'settings_tabs/page_music.html' %}
                 </div>
                 <div id="queues" class="settings-tab-content" style="display: none;">
                     {% include 'settings_tabs/page_queues.html' %}
@@ -754,6 +763,7 @@
                 'library-files': 'Library & Files',
                 'media-server': 'Media Server',
                 'subtitles': 'Subtitles',
+                'music': 'Music',
                 'queues': 'Queues & Upgrades',
                 'performance': 'Performance & Logging',
                 'ui-settings': 'UI Settings',

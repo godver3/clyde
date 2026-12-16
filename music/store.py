@@ -3,6 +3,7 @@
 import json
 import os
 import sqlite3
+import threading
 import time
 from contextlib import closing
 from typing import List, Optional
@@ -12,16 +13,35 @@ DOWNLOADING = 'downloading'  # a song no one had cached: the debrid account is d
 _JSON = ('tracks', 'files', 'tried', 'only', 'before', 'songs')  # only: song titles to link ([] = the whole album);
 # before: what `only` was, to go back to when an addition can't be had; songs: [title, link] pairs
 _FIELDS = frozenset({'artist', 'credit', 'title', 'year', 'kind', 'cover', 'state', 'error', 'job_id', 'release_name', 'folder',
-                     'quality', *_JSON})
+                     'quality', *_JSON, *('wakes', 'next_try', 'blacklisted')})
+# A failed album or import song sleeps and is searched again like a film or show (music/retry.py): wakes so far, when the
+# next search is (0: none), when it was blacklisted (0: it was not).
+_RETRY_COLUMNS = (('wakes', 'INTEGER DEFAULT 0'), ('next_try', 'REAL DEFAULT 0'), ('blacklisted', 'REAL DEFAULT 0'))
 
 
 def _path() -> str:
     return os.path.join(os.environ.get('USER_DB_CONTENT', '/user/db_content'), 'music.db')
 
 
+_schema_lock = threading.Lock()
+_schema_done: set = set()  # music.db paths whose tables and columns are up to date in this process
+
+
 def _connect() -> sqlite3.Connection:
-    conn = sqlite3.connect(_path(), timeout=20)
+    path = _path()
+    fresh = path not in _schema_done or not os.path.exists(path)  # a deleted music.db is made again
+    conn = sqlite3.connect(path, timeout=20)
     conn.row_factory = sqlite3.Row
+    if fresh:
+        # One thread at a time (it is idempotent then): two threads that both found a column missing both added it,
+        # and one failed with "duplicate column".
+        with _schema_lock:
+            _schema(conn)
+            _schema_done.add(path)
+    return conn
+
+
+def _schema(conn: sqlite3.Connection) -> None:
     conn.execute('''CREATE TABLE IF NOT EXISTS albums (
         mbid TEXT PRIMARY KEY, artist TEXT NOT NULL, title TEXT NOT NULL, year TEXT, kind TEXT, cover TEXT,
         state TEXT NOT NULL, error TEXT, job_id TEXT, release_name TEXT, folder TEXT, quality TEXT,
@@ -31,6 +51,9 @@ def _connect() -> sqlite3.Connection:
         conn.execute('ALTER TABLE albums ADD COLUMN songs TEXT')
     if 'credit' not in album_cols:  # every artist of the song or album ("Marshmello, Khalid"); artist is the first
         conn.execute("ALTER TABLE albums ADD COLUMN credit TEXT DEFAULT ''")
+    for name, kind in _RETRY_COLUMNS:
+        if name not in album_cols:
+            conn.execute(f'ALTER TABLE albums ADD COLUMN {name} {kind}')
     conn.execute('CREATE TABLE IF NOT EXISTS seerr_requests (source TEXT, request_id TEXT, PRIMARY KEY (source, request_id))')
     conn.execute('CREATE TABLE IF NOT EXISTS listings (hash TEXT PRIMARY KEY, paths TEXT)')  # audio files of torrents looked into
     # Not wanted: releases the mount failed for good (articles gone, encrypted, no audio). Never tried again.
@@ -54,10 +77,9 @@ def _connect() -> sqlite3.Connection:
         PRIMARY KEY (import_id, pos))''')
     have = {r['name'] for r in conn.execute('PRAGMA table_info(import_songs)')}
     for name, kind in (('track', 'INTEGER'), ('disc', 'INTEGER'), ('cover', 'TEXT'), ('year', 'TEXT'), ('ms', 'INTEGER'),
-                       ('credit', 'TEXT'), ('album_credit', 'TEXT')):
+                       ('credit', 'TEXT'), ('album_credit', 'TEXT'), *_RETRY_COLUMNS):
         if name not in have:
             conn.execute(f'ALTER TABLE import_songs ADD COLUMN {name} {kind}')
-    return conn
 
 
 def _row(r) -> dict:
@@ -235,7 +257,9 @@ def add_request(song: dict) -> int:
         same = c.execute('SELECT pos FROM import_songs WHERE import_id=? AND lower(artist)=lower(?) AND lower(title)=lower(?)',
                          (iid, song['artist'], song['title'])).fetchone()
         if same:
-            c.execute("UPDATE import_songs SET state='matched' WHERE import_id=? AND pos=?", (iid, same['pos']))
+            # Asked for again by hand: a new start, no wakes used (music/retry.py)
+            c.execute("UPDATE import_songs SET state='matched', wakes=0, next_try=0, blacklisted=0 WHERE import_id=? AND pos=?",
+                      (iid, same['pos']))
         else:
             c.execute("INSERT INTO import_songs (import_id, pos, title, artist, album, album_artist, isrc, cover, year, state) SELECT ?, "
                       "COALESCE(MAX(pos), -1) + 1, ?, ?, ?, '', '', ?, ?, 'matched' FROM import_songs WHERE import_id=?",
@@ -255,6 +279,9 @@ def imports() -> List[dict]:
         for i in out:
             i['counts'] = {r[0]: r[1] for r in c.execute(
                 'SELECT state, COUNT(*) FROM import_songs WHERE import_id=? GROUP BY state', (i['id'],))}
+            i['sleeping'], i['blacklisted'] = c.execute(
+                "SELECT COALESCE(SUM(blacklisted = 0 AND next_try > 0), 0), COALESCE(SUM(blacklisted > 0), 0) "
+                "FROM import_songs WHERE import_id=? AND state='failed'", (i['id'],)).fetchone()
             i['albums'] = c.execute("SELECT COUNT(DISTINCT COALESCE(NULLIF(album_artist, ''), artist) || '|' || album) FROM import_songs WHERE import_id=?",
                                     (i['id'],)).fetchone()[0]
     return out
@@ -287,3 +314,30 @@ def delete_import(iid: int) -> None:
     with closing(_connect()) as c, c:
         c.execute('DELETE FROM import_songs WHERE import_id=?', (iid,))
         c.execute('DELETE FROM imports WHERE id=?', (iid,))
+
+
+def song_retries(iid: int, positions: List[int]) -> dict:
+    """{pos: (wakes, blacklisted)} of these songs of an import."""
+    with closing(_connect()) as c:
+        return {r['pos']: (r['wakes'] or 0, r['blacklisted'] or 0) for r in c.execute(
+            f"SELECT pos, wakes, blacklisted FROM import_songs WHERE import_id=? AND pos IN ({','.join('?' * len(positions))})",
+            (iid, *positions))} if positions else {}
+
+
+def set_song_retry(iid: int, positions: List[int], wakes: int, next_try: float, blacklisted: float) -> None:
+    with closing(_connect()) as c, c:
+        c.executemany('UPDATE import_songs SET wakes=?, next_try=?, blacklisted=? WHERE import_id=? AND pos=?',
+                      [(wakes, next_try, blacklisted, iid, p) for p in positions])
+
+
+def due_albums(now: float) -> List[str]:
+    """Failed albums whose next search is due."""
+    with closing(_connect()) as c:
+        return [r[0] for r in c.execute('SELECT mbid FROM albums WHERE state=? AND next_try > 0 AND next_try <= ?', (FAILED, now))]
+
+
+def due_songs(now: float) -> List[dict]:
+    """Failed import songs whose next search is due: [{import_id, pos, wakes, blacklisted}]."""
+    with closing(_connect()) as c:
+        return [dict(r) for r in c.execute(
+            "SELECT import_id, pos, wakes, blacklisted FROM import_songs WHERE state='failed' AND next_try > 0 AND next_try <= ?", (now,))]

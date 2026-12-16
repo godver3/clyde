@@ -395,22 +395,6 @@ def test_bad_flacs_leave_tries_for_mp3(db, monkeypatch):
         assert tried == want
 
 
-def test_log_lines_and_share(tmp_path, monkeypatch):
-    import gzip
-    from routes import log_viewer_routes, music_routes
-    monkeypatch.setenv('USER_LOGS', str(tmp_path))
-    (tmp_path / 'music.log.1').write_text('1 | INFO | [a] old\n')
-    (tmp_path / 'music.log').write_text('2 | WARNING | [a] https://x/api?apikey=0123456789abcdef0123456789abcdef\n3 | INFO | [a] new\n')
-    assert [x[0] for x in music_routes._log_lines(10)] == ['1', '2', '3'] and music_routes._log_lines(1)[0][0] == '3'
-    assert [x[0] for x in music_routes._log_lines(10, 'WARNING')] == ['2']
-    sent = []
-    monkeypatch.setattr(log_viewer_routes, 'upload_to_paste_cnet', lambda data, *a, **k: sent.append(gzip.decompress(data).decode()) or 'https://paste/x')
-    log_viewer_routes.upload_tasks['t'] = {}
-    music_routes._upload_log('t')
-    assert log_viewer_routes.upload_tasks.pop('t')['url'] == 'https://paste/x'
-    assert 'old' in sent[0] and '0123456789abcdef' not in sent[0]
-
-
 def test_interrupted_work_resumes_only_when_music_is_used(db, monkeypatch):
     from routes import music_routes
     calls, on = [], [True]

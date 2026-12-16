@@ -1,0 +1,187 @@
+"""Music follows the main program's rules: Sleeping -> Blacklisted, the Not Wanted lists, the main log and Settings."""
+import logging
+import time
+
+import pytest
+
+import database  # noqa: F401  (app import order)
+from music import retry, store, worker
+
+
+@pytest.fixture
+def db(tmp_path, monkeypatch):
+    monkeypatch.setattr(worker, '_useless', {})
+    monkeypatch.setenv('USER_DB_CONTENT', str(tmp_path))
+    return tmp_path
+
+
+@pytest.fixture
+def conf(monkeypatch):
+    """Queue / Debug settings as the queues read them."""
+    from queues import sleeping_queue
+    values = {('Queue', 'wake_limit'): '3', ('Queue', 'sleep_duration_minutes'): 30, ('Queue', 'blacklist_duration'): '30',
+              ('Debug', 'disable_unblacklisting'): True}
+
+    def get(section, key=None, default=None):
+        return values.get((section, key), default)
+    monkeypatch.setattr(retry, 'get_setting', get)
+    monkeypatch.setattr(sleeping_queue, 'get_setting', lambda s, k=None, default=None: get(s, k, default))
+    return values
+
+
+def test_sleeps_up_to_the_wake_limit_then_blacklisted_for_good(conf):
+    first = retry.after_failure(0)
+    assert first['blacklisted'] == 0 and 29 * 60 < first['next_try'] - time.time() <= 30 * 60
+    assert retry.after_failure(2)['blacklisted'] == 0
+    last = retry.after_failure(3)
+    assert last['blacklisted'] and last['next_try'] == 0  # unblacklisting is off (the default): never again
+    assert 'Blacklisted' in retry.describe(last) and 'wake 1 of 3' in retry.describe(first)
+
+
+def test_sleep_grows_like_the_queues_and_never_sleep_blacklists_at_once(conf):
+    assert retry.after_failure(4)['blacklisted']  # past the limit of 3
+    conf[('Queue', 'wake_limit')] = '24'
+    assert retry.after_failure(8)['next_try'] - time.time() > 100 * 60  # 30 min doubled twice after 8 wakes
+    conf[('Queue', 'wake_limit')] = '-1'
+    assert retry.after_failure(0)['blacklisted']
+
+
+def test_unblacklisting_brings_it_back_after_the_blacklist_duration(conf):
+    conf[('Debug', 'disable_unblacklisting')] = False
+    out = retry.after_failure(3)
+    assert out['blacklisted'] and 29 * 86400 < out['next_try'] - time.time() <= 30 * 86400
+
+
+def test_not_searched_at_all_uses_no_wake(conf):
+    out = retry.after_failure(3, counts=False)  # music off, the mount down
+    assert not out['blacklisted'] and out['next_try'] and out['wakes'] == 3
+
+
+def test_failed_album_sleeps_and_wakes_until_blacklisted(db, conf, monkeypatch):
+    started = []
+    monkeypatch.setattr(worker, 'start', started.append)
+    store.add('m1', artist='A', title='B')
+    retry.fail_album('m1', 'No matching release found.')
+    a = store.get('m1')
+    assert a['state'] == store.FAILED and a['next_try'] and 'Sleeping' in a['error']
+    retry.wake_due()
+    assert started == []  # not due yet
+    for wake in (1, 2, 3):
+        store.update('m1', next_try=time.time() - 1)
+        retry.wake_due()
+        a = store.get('m1')
+        assert started[-1] == 'm1' and a['state'] == store.WANTED and a['wakes'] == wake
+        retry.fail_album('m1', 'No matching release found.')
+    a = store.get('m1')
+    assert a['blacklisted'] and a['next_try'] == 0 and a['error'].endswith('Blacklisted.')
+    retry.wake_due()
+    assert len(started) == 3 and not retry.wake_album('m1')  # a search request from SeerrNG waits too
+
+
+def test_import_albums_leave_the_retries_to_their_songs(db, conf):
+    store.add('x-1', artist='A', title='B', only=['Song'])
+    retry.fail_album('x-1', 'No matching release found.')
+    assert store.get('x-1')['next_try'] == 0
+
+
+def test_failed_songs_sleep_and_wake_into_their_import(db, conf, monkeypatch):
+    from music import importer
+    started = []
+    monkeypatch.setattr(importer, 'start', started.append)
+    song = {'artist': 'A', 'album': 'B', 'album_artist': '', 'isrc': ''}
+    iid = store.add_import('Liked', [{**song, 'title': 'S'}, {**song, 'title': 'T'}])
+    store.set_import(iid, state='done')
+    retry.fail_songs(iid, [0, 1])
+    assert store.get_import(iid)['sleeping'] == 2
+    store.set_song_retry(iid, [0], 0, time.time() - 1, 0)
+    retry.wake_due()
+    assert started == [iid] and store.get_import(iid)['state'] == 'fetching'
+    assert [s['pos'] for s in store.import_songs(iid, 'matched')] == [0]
+    assert store.song_retries(iid, [0]) == {0: (1, 0)}
+    store.set_import(iid, state='paused')  # paused by hand: Continue decides
+    store.set_song_retry(iid, [1], 0, time.time() - 1, 0)
+    retry.wake_due()
+    assert started == [iid] and store.import_songs(iid, 'failed')[0]['pos'] == 1
+
+
+def test_releases_on_the_not_wanted_lists_are_left_out(monkeypatch):
+    from database import not_wanted_magnets as nw
+    h = 'a' * 40
+    monkeypatch.setattr(nw, 'get_setting', lambda *a, **k: False)
+    known = {h, 'ed914f26add1db0a7cc6a19c6358e5b0'}
+    monkeypatch.setattr(nw, '_cached_set', lambda path, normalize=None, create_if_missing=False: (known, known))
+    assert worker.not_wanted({'magnet': f'magnet:?xt=urn:btih:{h.upper()}&dn=x', 'key': 'k'})
+    assert not worker.not_wanted({'magnet': 'magnet:?xt=urn:btih:' + 'b' * 40, 'key': 'k'})
+    assert not worker.not_wanted({'magnet': '', 'link': 'http://j/dl', 'key': 'k'})  # no hash yet: tried, then known
+    assert worker.not_wanted({'url': 'https://api.nzbgeek.info/api?t=get&id=ed914f26add1db0a7cc6a19c6358e5b0'})
+    assert not worker.not_wanted({'url': 'https://api.nzbgeek.info/api?t=get&id=ff914f26add1db0a7cc6a19c6358e5b0'})
+
+
+def test_a_release_the_mount_fails_for_good_goes_on_the_not_wanted_list(db, monkeypatch):
+    from database import not_wanted_magnets as nw
+    from music import mounts
+    added = []
+    monkeypatch.setattr(nw, 'add_to_not_wanted', added.append)
+    monkeypatch.setattr(nw, 'add_to_not_wanted_nzb_guid', added.append)
+    mount = type('M', (), {'why': {}, 'files': lambda self, job, name: (mounts.DEAD, [])})()
+    store.add('m1', artist='A', title='B')
+    album = store.get('m1')
+    r = {'magnet': 'magnet:?xt=urn:btih:' + 'C' * 40, 'key': 'k1', 'name': 'A-B-FLAC'}
+    assert not worker._finish(mount, album, 'job', {'tracks': [], 'min_tracks': 1}, {}, r['key'], r)
+    u = {'url': 'https://nzb/getnzb/ed914f26add1db0a7cc6a19c6358e5b0.nzb', 'key': 'k2', 'name': 'A-B-FLAC'}
+    assert not worker._finish(mount, album, 'job', {'tracks': [], 'min_tracks': 1}, {}, u['key'], u)
+    assert added == ['c' * 40, u['url']] and store.dead(['k1', 'k2']) == {'k1', 'k2'}
+
+
+def test_music_lines_are_tagged_in_the_main_log():
+    from utilities.log_context import install_log_record_factory
+    install_log_record_factory()
+    rec = logging.getLogger('music.worker').makeRecord('music.worker', logging.INFO, __file__, 1, 'x', (), None)
+    other = logging.getLogger('queues.x').makeRecord('queues.x', logging.INFO, __file__, 1, 'x', (), None)
+    assert rec.item_tag == '[Music] ' and other.item_tag == ''
+
+
+def test_saving_settings_checks_a_new_folder_and_links_the_library(tmp_path, monkeypatch):
+    from music import config, jellyfin
+    linked = []
+    monkeypatch.setattr(worker, 'link_library', lambda key, path: linked.append((key, path)) or '12')
+    monkeypatch.setattr(jellyfin, 'link_library', lambda key, path: linked.append(('jf', key)) or 'j1')
+    new = {'library_path': str(tmp_path / 'nope') + '/', 'plex_library': 'new', 'quality': 'bad'}
+    assert 'full path' in config.prepare(new, {})
+    new = {'library_path': f' {tmp_path}/ ', 'plex_library': 'new', 'jellyfin_library': '', 'quality': 'bad', 'source': 'x'}
+    assert config.prepare(new, {}) == ''
+    assert new == {'library_path': str(tmp_path), 'plex_library': '12', 'jellyfin_library': '', 'quality': 'flac', 'source': 'usenet'}
+    assert linked == [('new', str(tmp_path))]
+    # Nothing changed: an old folder that is gone now does not block saving other settings, and nothing is linked again.
+    old = {'library_path': '/gone', 'plex_library': '12'}
+    assert config.prepare({'library_path': '/gone', 'plex_library': '12', 'enabled': False}, old) == ''
+    assert len(linked) == 1
+    monkeypatch.setattr(worker, 'link_library', lambda key, path: (_ for _ in ()).throw(ValueError('That Plex library does not exist any more.')))
+    assert config.prepare({'library_path': str(tmp_path), 'plex_library': '99'}, {}) == 'Music: That Plex library does not exist any more.'
+
+
+def test_settings_lists_answer_while_music_is_off(monkeypatch):
+    from types import SimpleNamespace
+    from werkzeug.exceptions import NotFound
+    from routes import music_routes
+    monkeypatch.setattr(worker, 'enabled', lambda: False)
+    for endpoint in ('music.plex_libraries', 'music.jellyfin_libraries', 'music.lidarr_key'):
+        monkeypatch.setattr(music_routes, 'request', SimpleNamespace(endpoint=endpoint))
+        assert music_routes._only_when_enabled() is None
+    monkeypatch.setattr(music_routes, 'request', SimpleNamespace(endpoint='music.index'))
+    with pytest.raises(NotFound):
+        music_routes._only_when_enabled()
+
+
+def test_a_song_asked_for_again_starts_over(db, conf):
+    iid = store.add_request({'artist': 'A', 'title': 'S'})
+    retry.fail_songs(iid, [0])
+    store.set_song_retry(iid, [0], 3, 0, time.time())  # blacklisted
+    assert store.add_request({'artist': 'a', 'title': 's'}) == iid
+    assert store.song_retries(iid, [0]) == {0: (0, 0)} and store.import_songs(iid, 'matched')
+
+
+def test_threads_opening_a_new_music_db_at_once_do_not_clash(db):
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(8) as pool:
+        assert list(pool.map(lambda _: store.get('x'), range(32))) == [None] * 32

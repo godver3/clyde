@@ -20,7 +20,9 @@
         box.append(el('h3', '', i.name), el('div', '', STATE[i.state] + (i.error ? ': ' + i.error : '')));
         box.append(el('div', 'muted', total + ' songs from ' + i.albums + (i.albums === 1 ? ' album' : ' albums') +
             (n('ready') + missing ? ' · ' + n('ready') + ' in library · ' + missing + ' not found' : '') +
-            (n('downloading') ? ' · ' + n('downloading') + ' downloading on Real-Debrid' : '')));
+            (n('downloading') ? ' · ' + n('downloading') + ' downloading on Real-Debrid' : '') +
+            (i.sleeping ? ' · ' + i.sleeping + ' sleeping (searched again on their own)' : '') +
+            (i.blacklisted ? ' · ' + i.blacklisted + ' blacklisted' : '')));
         if (i.state === 'matching' || i.state === 'fetching') {
             const p = el('progress');
             p.max = total; p.value = n('ready') + missing;

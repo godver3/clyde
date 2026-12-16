@@ -13,7 +13,7 @@ import xml.etree.ElementTree as ET
 from concurrent.futures import ThreadPoolExecutor
 from typing import List, Optional
 
-from music import catalog, jellyfin, match, mounts, store
+from music import catalog, jellyfin, match, mounts, retry, store
 from utilities.settings import get_setting
 
 logger = logging.getLogger(__name__)
@@ -39,6 +39,34 @@ def _skip(key: str, seconds: float) -> None:
 def _skipped(keys: List[str]) -> set:
     now = time.time()
     return {k for k in keys if _useless.get(k, 0) > now} | store.skipped(keys, now)
+
+
+def _hash(r: dict) -> str:
+    found = re.search(r'btih:([0-9a-fA-F]{40})', r.get('magnet') or '')
+    return (r.get('hash') or (found.group(1) if found else '')).lower()
+
+
+def not_wanted(r: dict) -> bool:
+    """On Clyde's Not Wanted lists, which films and shows use too (Debug -> disable_not_wanted_check switches them off)."""
+    from database.not_wanted_magnets import is_magnet_not_wanted, is_nzb_guid_not_wanted, is_url_not_wanted
+    if 'magnet' in r:
+        h = _hash(r)
+        return bool(h) and is_magnet_not_wanted(h)
+    url = r.get('url') or ''
+    return bool(url) and (is_url_not_wanted(url) or is_nzb_guid_not_wanted(url))
+
+
+def _add_not_wanted(r: dict, name: str) -> None:
+    """A release that failed for good goes on the Not Wanted list: its torrent hash, or its NZB's indexer guid."""
+    from database import not_wanted_magnets as nw
+    try:
+        if 'magnet' in r:
+            if _hash(r):
+                nw.add_to_not_wanted(_hash(r))
+        elif r.get('url'):
+            nw.add_to_not_wanted_nzb_guid(r['url'])
+    except Exception as exc:
+        logger.warning('%s: adding it to the Not Wanted list failed (%s)', name, type(exc).__name__)
 
 
 def forget_skips() -> None:
@@ -67,7 +95,7 @@ def _debrid() -> Optional[object]:
 
 
 def enabled() -> bool:
-    """Settings -> UI Settings -> Enable Music. Never set: on for those who already chose a music folder."""
+    """Settings -> Music -> Enable Music. Never set: on for those who already chose a music folder."""
     on = get_setting(SECTION, 'enabled', None)
     return bool(get_setting(SECTION, 'library_path', '')) if on is None else bool(on)
 
@@ -75,7 +103,7 @@ def enabled() -> bool:
 def unavailable() -> str:
     """Why music can't be fetched ('' when it can)."""
     if not enabled():
-        return 'Music is switched off in the settings.'
+        return 'Music is switched off in Settings -> Music.'
     mount = mounts.get()
     if not mount or not (mount.usenet() or _debrid()):
         return 'Music needs the built-in mount or cli_mount, with usenet or Real-Debrid.'
@@ -83,7 +111,7 @@ def unavailable() -> str:
         return mount.problem()
     path = settings()['library_path']
     if not path:
-        return 'Set a music folder first.'
+        return 'Set a music folder in Settings -> Music.'
     if not os.path.isdir(path):
         return f'The music folder {path} does not exist.'
     return ''
@@ -143,8 +171,8 @@ def request_album(mbid: str) -> dict:
         if mine['only']:
             raise RuntimeError('some songs of it are being fetched right now')
         return info
-    elif mine['only'] or mine['state'] == store.FAILED:
-        store.update(mbid, only=[], before=mine['only'], state=store.WANTED, error='', tried=[])
+    elif mine['only'] or mine['state'] == store.FAILED:  # asked for by hand: a new start, no wakes used
+        store.update(mbid, only=[], before=mine['only'], state=store.WANTED, error='', tried=[], wakes=0, next_try=0, blacklisted=0)
     else:
         return info
     start(mbid)
@@ -166,7 +194,7 @@ def _run(mbid: str) -> None:
             _fetch(mbid)
     except Exception as exc:
         logger.exception('%s failed', mbid)
-        store.update(mbid, state=store.FAILED, error=str(exc)[:300])
+        retry.fail_album(mbid, str(exc)[:200])
     finally:
         _active.discard(mbid)
 
@@ -434,7 +462,7 @@ def _fetch(mbid: str) -> None:
     album, cfg, mount = store.get(mbid), settings(), mounts.get()
     why = unavailable()
     if why:
-        return store.update(mbid, state=store.FAILED, error=why)
+        return retry.fail_album(mbid, why, counts=False)  # not searched: uses no wake
     store.update(mbid, state=store.WORKING, error='')
     if mbid.startswith(DIRECT):
         info = {'tracks': album['tracks'], 'min_tracks': 1}
@@ -477,7 +505,8 @@ def _fetch(mbid: str) -> None:
         # A song: also the releases already opened that did not have it.
         songs = album.get('only') or []
         out = store.dead(keys) | _skipped(keys + [k + t for k in keys for t in songs])
-        found = [r for r in found if r['key'] not in out and not (songs and all(r['key'] + t in out for t in songs))]
+        found = [r for r in found if r['key'] not in out and not (songs and all(r['key'] + t in out for t in songs))
+                 and not not_wanted(r)]
         log.append('torrents' if search is search_torrents else 'usenet')
         torrents = sum('magnet' in r for r in found)
         if found or n == len(sources):
@@ -494,7 +523,7 @@ def _fetch(mbid: str) -> None:
                 logger.info('%s: %s', r['name'], 'not cached on the debrid account' if 'magnet' in r else 'could not be added')
                 continue
             store.update(mbid, release_name=r['name'], quality=r['quality'])
-            if _finish(mount, store.get(mbid) or album, job, info, cfg, r['key']):
+            if _finish(mount, store.get(mbid) or album, job, info, cfg, r['key'], r):
                 if old:
                     _drop(mount, old)
                 return
@@ -503,8 +532,7 @@ def _fetch(mbid: str) -> None:
     if old:  # keep what was there
         return store.update(mbid, state=store.READY, job_id=old, release_name=album['release_name'], only=album['before'],
                             quality=album['quality'], error='No release found for the addition.')
-    store.update(mbid, state=store.FAILED,
-                 error='No complete release found.' if seen else 'No matching release found.')
+    retry.fail_album(mbid, 'No complete release found.' if seen else 'No matching release found.')
 
 
 PACK_TRIES = {'artist': 5, 'charts': 3}  # torrents looked into on the debrid account, per song
@@ -533,7 +561,7 @@ def fetch_from_packs(mbid: str, artist: str, title: str, year: str = '') -> bool
             found, looks = match.packs(search_torrents(query, ''), artist, year if kind == 'charts' else ''), 0
             for r in found:
                 known = store.listing(r['hash']) if r['hash'] else None
-                if known is not None and not match.song_files(known, artist, title) or _skipped([r['key'] + title]):
+                if known is not None and not match.song_files(known, artist, title) or _skipped([r['key'] + title]) or not_wanted(r):
                     continue
                 if looks >= PACK_TRIES[kind]:
                     break
@@ -560,7 +588,7 @@ def _from_holders(mount, mbid: str, artist: str, title: str, cfg: dict) -> bool:
     found = match.holders(search_indexers(first, ' '.join(match.core(title))), first, title)
     keys = [r['key'] for r in found]
     out = store.dead(keys) | _skipped(keys + [k + title for k in keys])
-    found = [r for r in found if r['key'] not in out and r['key'] + title not in out][:USENET_LOOKS]
+    found = [r for r in found if r['key'] not in out and r['key'] + title not in out and not not_wanted(r)][:USENET_LOOKS]
     for r in found:
         album = store.get(mbid)
         if not album:
@@ -568,7 +596,7 @@ def _from_holders(mount, mbid: str, artist: str, title: str, cfg: dict) -> bool:
         job = _submit(mount, mbid, r)
         if job:
             store.update(mbid, release_name=r['name'], quality=r['quality'], state=store.WORKING)
-            if _finish(mount, store.get(mbid), job, {'tracks': album['tracks'], 'min_tracks': 1}, cfg, r['key']):
+            if _finish(mount, store.get(mbid), job, {'tracks': album['tracks'], 'min_tracks': 1}, cfg, r['key'], r):
                 return True
             _drop(mount, job)
             store.update(mbid, job_id='', release_name='')
@@ -616,7 +644,7 @@ def _from_pack(mount, album: dict, r: dict, artist: str, title: str, cfg: dict) 
     return False
 
 
-# ---- songs no one has cached: the debrid account downloads them (Settings: "Let Real-Debrid download missing songs") ----
+# ---- songs no one has cached: the debrid account downloads them (Settings -> Music: "Let Real-Debrid Download Uncached Songs") ----
 # Real-Debrid's servers do the torrenting; this machine only asks for the song and streams it once it is there.
 DOWNLOAD_SEEDERS = 3  # fewer, and the download rarely finishes
 DOWNLOAD_AT_ONCE = 3  # the account's download slots are shared with movies and shows
@@ -635,6 +663,7 @@ def watch_downloads() -> None:
         try:
             if enabled():
                 check_downloads()
+                retry.wake_due()
         except Exception:
             logger.exception('checking the downloads failed')
         time.sleep(WATCH_EVERY)
@@ -671,7 +700,8 @@ def _download_candidates(album: dict) -> List[dict]:
     words, out = set(match.normalize(title)), {}
     for r in found:
         known = store.listing(r['hash']) if r['hash'] else None
-        if r['seeders'] < DOWNLOAD_SEEDERS or r['hash'] in album['tried'] or r['key'] in album['tried'] or known is not None and not match.song_files(known, artist, title):
+        if (r['seeders'] < DOWNLOAD_SEEDERS or r['hash'] in album['tried'] or r['key'] in album['tried']
+                or known is not None and not match.song_files(known, artist, title) or not_wanted(r)):
             continue
         out.setdefault(r['hash'] or r['key'], {**r, 'has': known is not None, 'named': words <= set(match.normalize(r['name']))})
     return sorted(out.values(), key=lambda r: (not r['has'], not r['named'], -r['seeders']))
@@ -732,6 +762,8 @@ def _check_download(p, mount, album: dict, d: dict) -> None:
     elif info and status not in ('magnet_error', 'error', 'virus', 'dead') and not late:
         return  # still downloading
     else:
+        if status in ('magnet_error', 'error', 'virus', 'dead') and (info or {}).get('hash'):
+            _add_not_wanted({'magnet': '', 'hash': info['hash']}, album['release_name'])  # as the Adding queue does
         logger.info('%s: %s', album['release_name'], f"{status or 'gone'} on the debrid account" if not late else
                     f"not downloaded in {DOWNLOAD_FOR // 3600} h ({(info or {}).get('progress', 0)}%)")
     _drop(mount, job)
@@ -751,13 +783,13 @@ def _download_done(album: dict, d: dict) -> None:
 
 def _download_failed(album: dict, d: dict, why: str) -> None:
     logger.info('%s - %s: %s', album['artist'], album['only'][0], why)
-    store.set_songs(d['import_id'], [d['pos']], 'failed')
+    retry.fail_songs(d['import_id'], [d['pos']])
     store.delete(album['mbid'])  # the import's list has the missing song; no failed albums in the library
 
 
-def _finish(mount, album: dict, job: str, info: dict, cfg: dict, key: str = '') -> bool:
+def _finish(mount, album: dict, job: str, info: dict, cfg: dict, key: str = '', release: Optional[dict] = None) -> bool:
     """Wait for the import, check it is the whole album, link it. False: try another release.
-    key: the release's, to mark it not wanted when the mount fails it for good."""
+    key: the release's, to mark it not wanted when the mount fails it for good (release: also on Clyde's Not Wanted list)."""
     deadline, name = time.time() + IMPORT_WAIT, album['release_name'] or job
     while True:
         state, files = mount.files(job, album['release_name'] or '')
@@ -766,6 +798,8 @@ def _finish(mount, album: dict, job: str, info: dict, cfg: dict, key: str = '') 
         if state == mounts.DEAD and key:
             why = getattr(mount, 'why', {}).pop(job, '')
             store.mark_dead(key, name, why)
+            if release:
+                _add_not_wanted(release, name)
             logger.info('%s: the mount failed it for good, marked not wanted (%s)', name, why[:200])
             return False
         if state in (mounts.GONE, mounts.DEAD) or time.time() > deadline:

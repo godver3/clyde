@@ -17,7 +17,7 @@ import zipfile
 from concurrent.futures import ThreadPoolExecutor
 from typing import Dict, List
 
-from music import catalog, jellyfin, match, store, worker
+from music import catalog, jellyfin, match, retry, store, worker
 
 logger = logging.getLogger(__name__)
 MAX_FILE = 20 * 1024 * 1024
@@ -295,7 +295,7 @@ def _get_album(iid: int, songs: List[dict]) -> None:
     except Exception:
         logger.exception('%s - %s failed', songs[0]['artist'], songs[0]['album'])
         left = {s['pos'] for s in store.import_songs(iid, 'matched')}
-        store.set_songs(iid, [s['pos'] for s in songs if s['pos'] in left], 'failed')
+        retry.fail_songs(iid, [s['pos'] for s in songs if s['pos'] in left])
 
 
 def _get_songs(iid: int, songs: List[dict]) -> None:
@@ -343,7 +343,7 @@ def _get_songs(iid: int, songs: List[dict]) -> None:
         if ok:
             store.set_songs(iid, [s['pos']], 'ready', mbid, song)
         elif not _download(s):
-            store.set_songs(iid, [s['pos']], 'failed')
+            retry.fail_songs(iid, [s['pos']])  # sleeps, then is blacklisted, like a film or show
     time.sleep(PAUSE)
 
 

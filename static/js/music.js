@@ -99,6 +99,8 @@
 
     function label(m) {
         const n = m.only.length;
+        if (m.state === 'failed' && m.blacklisted) return 'Blacklisted';
+        if (m.state === 'failed' && m.next_try) return 'Sleeping';  // searched again on its own (music/retry.py)
         return m.state === 'ready' && n ? n + (n === 1 ? ' song' : ' songs') : LABEL[m.state];
     }
 

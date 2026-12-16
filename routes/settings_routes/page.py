@@ -695,6 +695,13 @@ def update_settings():
 
         _old_repairs = dict(config.get('Repairs') or {})
 
+        # Music: check a new folder and link the Plex / Jellyfin music library before anything is saved
+        if isinstance(new_settings.get('Music'), dict):
+            from music.config import prepare as prepare_music
+            music_problem = prepare_music(new_settings['Music'], config.get('Music') or {})
+            if music_problem:
+                return jsonify({"status": "error", "message": music_problem}), 400
+
         # Update the main config object with the new settings
         update_nested_dict(config, new_settings)
 
