@@ -1175,8 +1175,18 @@ def _build_queue_stream_payload(items_limit):
     if stats_time > 0.1:
         logging.debug(f"[QUEUE_STREAM] Statistics calculation took {stats_time:.3f}s")
 
+    music_queue = None
+    try:
+        import os
+        from music import store as music_store, worker as music_worker
+        if music_worker.enabled() and os.path.exists(music_store._path()):
+            music_queue = music_store.queue_view(time.time())
+    except Exception as e:
+        logging.debug(f"[QUEUE_STREAM] Music queue skipped: {e}")
+
     data_to_send = {
         "program_status": "Running",
+        "music": music_queue,  # Music's own list (music.db), shown as one more box
         "contents": final_contents,
         "queue_counts": queue_counts,
         "hidden_counts": hidden_counts,

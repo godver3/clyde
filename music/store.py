@@ -349,6 +349,43 @@ def set_song_retry(iid: int, positions: List[int], wakes: int, next_try: float, 
                       [(wakes, next_try, blacklisted, iid, p) for p in positions])
 
 
+def queue_view(now: float) -> dict:
+    """What music is doing, for the Queue page: albums and songs being searched, downloading or sleeping (the
+    soonest first), and how many are blacklisted."""
+    with closing(_connect()) as c:
+        albums = [dict(r) for r in c.execute(
+            "SELECT a.mbid, a.artist, a.title, a.only, a.state, a.error, a.next_try, a.blacklisted, a.release_name, "
+            "COALESCE(d.progress, 0) AS progress, COALESCE(d.selected, 0) AS selected, COALESCE(d.via, '') AS via "
+            "FROM albums a LEFT JOIN downloads d ON d.mbid = a.mbid "
+            "WHERE a.state IN (?, ?, ?) OR (a.state = ? AND a.blacklisted = 0 AND a.next_try > 0)",
+            (WANTED, WORKING, DOWNLOADING, FAILED))]
+        songs = [dict(r) for r in c.execute(
+            "SELECT s.artist, s.title, s.next_try, s.wakes, i.name AS list FROM import_songs s JOIN imports i ON i.id = s.import_id "
+            "WHERE s.state = 'failed' AND s.blacklisted = 0 AND s.next_try > 0")]
+        waiting = c.execute("SELECT COUNT(*) FROM import_songs s JOIN imports i ON i.id = s.import_id "
+                            "WHERE s.state = 'matched' AND i.state = 'fetching'").fetchone()[0]
+        blacklisted = (c.execute('SELECT COUNT(*) FROM albums WHERE state = ? AND blacklisted > 0', (FAILED,)).fetchone()[0] +
+                       c.execute("SELECT COUNT(*) FROM import_songs WHERE state = 'failed' AND blacklisted > 0").fetchone()[0])
+    items = []
+    for a in albums:
+        only = json.loads(a['only'] or '[]')
+        name = f"{a['artist']} - {only[0] if len(only) == 1 else a['title']}"
+        if a['state'] == FAILED:
+            status, sort = 'Sleeping', a['next_try']
+        elif a['state'] == DOWNLOADING:
+            where = 'qBittorrent' if a['via'] == 'local' else 'Real-Debrid'
+            status = f"Downloading on {where} {int(a['progress'] * 100)}%" if a['selected'] or a['via'] != 'local' else f'Waiting for {where}'
+            sort = now - 1
+        else:
+            status, sort = ('Searching' if a['state'] == WORKING else 'Queued'), now - 2
+        items.append({'name': name, 'kind': 'Song' if len(only) == 1 else 'Album', 'status': status,
+                      'next_try': a['next_try'] if a['state'] == FAILED else 0, 'release': a['release_name'] or '', 'sort': sort})
+    items += [{'name': f"{s['artist']} - {s['title']}", 'kind': 'Song', 'status': 'Sleeping', 'next_try': s['next_try'],
+               'release': '', 'sort': s['next_try'], 'list': s['list']} for s in songs]
+    items.sort(key=lambda i: i['sort'])
+    return {'items': items, 'waiting': waiting, 'blacklisted': blacklisted}
+
+
 def due_albums(now: float) -> List[str]:
     """Failed albums whose next search is due."""
     with closing(_connect()) as c:

@@ -306,3 +306,25 @@ def test_first_skips_cached_sources_for_albums(qb, monkeypatch):
     store.add('m1', artist='A', title='B')
     worker._fetch('m1')
     assert store.downloads()[0]['via'] == 'local' and store.get('m1')['state'] == store.DOWNLOADING
+
+
+def test_queue_view_for_the_queue_page(db):
+    now = time.time()
+    store.add('a1', artist='A', title='Album One')
+    store.update('a1', state=store.WORKING)
+    store.add('a2', artist='B', title='Two')
+    store.update('a2', state=store.DOWNLOADING)
+    store.add_download('a2', None, None, via='local')
+    store.update_download('a2', selected=1, progress=0.42)
+    store.add('a3', artist='C', title='Three')
+    store.update('a3', state=store.FAILED, next_try=now + 600)
+    store.add('a4', artist='D', title='Four')
+    store.update('a4', state=store.FAILED, blacklisted=now)
+    store.add('a5', artist='E', title='Done')
+    store.update('a5', state=store.READY)
+    iid = store.add_request({'artist': 'F', 'title': 'Song'})
+    store.set_import(iid, state='fetching')
+    v = store.queue_view(now)
+    assert [(i['name'], i['status']) for i in v['items']] == [
+        ('A - Album One', 'Searching'), ('B - Two', 'Downloading on qBittorrent 42%'), ('C - Three', 'Sleeping')]
+    assert v['blacklisted'] == 1 and v['waiting'] == 1
