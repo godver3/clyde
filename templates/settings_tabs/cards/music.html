@@ -172,6 +172,29 @@
                    autocomplete="new-password" value="{{ _music.get('vpn_check_key', '') }}">
         </div>
         <div class="settings-form-group">
+            <label for="music-slsk_on" class="settings-title">Also Search Soulseek:</label>
+            <input type="checkbox" id="music-slsk_on" name="Music.slsk_on" data-section="Music" data-key="slsk_on"
+                   {% if _music.get('slsk_on') %}checked{% endif %}>
+            <p class="settings-description">Soulseek is a network where people share their own music folders: single songs, remixes and old versions that no torrent has. Tried before the torrents: each file's length and bitrate are known before it is downloaded, so the right version is picked. Needs slskd (in the example compose file, behind the same VPN). What it downloads is shared back, as Soulseek users expect.</p>
+        </div>
+        <div class="settings-form-group">
+            <label for="music-slsk_url" class="settings-title">slskd Address:</label>
+            <input type="text" id="music-slsk_url" name="Music.slsk_url" class="settings-input" data-section="Music" data-key="slsk_url"
+                   placeholder="http://127.0.0.1:5030" value="{{ _music.get('slsk_url', '') }}">
+        </div>
+        <div class="settings-form-group">
+            <label for="music-slsk_key" class="settings-title">slskd API Key:</label>
+            <input type="password" id="music-slsk_key" name="Music.slsk_key" class="settings-input" data-section="Music" data-key="slsk_key"
+                   autocomplete="new-password" value="{{ _music.get('slsk_key', '') }}">
+        </div>
+        <div class="settings-form-group">
+            <label for="music-slsk_path" class="settings-title">slskd Download Folder:</label>
+            <input type="text" id="music-slsk_path" name="Music.slsk_path" class="settings-input" data-section="Music" data-key="slsk_path"
+                   placeholder="/downloads/music/soulseek" value="{{ _music.get('slsk_path', '') }}">
+            <p class="settings-description">slskd's downloads folder, as Clyde sees it (and your media server, at the same path).</p>
+        </div>
+
+        <div class="settings-form-group">
             <button type="button" class="btn btn-secondary" id="music-qbit-test">Test connection</button>
             <span class="settings-description" id="music-qbit-result"></span>
         </div>

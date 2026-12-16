@@ -1,0 +1,133 @@
+"""Soulseek through slskd (music/slsk.py) in the local download flow (music/local.py)."""
+import json
+import time
+
+import pytest
+
+import database  # noqa: F401  (app import order)
+from music import local, qbit, slsk, store, worker
+
+
+def _resp(user, files, free=True, speed=1_000_000, queue=0):
+    return {'username': user, 'files': [{'filename': n, 'size': 9_000_000, 'length': ln, 'bitRate': br} for n, ln, br in files],
+            'free': free, 'speed': speed, 'queue': queue}
+
+
+DAX = [
+    _resp('mp3guy', [('Music\\Promo Only 2023-02\\18 - Dax - Depression.mp3', 249, 320)], speed=2_000_000),
+    _resp('flacguy', [('music\\Dax\\Depression\\01 - Depression.flac', 249, None)], speed=900_000),
+    _resp('remix', [('Dax\\Depression (Slowed Remix).flac', 300, None)]),
+    _resp('other', [('Dax\\Dear Alcohol.flac', 200, None)]),
+    _resp('busy', [('Dax\\Depression.flac', 249, None)], free=False, queue=40),
+]
+
+
+def test_song_candidates_pick_the_exact_version_in_the_wanted_quality():
+    found = slsk.song_candidates(DAX, 'Dax', 'Depression', 249000, 'flac', False)
+    assert [c['username'] for c in found] == ['flacguy', 'busy', 'mp3guy']  # FLAC first, a free slot first; no remix
+    assert found[0]['files'] == [{'filename': 'music\\Dax\\Depression\\01 - Depression.flac', 'size': 9_000_000}]
+    wrong_length = [_resp('x', [('Dax\\Depression.flac', 290, None)])]  # 16 % off
+    assert slsk.song_candidates(wrong_length, 'Dax', 'Depression', 249000, 'flac', False) == []
+    assert slsk.song_candidates(wrong_length, 'Dax', 'Depression', 249000, 'flac', True)[0]['exact'] is False
+
+
+def test_album_candidates_need_the_album_folder_with_its_tracks():
+    files = [(f'Music\\Nine Inch Nails\\The Slip (2008) [FLAC]\\{n:02d} Track.flac', 200, None) for n in range(1, 11)]
+    results = [_resp('full', files), _resp('half', files[:4]),
+               _resp('mixed', [('Misc\\Various\\01 Song.flac', 200, None)] * 10)]
+    found = slsk.album_candidates(results, 'Nine Inch Nails', 'The Slip', 10, 'flac')
+    assert [c['username'] for c in found] == ['full'] and len(found[0]['files']) == 10
+
+
+@pytest.fixture
+def soul(tmp_path, monkeypatch):
+    monkeypatch.setenv('USER_DB_CONTENT', str(tmp_path))
+    dl = tmp_path / 'slsk'
+    dl.mkdir()
+    scfg = {'on': True, 'url': 'http://s', 'key': 'k', 'path': str(dl)}
+    monkeypatch.setattr(slsk, 'settings', lambda: dict(scfg))
+    monkeypatch.setattr(qbit, 'settings', lambda: {'on': False, 'url': '', 'path': '', 'vpn_url': '', 'vpn_key': '', 'order': 'last',
+                                                   'seed_ratio': 1, 'seed_days': 7, 'category': 'c', 'qbit_path': ''})
+    monkeypatch.setattr(worker, 'unavailable_for_local', lambda: '')
+    monkeypatch.setattr(worker, 'settings', lambda: {'quality': 'flac', 'other_versions': False, 'library_path': '/l'})
+    state = {'transfers': [], 'downloads': [], 'search': DAX}
+    monkeypatch.setattr(slsk, 'search', lambda cfg, text: state['search'])
+    monkeypatch.setattr(slsk, 'download', lambda cfg, pick: state['downloads'].append(pick))
+    monkeypatch.setattr(slsk, 'transfers', lambda cfg, user: state['transfers'])
+    monkeypatch.setattr(slsk, 'cancel', lambda cfg, user, files: None)
+    state['dl'] = dl
+    return state
+
+
+def _song():
+    iid = store.add_request({'artist': 'Dax', 'title': 'Depression'})
+    store.add('s1', artist='Dax', title='Depression', only=['Depression'])
+    store.update('s1', tracks=[{'title': 'Depression', 'ms': 249000}])
+    local.queue('s1', iid, 0)
+    return iid
+
+
+def test_soulseek_downloads_the_song_then_it_is_linked(soul, monkeypatch):
+    finished = []
+    monkeypatch.setattr(worker, '_finish', lambda mount, album, job, info, cfg, key='', release=None:
+                        finished.append((job, mount.files(job))) or True)
+    iid = _song()
+    local.check(store.downloads())
+    assert soul['downloads'][0]['username'] == 'flacguy'
+    a, d = store.get('s1'), store.downloads()[0]
+    assert a['job_id'] == 'slsk-flacguy' and json.loads(d['slsk'])['username'] == 'flacguy'
+    soul['transfers'] = [{'filename': 'music\\Dax\\Depression\\01 - Depression.flac', 'state': 'InProgress', 'bytesTransferred': 4_500_000}]
+    local.check(store.downloads())
+    assert store.get('s1')['error'] == 'Downloading on Soulseek: 50%'
+    (soul['dl'] / 'Depression').mkdir()
+    (soul['dl'] / 'Depression' / '01 - Depression.flac').write_bytes(b'fLaC')
+    soul['transfers'] = [{'filename': 'music\\Dax\\Depression\\01 - Depression.flac', 'state': 'Completed, Succeeded', 'bytesTransferred': 9_000_000}]
+    local.check(store.downloads())
+    assert finished and finished[0][0] == 'slsk-flacguy' and finished[0][1][1][0].endswith('01 - Depression.flac')
+    assert store.downloads() == [] and store.import_songs(iid, 'ready')
+
+
+def test_a_failed_soulseek_user_makes_way_for_the_next_then_torrents(soul, monkeypatch):
+    _song()
+    local.check(store.downloads())
+    soul['transfers'] = [{'filename': 'music\\Dax\\Depression\\01 - Depression.flac', 'state': 'Completed, Rejected'}]
+    local.check(store.downloads())  # rejected: cleared
+    assert store.downloads()[0]['slsk'] == ''
+    local.check(store.downloads())  # the next user
+    assert [p['username'] for p in soul['downloads']] == ['flacguy', 'busy']
+    soul['search'] = []
+    soul['transfers'] = []
+    local.check(store.downloads())  # the transfer is gone: cleared
+    local.check(store.downloads())  # no one left on Soulseek, and no qBittorrent: the song fails
+    assert local.SLSK_ROUND in (store.get('s1') or {'tried': [local.SLSK_ROUND]})['tried'] or store.downloads() == []
+
+
+def test_a_user_who_never_starts_sending_is_replaced(soul, monkeypatch):
+    _song()
+    local.check(store.downloads())
+    soul['transfers'] = [{'filename': 'music\\Dax\\Depression\\01 - Depression.flac', 'state': 'Queued, Remotely', 'bytesTransferred': 0}]
+    store.update_download('s1', started=time.time() - slsk.QUEUED_WAIT - 1)
+    local.check(store.downloads())
+    assert store.downloads()[0]['slsk'] == ''
+
+
+def test_removing_a_soulseek_album_deletes_its_files_only_inside_the_folder(soul, tmp_path):
+    f = soul['dl'] / 'a.flac'
+    f.write_bytes(b'x')
+    outside = tmp_path / 'keep.flac'
+    outside.write_bytes(b'x')
+    (tmp_path / 'l1').symlink_to(f)
+    (tmp_path / 'l2').symlink_to(outside)
+    local.forget_soulseek_files([str(tmp_path / 'l1'), str(tmp_path / 'l2')])
+    assert not f.exists() and outside.exists()
+
+
+def test_local_path_finds_what_slskd_wrote(tmp_path):
+    cfg = {'path': str(tmp_path)}
+    (tmp_path / 'Depression').mkdir()
+    (tmp_path / 'Depression' / '01 - Depression.flac').write_bytes(b'x')
+    assert slsk.local_path(cfg, 'music\\Dax\\Depression\\01 - Depression.flac').endswith('Depression/01 - Depression.flac')
+    (tmp_path / 'elsewhere').mkdir()
+    (tmp_path / 'elsewhere' / 'b.flac').write_bytes(b'x')
+    assert slsk.local_path(cfg, 'x\\y\\b.flac').endswith('elsewhere/b.flac')
+    assert slsk.local_path(cfg, 'x\\y\\none.flac') == ''

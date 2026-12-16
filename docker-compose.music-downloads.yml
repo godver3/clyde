@@ -29,6 +29,7 @@ services:
     ports:
       - 127.0.0.1:8090:8090   # qBittorrent Web UI (only from this machine)
       - 127.0.0.1:8009:8000   # gluetun control server
+      - 127.0.0.1:5030:5030   # slskd (Soulseek) web UI and API
     volumes:
       - ./gluetun:/gluetun
     restart: unless-stopped
@@ -47,5 +48,22 @@ services:
     volumes:
       - ./qbittorrent:/config
       # Same path inside as on the host: Clyde and Plex see the files at this path too.
+      - /path/to/music-downloads:/path/to/music-downloads
+    restart: unless-stopped
+
+  # Optional: Soulseek (Settings -> Music -> Also search Soulseek). Configure ./slskd/slskd.yml: web.authentication
+  # (an api_keys entry with role readwrite for Clyde), soulseek.username/password (a new name makes a new account),
+  # directories.downloads, and shares.directories (share back what it downloads).
+  slskd:
+    image: slskd/slskd:latest
+    container_name: music-slskd
+    network_mode: service:gluetun   # Soulseek through the VPN too
+    depends_on:
+      - gluetun
+    user: 1000:1000
+    environment:
+      - SLSKD_REMOTE_CONFIGURATION=false
+    volumes:
+      - ./slskd:/app
       - /path/to/music-downloads:/path/to/music-downloads
     restart: unless-stopped

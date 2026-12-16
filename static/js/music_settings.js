@@ -49,7 +49,8 @@
         b.disabled = true; out.textContent = 'Testing…';
         const r = await api('qbit-test', { qbit_url: v('music-qbit_url'), qbit_username: v('music-qbit_username'),
             qbit_password: v('music-qbit_password'), download_path: v('music-download_path'),
-            vpn_check_url: v('music-vpn_check_url'), vpn_check_key: v('music-vpn_check_key') });
+            vpn_check_url: v('music-vpn_check_url'), vpn_check_key: v('music-vpn_check_key'),
+            slsk_url: $('music-slsk_on').checked ? v('music-slsk_url') : '', slsk_key: v('music-slsk_key') });
         b.disabled = false;
         out.textContent = r.success ? r.message : (r.error || 'Failed.');
         out.style.color = r.success ? '#4ade80' : '#f87171';

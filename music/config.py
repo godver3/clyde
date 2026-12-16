@@ -30,7 +30,7 @@ def prepare(new: dict, old: dict) -> str:
                 new[key] = max(-1.0, float(new[key]))
             except (TypeError, ValueError):
                 new[key] = default
-    for key in ('download_path', 'qbit_download_path', 'qbit_url', 'vpn_check_url'):
+    for key in ('download_path', 'qbit_download_path', 'qbit_url', 'vpn_check_url', 'slsk_url', 'slsk_path'):
         if key in new:
             new[key] = str(new.get(key) or '').strip().rstrip('/')
     if new.get('local_download'):

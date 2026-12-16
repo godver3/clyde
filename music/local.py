@@ -27,10 +27,14 @@ SEEDERS = 3
 
 
 def can_download() -> bool:
-    """Switched on and set up, and music can run at all."""
-    from music import worker
+    """qBittorrent or Soulseek switched on and set up, and music can run at all."""
+    from music import slsk, worker
+    return (_qbit_ready() or slsk.available()) and not worker.unavailable_for_local()
+
+
+def _qbit_ready() -> bool:
     cfg = qbit.settings()
-    return cfg['on'] and bool(cfg['url'] and cfg['path']) and not worker.unavailable_for_local()
+    return cfg['on'] and bool(cfg['url'] and cfg['path'])
 
 
 def order() -> str:
@@ -111,6 +115,7 @@ def _is_audio(name: str) -> bool:
 
 def check(rows: List[dict]) -> None:
     """Start waiting downloads while there are free slots, move the running ones on. rows: via='local'."""
+    from music import slsk
     cfg = qbit.settings()
     if not rows or not can_download():
         return
@@ -118,29 +123,154 @@ def check(rows: List[dict]) -> None:
     if not ok:
         logger.warning('local downloads wait: %s', why)
         return
-    qb = qbit.client(cfg)
-    try:
-        qb.ensure_category(cfg['category'], cfg['qbit_path'])
-    except Exception as exc:
-        logger.warning('qBittorrent: %s', exc)
-        return
-    busy = sum(1 for d in rows if d['hash'])
+    qb = qbit.client(cfg) if _qbit_ready() else None
+    if qb:
+        try:
+            qb.ensure_category(cfg['category'], cfg['qbit_path'])
+        except Exception as exc:
+            logger.warning('qBittorrent: %s', exc)
+            qb = None
+    scfg = slsk.settings()
+    soulseek = slsk.available(scfg)
+    busy, searches = sum(1 for d in rows if d['hash'] or d.get('slsk')), 0
     for d in rows:
         album = store.get(d['mbid'])
         if not album:
             store.drop_download(d['mbid'])
             continue
         try:
-            if d['hash']:
-                _move_on(qb, cfg, album, d)
+            if d.get('slsk'):
+                _slsk_move_on(scfg, album, d)
+            elif d['hash']:
+                if qb:
+                    _move_on(qb, cfg, album, d)
             elif busy < AT_ONCE:
+                # Soulseek first (exact files, lengths known before downloading), once per item; then torrents.
+                if soulseek and SLSK_ROUND not in album['tried'] and not d.get('pick') and searches < SLSK_SEARCHES:
+                    searches += 1
+                    if _slsk_start(scfg, album, d):
+                        busy += 1
+                        continue
+                    album = store.get(d['mbid'])
+                if not qb:
+                    if not soulseek or SLSK_ROUND in album['tried']:
+                        _give_up(album, d, 'no one on Soulseek has it')
+                    continue
                 started = _start(qb, cfg, album, d)
                 if started:
                     busy += 1
                 elif started is False:
-                    _give_up(album, d, 'no torrent with enough seeders has it')
-        except qbit.QbitError as exc:
+                    _give_up(album, d, 'no torrent with enough seeders has it' + (' (nor anyone on Soulseek)' if soulseek else ''))
+        except (qbit.QbitError, slsk.SlskError) as exc:
             logger.warning('%s - %s: %s', album['artist'], album['title'], exc)
+
+
+# ---- Soulseek (music/slsk.py) ------------------------------------------------------------------------------------
+SLSK_ROUND = 'slsk:done'  # in an item's tried list: its Soulseek round is over (torrents next)
+SLSK_SEARCHES = 3  # Soulseek searches per watcher round (each takes ~25 s)
+
+
+def _slsk_start(scfg: dict, album: dict, d: dict) -> bool:
+    """Download the item from the best Soulseek user not tried yet. False: none left (its round is over)."""
+    from music import slsk, worker
+    wcfg = worker.settings()
+    tried = list(album['tried'])
+    users = {t[5:] for t in tried if t.startswith('slsk:') and t != SLSK_ROUND}
+    if album['only']:
+        song = album['only'][0]
+        ms = next((t.get('ms') or 0 for t in album['tracks'] if t['title'] == song), 0)
+        results = slsk.search(scfg, f"{match.primary_artist(album['artist'])} {' '.join(match.core(song))}")
+        found = slsk.song_candidates(results, album['artist'], song, ms, wcfg['quality'], wcfg.get('other_versions'))
+    else:
+        results = slsk.search(scfg, f"{album['artist']} {match.plain(album['title'])}")
+        found = slsk.album_candidates(results, album['artist'], match.plain(album['title']), len(album['tracks'] or []), wcfg['quality'])
+    found = [c for c in found if c['username'] not in users]
+    if not found or len(users) >= slsk.TRIES:
+        store.update(album['mbid'], tried=tried + [SLSK_ROUND])
+        logger.info('%s - %s: no one on Soulseek has it (%d answered)', album['artist'],
+                    album['only'][0] if album['only'] else album['title'], len(results))
+        return False
+    pick = found[0]
+    slsk.download(scfg, pick)
+    now = time.time()
+    store.update(album['mbid'], tried=tried + ['slsk:' + pick['username']], job_id='slsk-' + pick['username'],
+                 release_name=f"{pick['name']} (Soulseek: {pick['username']})", quality=pick['quality'], state=store.DOWNLOADING,
+                 error='Downloading on Soulseek: waiting for the user.')
+    store.update_download(album['mbid'], slsk=slsk.encode(pick), started=now, moved_at=now, progress=0, selected=0)
+    logger.info('%s - %s: no cached copy, Soulseek user %s sends %s (%s%s)', album['artist'],
+                album['only'][0] if album['only'] else album['title'], pick['username'], pick['name'], pick['quality'],
+                '' if pick['exact'] else ', another version')
+    return True
+
+
+def _slsk_move_on(scfg: dict, album: dict, d: dict) -> None:
+    import json
+    from music import slsk
+    pick, now = json.loads(d['slsk']), time.time()
+    wanted = {f['filename'] for f in pick['files']}
+    rows = [t for t in slsk.transfers(scfg, pick['username']) if t['filename'] in wanted]
+    states = [str(t.get('state') or '') for t in rows]
+    if not rows or any(s for s in states if 'Completed' in s and 'Succeeded' not in s):
+        return _slsk_next(scfg, album, d, pick, 'the transfer failed' if rows else 'the transfer is gone')
+    if all('Succeeded' in s for s in states):
+        paths = [slsk.local_path(scfg, f) for f in wanted]
+        if all(paths):
+            return _slsk_done(scfg, album, d, pick, paths)
+        return _slsk_next(scfg, album, d, pick, 'the files are not where slskd put them')
+    size = sum(f['size'] for f in pick['files']) or 1
+    progress = sum(int(t.get('bytesTransferred') or 0) for t in rows) / size
+    if progress > d['progress'] + 1e-6:
+        store.update_download(album['mbid'], progress=progress, moved_at=now, selected=1)
+        store.update(album['mbid'], error=f'Downloading on Soulseek: {int(progress * 100)}%')
+    elif not d['selected'] and now - d['started'] > slsk.QUEUED_WAIT:
+        return _slsk_next(scfg, album, d, pick, f'the user did not start sending in {slsk.QUEUED_WAIT // 60} min')
+    elif d['selected'] and now - d['moved_at'] > slsk.STALLED:
+        return _slsk_next(scfg, album, d, pick, f'no progress in {slsk.STALLED // 60} min')
+
+
+def _slsk_done(scfg: dict, album: dict, d: dict, pick: dict, paths: List[str]) -> None:
+    from music import worker
+    store.update(album['mbid'], state=store.WORKING, error='')
+    info = {'tracks': album['tracks'], 'min_tracks': 1 if album['only'] else max(1, int(len(album['tracks'] or []) * 0.9))}
+    if worker._finish(mounts.Local(paths), store.get(album['mbid']), 'slsk-' + pick['username'], info, worker.settings()):
+        store.drop_download(album['mbid'])
+        if d['import_id'] is not None:
+            worker._download_done(album, d)
+        logger.info('%s - %s: downloaded from Soulseek, in the library', album['artist'],
+                    album['only'][0] if album['only'] else album['title'])
+        return
+    for p in paths:
+        _remove_file(p, scfg)
+    _slsk_next(scfg, album, d, pick, 'downloaded, but it is not the right music')
+
+
+def _slsk_next(scfg: dict, album: dict, d: dict, pick: dict, why: str) -> None:
+    from music import slsk
+    logger.info('%s (Soulseek: %s): %s', pick.get('name'), pick['username'], why)
+    slsk.cancel(scfg, pick['username'], [f['filename'] for f in pick['files']])
+    store.update_download(album['mbid'], slsk='', progress=0, started=0, moved_at=0, selected=0)
+    store.update(album['mbid'], job_id='', release_name='', state=store.DOWNLOADING, error='Waiting for a free download slot.')
+
+
+def _remove_file(path: str, scfg: dict) -> None:
+    """Only ever inside the Soulseek download folder."""
+    root = os.path.realpath(scfg['path'])
+    real = os.path.realpath(path)
+    if scfg['path'] and real.startswith(root + os.sep) and os.path.isfile(real):
+        os.remove(real)
+
+
+def forget_soulseek_files(links: List[str]) -> None:
+    """An album removed from the library: the Soulseek files its links point at go too."""
+    from music import slsk
+    scfg = slsk.settings()
+    for link in links:
+        try:
+            target = os.readlink(link) if os.path.islink(link) else ''
+        except OSError:
+            target = ''
+        if target:
+            _remove_file(target, scfg)
 
 
 def _start(qb, cfg: dict, album: dict, d: Optional[dict] = None) -> Optional[bool]:

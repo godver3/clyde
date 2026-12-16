@@ -73,7 +73,8 @@ def _schema(conn: sqlite3.Connection) -> None:
     have = {r['name'] for r in conn.execute('PRAGMA table_info(downloads)')}
     for name, kind in (('via', "TEXT DEFAULT 'rd'"), ('hash', "TEXT DEFAULT ''"), ('release_key', "TEXT DEFAULT ''"),
                        ('selected', 'INTEGER DEFAULT 0'), ('progress', 'REAL DEFAULT 0'), ('moved_at', 'REAL DEFAULT 0'),
-                       ('pick', "TEXT DEFAULT ''")):  # a release picked by hand (JSON): the only one tried
+                       ('pick', "TEXT DEFAULT ''"),  # a release picked by hand (JSON): the only one tried
+                       ('slsk', "TEXT DEFAULT ''")):  # the Soulseek user and files being downloaded (JSON, music/slsk.py)
         if name not in have:
             conn.execute(f'ALTER TABLE downloads ADD COLUMN {name} {kind}')
     conn.execute('''CREATE TABLE IF NOT EXISTS imports (
@@ -242,7 +243,7 @@ def add_download(mbid: str, iid: Optional[int], pos: Optional[int], via: str = '
                   (mbid, iid, pos, via))
 
 
-_DOWNLOAD_FIELDS = frozenset({'started', 'hash', 'release_key', 'selected', 'progress', 'moved_at', 'pick'})
+_DOWNLOAD_FIELDS = frozenset({'started', 'hash', 'release_key', 'selected', 'progress', 'moved_at', 'pick', 'slsk'})
 
 
 def update_download(mbid: str, **f) -> None:
@@ -371,7 +372,8 @@ def queue_view(now: float) -> dict:
     with closing(_connect()) as c:
         albums = [dict(r) for r in c.execute(
             "SELECT a.mbid, a.artist, a.title, a.only, a.state, a.error, a.next_try, a.blacklisted, a.release_name, "
-            "COALESCE(d.progress, 0) AS progress, COALESCE(d.selected, 0) AS selected, COALESCE(d.via, '') AS via "
+            "COALESCE(d.progress, 0) AS progress, COALESCE(d.selected, 0) AS selected, COALESCE(d.via, '') AS via, "
+            "COALESCE(d.slsk, '') AS slsk "
             "FROM albums a LEFT JOIN downloads d ON d.mbid = a.mbid "
             "WHERE a.state IN (?, ?, ?) OR (a.state = ? AND a.blacklisted = 0 AND a.next_try > 0)",
             (WANTED, WORKING, DOWNLOADING, FAILED))]
@@ -389,7 +391,7 @@ def queue_view(now: float) -> dict:
         if a['state'] == FAILED:
             status, sort = 'Sleeping', a['next_try']
         elif a['state'] == DOWNLOADING:
-            where = 'qBittorrent'
+            where = 'Soulseek' if a['slsk'] else 'qBittorrent'
             status = f"Downloading on {where} {int(a['progress'] * 100)}%" if a['selected'] or a['via'] != 'local' else f'Waiting for {where}'
             sort = now - 1
         else:

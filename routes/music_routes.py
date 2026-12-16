@@ -373,6 +373,13 @@ def qbit_test():
     parts = [f'qBittorrent {version}']
     if cfg['path'] and not os.path.isdir(cfg['path']):
         return _fail(f"qBittorrent {version} answers, but the download folder {cfg['path']} does not exist inside Clyde.")
+    if str(data.get('slsk_url') or '').strip():
+        from music import slsk
+        scfg = {'url': str(data['slsk_url']).strip().rstrip('/'), 'key': str(data.get('slsk_key') or ''), 'path': '', 'on': True}
+        try:
+            parts.append(f'slskd {slsk.version(scfg)}' + ('' if slsk.connected(scfg) else ' (not logged in to Soulseek)'))
+        except Exception as exc:
+            return _fail(f'{parts[0]} answers, but slskd does not ({exc}).')
     if cfg['vpn_url']:
         ok, why = qbit.vpn_status(cfg)
         if not ok:

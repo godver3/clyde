@@ -473,6 +473,8 @@ def _drop(mount, job: str) -> None:
     from music import local
     if local.job_hash(job):
         return local.forget(job)
+    if job.startswith('slsk-'):
+        return  # Soulseek: nothing on a mount or debrid account (its files: local.forget_soulseek_files)
     p, torrent_id = mounts._torrent(job)
     if p:
         try:
@@ -1074,6 +1076,9 @@ def remove(mbid: str) -> None:
     if not album:
         return
     store.delete(mbid)
+    if (album.get('job_id') or '').startswith('slsk-'):  # downloaded from Soulseek: those files are ours
+        from music import local
+        local.forget_soulseek_files(album['files'])
     for path in album['files']:
         if os.path.islink(path):
             os.unlink(path)
