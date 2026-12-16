@@ -479,3 +479,17 @@ def test_search_releases_searches_torrents_fresh(db, monkeypatch):
     finally:
         worker._fresh.on = False
     assert calls == []
+
+
+def test_an_imports_musicbrainz_album_is_not_downloaded_as_an_album(db, monkeypatch):
+    monkeypatch.setattr(worker, 'unavailable', lambda: '')
+    monkeypatch.setattr(worker, '_debrid', lambda: object())
+    monkeypatch.setattr(worker, 'settings', lambda: {'source': 'debrid', 'quality': 'flac', 'library_path': '/l'})
+    monkeypatch.setattr(worker, 'search_torrents', lambda a, b: [])
+    monkeypatch.setattr(worker, 'search_indexers', lambda a, b: [])
+    monkeypatch.setattr(worker.catalog, 'details', lambda m: {'tracks': [], 'min_tracks': 1})
+    monkeypatch.setattr(worker.mounts, 'get', lambda: SimpleNamespace(usenet=lambda: True))
+    monkeypatch.setattr(local, 'can_download', lambda: True)
+    store.add('cfb6d690-2574-499d-b88f-9042c1e02bc4', artist='A', title='B')
+    worker.fetch_now('cfb6d690-2574-499d-b88f-9042c1e02bc4')  # how the import fetches
+    assert store.downloads() == []

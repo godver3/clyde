@@ -220,10 +220,17 @@ def out_of_quota() -> bool:
         indexer_quota.allow(n, 'api') and indexer_quota.allow(n, 'grab') for n in names)
 
 
+_for_import = threading.local()  # set while an import fetches: its albums are looked into for songs
+
+
 def fetch_now(mbid: str) -> None:
     """start(), but in this thread (imports go one album at a time)."""
     if _claim(mbid):
-        _run(mbid)
+        _for_import.on = True
+        try:
+            _run(mbid)
+        finally:
+            _for_import.on = False
 
 
 def search_indexers(artist: str, album: str) -> List[dict]:
@@ -555,7 +562,7 @@ def _fetch(mbid: str) -> None:
                             quality=album['quality'], error='No release found for the addition.')
     # Nothing cached: qBittorrent downloads the album (opt-in), when it was asked for as an album (Discover, Seerr).
     # An import's own entries (DIRECT ids) look for songs: their songs go to qBittorrent one by one.
-    if not album['only'] and not mbid.startswith(DIRECT) and local.can_download():
+    if not album['only'] and not mbid.startswith(DIRECT) and not getattr(_for_import, 'on', False) and local.can_download():
         logger.info('%s - %s: nothing cached, queued for qBittorrent', album['artist'], album['title'])
         return local.queue(mbid)
     retry.fail_album(mbid, 'No complete release found.' if seen else 'No matching release found.')
