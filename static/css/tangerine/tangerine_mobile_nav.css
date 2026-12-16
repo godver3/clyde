@@ -1580,3 +1580,28 @@ body.tangerine-theme #helpModalOverlay {
         max-width: 178px;
     }
 }
+/* ── State history popup (static/js/item_history.js) ───── */
+body.tangerine-theme .universal-popup .popup-content.item-history-popup {
+    max-width: 640px !important;
+    width: 92vw !important;
+}
+.item-history-popup .ih-body { max-height: 60vh; overflow-y: auto; text-align: left; overflow-wrap: anywhere; }
+.item-history-popup .ih-list { display: flex; flex-direction: column; }
+.item-history-popup .ih-row { padding: 7px 2px; border-bottom: 1px solid var(--st-border, #2d2d2d); }
+.item-history-popup .ih-row:last-child { border-bottom: none; }
+.item-history-popup .ih-line {
+    display: flex; justify-content: space-between; align-items: baseline; gap: 12px;
+    font-size: 13px; color: var(--st-text, #e0e0e0); line-height: 1.4;
+}
+.item-history-popup .ih-when { font-size: 11px; color: var(--st-text3, #888); white-space: nowrap; }
+.item-history-popup .ih-why {
+    font-size: 12px; color: var(--st-text2, #aaa); line-height: 1.45;
+    margin-top: 2px; word-break: break-word;
+}
+.item-history-popup .ih-chip {
+    font-size: 10px; padding: 1px 6px; margin-left: 4px; border-radius: 4px;
+    border: 1px solid var(--st-border, #2d2d2d); color: var(--st-text3, #888);
+}
+@media (max-width: 600px) {
+    .item-history-popup .ih-line { flex-direction: column; gap: 0; }
+}

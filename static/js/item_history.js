@@ -13,7 +13,6 @@
     };
     const num = v => (typeof v === 'number' ? (Math.round(v * 100) / 100).toString() : esc(v));
     const label = key => key.replace(/_breakdown$/, '').replace(/_score$/, '').replace(/_/g, ' ');
-    const cell = 'padding:3px 8px';
 
     function grabWhy(d) {
         if (!d) return '';
@@ -41,16 +40,21 @@
     }
 
     function itemSection(data) {
-        const rows = data.history.map(h =>
-            `<tr><td style="white-space:nowrap;${cell}">${when(h.changed_at)}</td>` +
-            `<td style="white-space:nowrap;${cell}">${esc(h.old_state || 'new')} &rarr; <b>${esc(h.new_state || '')}</b></td>` +
-            `<td style="${cell}">${esc(h.version || '')}</td>` +
-            `<td style="${cell};word-break:break-word">${esc(h.reason || '')}</td></tr>`).join('');
+        // One stacked entry per change: the change and time on one line, who/why
+        // underneath. A 4-column table wrapped into tall rows in the narrow popup.
+        let lastVersion = null;
+        const rows = data.history.map((h, i) => {
+            const version = h.version || '';
+            const showVersion = version && (i === 0 ? false : version !== lastVersion);
+            lastVersion = version || lastVersion;
+            return `<div class="ih-row">` +
+                `<div class="ih-line"><span class="ih-change">${esc(h.old_state || 'new')} &rarr; <b>${esc(h.new_state || '')}</b>` +
+                (showVersion ? ` <span class="ih-chip">${esc(version)}</span>` : '') + `</span>` +
+                `<span class="ih-when">${when(h.changed_at)}</span></div>` +
+                (h.reason ? `<div class="ih-why">${esc(h.reason)}</div>` : '') + `</div>`;
+        }).join('');
         const table = rows
-            ? `<table style="width:100%;font-size:12px;border-collapse:collapse"><thead><tr>` +
-              `<th style="text-align:left;${cell}">When</th><th style="text-align:left;${cell}">Change</th>` +
-              `<th style="text-align:left;${cell}">Version</th><th style="text-align:left;${cell}">Who / why</th></tr></thead>` +
-              `<tbody>${rows}</tbody></table>`
+            ? `<div class="ih-list">${rows}</div>`
             : `<div style="font-size:12px;opacity:.8">No state changes recorded yet.</div>`;
         const grabs = (data.grabs || []).map(g =>
             `<div style="padding:4px 0;border-top:1px solid rgba(128,128,128,.25)">` +
@@ -91,8 +95,13 @@
         window.showPopup({
             type: window.POPUP_TYPES.INFO,
             title: heading ? `State history: ${esc(heading)}` : `State history: item ${esc(ids[0])}`,
-            message: `<div style="max-height:60vh;overflow:auto;text-align:left">${sections}</div>` +
+            message: `<div class="ih-body">${sections}</div>` +
                      `<div style="margin-top:8px;font-size:11px;opacity:.7">${since}</div>`,
+            autoClose: 0,
         });
+        // The theme caps popups at 360px; this one holds a log, so widen it.
+        const popups = document.querySelectorAll('.universal-popup .popup-content');
+        const last = popups[popups.length - 1];
+        if (last) last.classList.add('item-history-popup');
     };
 })();
