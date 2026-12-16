@@ -111,6 +111,8 @@ def discover(row):
             albums = catalog.genre(request.args['q'])
         elif row == 'search' and request.args.get('q', '').strip():
             albums = catalog.search(request.args['q'].strip()[:200])
+        elif row == 'search-songs' and request.args.get('q', '').strip():
+            albums = catalog.search_songs(request.args['q'].strip()[:200])
         else:
             return _fail('unknown list', 404)
     except Exception as exc:
@@ -174,7 +176,8 @@ def releases():
     if song and song not in [t['title'] for t in album['tracks']]:
         return _fail('That song is not on this album.')
     found = worker.search_releases(album, song)
-    keep = ('name', 'indexer', 'quality', 'bytes', 'seeders', 'source', 'key', 'url', 'magnet', 'link', 'hash', 'dead', 'not_wanted')
+    keep = ('name', 'indexer', 'quality', 'bytes', 'seeders', 'source', 'key', 'url', 'magnet', 'link', 'hash', 'dead', 'not_wanted',
+            'chart', 'named')
     return jsonify({'success': True, 'releases': [{k: r[k] for k in keep if k in r} for r in found],
                     'local': _local_on(), 'debrid': worker.debrid_name(), 'artist': album['artist']})
 

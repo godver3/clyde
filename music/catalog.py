@@ -147,6 +147,25 @@ def search(query: str) -> List[dict]:
     return _cached('s:' + query.lower(), 3600, load)
 
 
+def search_songs(query: str) -> List[dict]:
+    """Songs as Discover song cards, from Apple's public search (fast, and it ranks "song artist" well, where
+    MusicBrainz's free text did not); MusicBrainz finds the album when one is opened."""
+    def load():
+        rows = _get('https://itunes.apple.com/search', term=query, entity='song', limit=50, country='US').get('results') or []
+        out, seen = [], set()
+        for r in rows:
+            artist, title = r.get('artistName') or '', r.get('trackName') or ''
+            key = (artist.lower(), title.lower())
+            if not artist or not title or key in seen:
+                continue
+            seen.add(key)
+            album = re.sub(r'\s+-\s+(Single|EP)$', '', r.get('collectionName') or '')
+            out.append({'mbid': '', 'artist': artist, 'title': title, 'year': (r.get('releaseDate') or '')[:4], 'kind': 'Song',
+                        'song': True, 'album': album, 'cover': (r.get('artworkUrl100') or '').replace('100x100', '300x300')})
+        return out
+    return _cached('ss:' + query.lower(), 3600, load)
+
+
 VARIOUS = '89ad4ac3-39f7-470e-963a-56509c546377'  # "Various Artists": hundreds of thousands of albums
 
 

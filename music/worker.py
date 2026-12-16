@@ -567,14 +567,14 @@ def search_releases(album: dict, song: str = '') -> List[dict]:
     if song:
         first = match.primary_artist(album['artist'])
         found = match.holders(search_indexers(first, ' '.join(match.core(song))), first, song)
-        found += _download_candidates({**album, 'only': [song], 'tried': [], 'year': album.get('year') or ''})
+        found += _download_candidates({**album, 'only': [song], 'tried': [], 'year': album.get('year') or ''}, chart_packs=100)
         words = set(match.normalize(song))
         for r in found:
             name = set(match.normalize(r['name']))
             r.setdefault('named', words <= name)
             r.setdefault('other_version', bool(name & OTHER_VERSIONS - words))
             r.setdefault('has', False)
-        found.sort(key=lambda r: (not r['has'], not r['named'], r['other_version'], 'magnet' not in r, -(r.get('seeders') or 0)))
+        found.sort(key=_song_order)
     else:
         title = match.plain(album['title'])
         credit = album.get('credit') or album['artist']
@@ -593,7 +593,8 @@ def search_releases(album: dict, song: str = '') -> List[dict]:
         if r['key'] in seen:
             continue
         seen.add(r['key'])
-        out.append({**r, 'source': 'torrent' if 'magnet' in r else 'usenet', 'dead': r['key'] in dead, 'not_wanted': not_wanted(r)})
+        out.append({**r, 'source': 'torrent' if 'magnet' in r else 'usenet', 'dead': r['key'] in dead, 'not_wanted': not_wanted(r),
+                    'chart': bool(r.get('chart'))})
     return out[:150]
 
 
@@ -836,15 +837,15 @@ OTHER_VERSIONS = {'remix', 'mix', 'live', 'acoustic', 'instrumental', 'karaoke',
                   'remastered', 'demo', 'edit', 'version', 'rework', 'bootleg'}
 
 
-def _download_candidates(album: dict) -> List[dict]:
+def _download_candidates(album: dict, chart_packs: int = 0) -> List[dict]:
     """Torrents that may hold a song (music/local.py downloads only its file): those naming the artist, and the year's
     chart packs, with enough seeders; the ones known to hold the song first, then those named after it, the most
     seeders first."""
     from music.local import SEEDERS
     artist, title = album['artist'], album['only'][0]
     found = match.packs(search_torrents(artist, title) + search_torrents(artist, ''), artist)
-    if album['year']:
-        found += match.packs(search_torrents(f"Billboard Hot 100 {album['year']}", ''), artist, album['year'])
+    charts = match.packs(search_torrents(f"Billboard Hot 100 {album['year']}", ''), artist, album['year']) if album['year'] else []
+    found += [{**r, 'chart': True} for r in charts]
     words, out = set(match.normalize(title)), {}
     for r in found:
         known = store.listing(r['hash']) if r['hash'] else None
@@ -856,8 +857,20 @@ def _download_candidates(album: dict) -> List[dict]:
             continue
         out.setdefault(r['hash'] or r['key'], {**r, 'has': known is not None, 'named': words <= name,
                                                'other_version': bool(name & OTHER_VERSIONS - words)})
-    # Known to hold it, then named after it (its own version before remixes and live takes), then the most seeders.
-    return sorted(out.values(), key=lambda r: (not r['has'], not r['named'], r['other_version'], -r['seeders']))
+    # Known to hold it, then named after it (its own version before remixes and live takes), then the artist's own
+    # albums and discographies, then a few of the year's chart packs (a song that never charted is in none); the
+    # most seeders first in each.
+    ranked = sorted(out.values(), key=_song_order)
+    return [r for n, r in enumerate(ranked) if r['has'] or not r.get('chart')
+            or sum(1 for x in ranked[:n] if x.get('chart') and not x['has']) < (chart_packs or CHART_PACKS)]
+
+
+CHART_PACKS = 5
+
+
+def _song_order(r: dict) -> tuple:
+    return (not r.get('has'), not r.get('named'), bool(r.get('other_version')), bool(r.get('chart')), 'magnet' not in r,
+            -(r.get('seeders') or 0))
 
 
 def _download_done(album: dict, d: dict) -> None:

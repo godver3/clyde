@@ -717,6 +717,19 @@ def test_song_candidates_skip_other_songs_singles_and_go_by_seeders(quiet_import
         'Dax - Depression [Single]', 'Dax - Depression (Remix) Single', 'Dax - Pain Changes People [Album]', 'Dax - Discography 2016-2023 MP3']
 
 
+def test_chart_packs_come_after_the_artists_albums_and_only_a_few(quiet_import, monkeypatch):
+    def search(q, a):
+        if q.startswith('Billboard'):
+            return [{'name': f'Billboard Hot 100 Singles Chart ({n} October 2022) Mp3', 'bytes': 8e8, 'seeders': 100 - n,
+                     'magnet': f"magnet:?xt=urn:btih:{chr(97 + n) * 40}", 'indexer': 'j'} for n in range(8)]
+        return [{'name': 'Dax - What is life (2023) Mp3', 'bytes': 1e8, 'seeders': 7, 'magnet': 'magnet:?xt=urn:btih:' + 'z' * 40, 'indexer': 'j'}]
+    monkeypatch.setattr(worker, 'search_torrents', search)
+    store.add('x', artist='Dax', title='Depression', only=['Depression'], year='2022')
+    out = worker._download_candidates(store.get('x'))
+    assert out[0]['name'] == 'Dax - What is life (2023) Mp3' and len(out) == 1 + worker.CHART_PACKS
+    assert all(r['chart'] for r in out[1:]) and out[1]['seeders'] == 100
+
+
 def test_song_candidates_leave_out_what_was_tried(quiet_import, monkeypatch):
     """A tracker release tried by its .torrent link is not tried again, by that name or once a search knows its hash."""
     monkeypatch.setattr(worker, 'search_torrents', lambda q, a: [

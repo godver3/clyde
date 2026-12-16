@@ -273,7 +273,9 @@
             const li = el('li'), t = el('span', 't');
             t.append(el('b', '', r.name));
             const bits = [r.source === 'usenet' ? 'Usenet' : 'Torrent', r.indexer, size(r.bytes),
-                r.source === 'torrent' ? (r.seeders || 0) + ' seeders' : ''].filter(Boolean).join(' · ');
+                r.source === 'torrent' ? (r.seeders || 0) + ' seeders' : '',
+                song && r.chart ? 'chart pack: may not have it' : song && !r.named ? 'may have it' : '',
+                song && r.source === 'torrent' && r.bytes > 1e8 ? 'only the song\'s file is downloaded' : ''].filter(Boolean).join(' · ');
             t.append(el('div', 'mu-muted', bits));
             if (r.dead || r.not_wanted) t.append(el('div', 'mu-warn-line', r.dead ? 'Failed before (broken or incomplete)' : 'On the Not Wanted list'));
             const q = el('span', 'mu-badge ' + (r.quality === 'mp3' ? '' : 'ready'), { flac: 'FLAC', hires: '24-bit', mp3: 'MP3' }[r.quality] || r.quality || '?');
@@ -389,13 +391,24 @@
         });
     }
     else if (ARTIST) $('mu-q').oninput = () => { if (artist) drawArtist(); };
-    else $('mu-q').onkeydown = e => {
-        const q = $('mu-q').value.trim();
-        if (e.key !== 'Enter' || !q) return;
-        document.querySelectorAll('.mu-chip').forEach(x => x.classList.remove('on'));
-        discover('search', q);
-        findArtists(q);
-    };
+    else {
+        // Searches as you type (MusicBrainz is slow: after a pause), Enter at once; in Songs, songs.
+        let typing = null, searched = '';
+        const search = () => {
+            clearTimeout(typing);
+            const q = $('mu-q').value.trim();
+            if (q.length < 2 || q === searched) return;
+            searched = q;
+            const songs = (document.querySelector('.mu-mode.on') || {}).dataset?.mode === 'songs';
+            document.querySelectorAll('.mu-chip').forEach(x => x.classList.remove('on'));
+            discover(songs ? 'search-songs' : 'search', q);
+            findArtists(q);
+        };
+        $('mu-q').onkeydown = e => { if (e.key === 'Enter') { searched = ''; search(); } };
+        $('mu-q').oninput = () => { clearTimeout(typing); typing = setTimeout(search, 700); };
+        // Albums <-> Songs with a search typed: the same search in the other mode (after the mode's own list starts)
+        document.querySelectorAll('.mu-mode').forEach(b => b.addEventListener('click', () => { searched = ''; search(); }));
+    }
     $('mu-modal').onclick = e => { if (e.target === $('mu-modal')) close(); };
     document.addEventListener('keydown', e => { if (e.key === 'Escape') close(); });
     loadMine().then(() => { if (ARTIST) loadArtist(); else if (!LIBRARY) discover('charts'); });

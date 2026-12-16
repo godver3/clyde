@@ -294,3 +294,17 @@ def test_music_uses_any_debrid_service_the_mount_can_stream(monkeypatch):
     tb = SimpleNamespace(supports_mount_links=True)
     monkeypatch.setattr(debrid, 'get_grab_providers', lambda: [SimpleNamespace(), tb])
     assert worker._debrid() is tb
+
+
+def test_song_search_uses_apple_search(monkeypatch):
+    from music import catalog
+    monkeypatch.setattr(catalog, '_cache', {})
+    asked = []
+    monkeypatch.setattr(catalog, '_get', lambda url, **p: asked.append((url, p)) or {'results': [
+        {'artistName': 'Dax', 'trackName': 'Depression', 'collectionName': 'Depression - Single', 'releaseDate': '2022-01-01T00:00:00Z',
+         'artworkUrl100': 'https://a/100x100bb.jpg'},
+        {'artistName': 'Dax', 'trackName': 'Depression', 'collectionName': 'Best Of', 'releaseDate': '2023'}]})
+    out = catalog.search_songs('depression dax')
+    assert out == [{'mbid': '', 'artist': 'Dax', 'title': 'Depression', 'year': '2022', 'kind': 'Song', 'song': True,
+                    'album': 'Depression', 'cover': 'https://a/300x300bb.jpg'}]
+    assert asked[0][1]['entity'] == 'song' and asked[0][1]['term'] == 'depression dax'
