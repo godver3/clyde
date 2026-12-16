@@ -1,6 +1,7 @@
 """Music follows the main program's rules: Sleeping -> Blacklisted, the Not Wanted lists, the main log and Settings."""
 import logging
 import time
+from types import SimpleNamespace
 
 import pytest
 
@@ -247,3 +248,49 @@ def test_library_album_opens_without_musicbrainz(db, monkeypatch):
     import time as _t
     _t.sleep(0.2)
     assert warmed == [mbid]
+
+
+class _WholeTorrentProvider:
+    """A TorBox/AllDebrid/Premiumize/Debrid-Link stand-in: whole torrents, no file selection."""
+    supports_mount_links = True
+    MUSIC_READY_WAIT = 0
+
+    def __init__(self, files, cached=True):
+        self.files, self.cached, self.removed, self.added = files, cached, [], []
+
+    def add_torrent(self, magnet):
+        self.added.append(magnet)
+        return 't1'
+
+    def mount_files(self, tid):
+        return ('Album', [{'name': n, 'size': 1, 'file_id': str(i)} for i, n in enumerate(self.files)]) if self.cached else None
+
+    def remove_torrent(self, tid, reason=None):
+        self.removed.append(tid)
+
+
+def _base_add_music(p, *a, **k):
+    from debrid.base import DebridProvider
+    return DebridProvider.add_music(p, *a, **k)
+
+
+def test_other_debrid_services_add_cached_music(monkeypatch):
+    seen = []
+    p = _WholeTorrentProvider(['Album/01 One.flac', 'Album/02 Two.flac', 'Album/cover.jpg'])
+    assert _base_add_music(p, 'magnet:?xt=urn:btih:' + 'a' * 40, seen.append) == 't1' and seen == ['t1'] and p.removed == []
+    p = _WholeTorrentProvider(['Album/01 One.flac'], cached=False)  # still downloading on the service: not cached
+    assert _base_add_music(p, 'magnet:x', seen.append) is None and p.removed == ['t1']
+    p = _WholeTorrentProvider(['Movie/movie.mkv'])  # no audio
+    assert _base_add_music(p, 'magnet:x', seen.append) is None and p.removed == ['t1']
+    p = _WholeTorrentProvider(['Pack/01 Other.mp3'])  # a pack without the wanted song
+    assert _base_add_music(p, 'magnet:x', seen.append, wanted=lambda paths: []) is None and p.removed == ['t1']
+    p = _WholeTorrentProvider(['Pack/01 Levels.mp3'])
+    assert _base_add_music(p, 'magnet:x', seen.append, wanted=lambda paths: paths[:1]) == 't1' and p.removed == []
+
+
+def test_music_uses_any_debrid_service_the_mount_can_stream(monkeypatch):
+    import debrid
+    monkeypatch.setattr(worker.mounts, 'get', lambda: object())
+    tb = SimpleNamespace(supports_mount_links=True)
+    monkeypatch.setattr(debrid, 'get_grab_providers', lambda: [SimpleNamespace(), tb])
+    assert worker._debrid() is tb

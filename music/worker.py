@@ -86,11 +86,12 @@ def settings() -> dict:
 
 
 def _debrid() -> Optional[object]:
-    """The first debrid account music can be added to (Real-Debrid for now)."""
+    """The first debrid account music can be added to: one the built-in mount or cli_mount can stream from
+    (Real-Debrid, TorBox, AllDebrid, Premiumize, Debrid-Link)."""
     from debrid import get_grab_providers
     if not mounts.get():
         return None
-    return next((p for p in get_grab_providers() if hasattr(p, 'add_music')), None)
+    return next((p for p in get_grab_providers() if getattr(p, 'supports_mount_links', False)), None)
 
 
 def enabled() -> bool:
