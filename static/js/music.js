@@ -90,13 +90,14 @@
             b.tabIndex = 0; b.setAttribute('role', 'button');
             b.onkeydown = e => { if (e.key === 'Enter' && e.target === b) b.click(); };
             c.append(quick(a, m));
-            if (m) c.append(el('div', 'mu-badge ' + m.state, label(m)));
+            if (m) c.append(el('div', 'mu-badge ' + badgeClass(m), label(m)));
             b.append(c, el('b', '', a.title), el('span', '', a.artist), el('span', '', [a.year, a.kind].filter(Boolean).join(' · ')));
             b.onclick = () => open(a.song ? { artist: a.artist, title: a.album || a.title } : a);
             return b;
         }));
     }
 
+    const badgeClass = m => m.state === 'failed' && !m.blacklisted && m.next_try ? 'sleeping' : m.state;
     function label(m) {
         const n = m.only.length;
         if (m.state === 'failed' && m.blacklisted) return 'Blacklisted';
@@ -120,10 +121,70 @@
         clearTimeout(timer);
         if ([...songs.values()].includes('working') || d.albums.some(a => a.state === 'wanted' || a.state === 'working')) timer = setTimeout(poll, 3000);
     }
+    // ---- Library: cards or a list, sorted; both remembered in this browser ----
+    const pref = (k, d) => { try { return localStorage.getItem('music.' + k) || d; } catch (e) { return d; } };
+    const keep = (k, v) => { try { localStorage.setItem('music.' + k, v); } catch (e) { /* private mode */ } };
+    let libView = pref('view', 'cards'), libSort = pref('sort', 'added:desc');
+    const QUALITY = { hires: '24-bit FLAC', flac: 'FLAC', mp3: 'MP3' };
+    const songCount = a => a.state === 'ready' ? (a.only.length ? a.songs.length : Math.max(a.songs.length, (a.files || []).length)) : 0;
+    const statusRank = a => ({ working: 0, wanted: 1, downloading: 2, failed: a.blacklisted ? 5 : 4, ready: 6 })[a.state] ?? 3;
+    const text = v => (v || '').toLowerCase();
+    const SORTS = {
+        added: a => a.added_at || 0, artist: a => text(a.artist), title: a => text(a.title), year: a => parseInt(a.year, 10) || 0,
+        songs: a => songCount(a), quality: a => ['hires', 'flac', 'mp3'].indexOf(a.quality) + 1 || 9, status: statusRank,
+    };
+    function sorted(list) {
+        const [key, dir] = libSort.split(':'), get = SORTS[key] || SORTS.added, sign = dir === 'desc' ? -1 : 1;
+        const cmp = (x, y) => x < y ? -1 : x > y ? 1 : 0;
+        // Ties: artist, then year, then album.
+        return list.slice().sort((a, b) => sign * cmp(get(a), get(b)) || cmp(text(a.artist), text(b.artist)) ||
+            cmp(SORTS.year(a), SORTS.year(b)) || cmp(text(a.title), text(b.title)));
+    }
+    function setSort(value) {
+        libSort = value; keep('sort', value);
+        if (![...$('mu-sort').options].some(o => o.value === value)) $('mu-sort').append(new Option(value, value));
+        $('mu-sort').value = value;
+        drawMine();
+    }
+    function drawList(albums) {
+        shown = albums;
+        const [key, dir] = libSort.split(':');
+        const head = el('div', 'mu-row head');
+        head.append(el('span'));
+        [['title', 'Album', 'asc'], ['artist', 'Artist', 'asc', 1], ['year', 'Year', 'desc', 1], ['songs', 'Songs', 'desc', 1],
+         ['quality', 'Quality', 'asc', 1], ['status', 'Status', 'asc'], ['added', 'Added', 'desc', 1]].forEach(([k, name, first, small]) => {
+            const b = el('button', k === key ? 'on' : '', name + (k === key ? (dir === 'asc' ? ' ▲' : ' ▼') : ''));
+            b.type = 'button'; b.title = 'Sort by ' + name.toLowerCase();
+            b.onclick = () => setSort(k + ':' + (k === key ? (dir === 'asc' ? 'desc' : 'asc') : first));
+            if (small) b.classList.add('sm-hide');
+            head.append(b);
+        });
+        head.append(el('span'));
+        $('mu-grid').replaceChildren(head, ...albums.map(a => {
+            const r = el('div', 'mu-row'), m = find(a) || a, total = (a.tracks || []).length, n = songCount(a);
+            r.tabIndex = 0; r.setAttribute('role', 'button');
+            r.onkeydown = e => { if (e.key === 'Enter' && e.target === r) r.click(); };
+            const c = cover(a), status = el('span');
+            status.append(el('span', 'mu-badge ' + badgeClass(m), label(m)));
+            if (m.error && m.state === 'failed') status.title = m.error;
+            const name = el('b', '', a.title);
+            name.append(el('span', 'sub', a.artist));  // phones: the artist under the album
+            r.append(c, name, el('span', 'dim sm-hide', a.artist), el('span', 'dim sm-hide', a.year || ''),
+                el('span', 'dim sm-hide', n ? (total && !a.only.length && n <= total ? n + '/' + total : String(n)) : ''),
+                el('span', 'dim sm-hide', a.state === 'ready' ? QUALITY[a.quality] || '' : ''), status,
+                el('span', 'dim sm-hide', a.added_at ? new Date(a.added_at * 1000).toLocaleDateString() : ''), quick(a, m));
+            r.onclick = () => open(a);
+            return r;
+        }));
+    }
     function drawMine() {
         const q = $('mu-q').value.trim().toLowerCase(), all = [...mine.values()];
-        const hits = all.filter(a => (a.artist + ' ' + a.title).toLowerCase().includes(q));
-        draw(hits);
+        const hits = sorted(all.filter(a => (a.artist + ' ' + a.title).toLowerCase().includes(q)));
+        $('mu-grid').classList.toggle('mu-list', libView === 'list');
+        document.querySelectorAll('.mu-views button').forEach(b => b.classList.toggle('on', b.dataset.view === libView));
+        $('mu-count').textContent = all.length ? (hits.length === all.length ? all.length : hits.length + ' of ' + all.length) +
+            (all.length === 1 ? ' album' : ' albums') : '';
+        if (libView === 'list' && hits.length) drawList(hits); else draw(hits);
         note(hits.length ? '' : all.length ? 'Nothing matches.' : 'No albums yet. Find one under Music, Discover.');
     }
     async function poll() {
@@ -246,7 +307,15 @@
             findArtists('');
         };
     });
-    if (LIBRARY) $('mu-q').oninput = drawMine;
+    if (LIBRARY) {
+        $('mu-q').oninput = drawMine;
+        $('mu-sort').value = libSort;
+        if ($('mu-sort').value !== libSort) setSort('added:desc');
+        $('mu-sort').onchange = () => setSort($('mu-sort').value);
+        document.querySelectorAll('.mu-views button').forEach(b => {
+            b.onclick = () => { libView = b.dataset.view; keep('view', libView); drawMine(); };
+        });
+    }
     else if (ARTIST) $('mu-q').oninput = () => { if (artist) drawArtist(); };
     else $('mu-q').onkeydown = e => {
         const q = $('mu-q').value.trim();

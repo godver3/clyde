@@ -848,13 +848,33 @@ def _finish(mount, album: dict, job: str, info: dict, cfg: dict, key: str = '', 
             os.rmdir(album['folder'])  # only when empty
         except OSError:
             pass
+    before = {t for t, _ in album.get('songs') or []}
     store.update(album['mbid'], state=store.READY, error='', folder=folder, files=links,
                  songs=[[t, os.path.join(folder, names.get(f) or os.path.basename(f))] for t, f in picked.items()])
+    notify_collected(store.get(album['mbid']) or album, [t for t in picked if t not in before])
     logger.info('%s - %s: ready, %d tracks from %s', album['artist'], album['title'], len(links), name)
     forget_in_plex(set(album['files']) - set(links))
     scan_plex(folder)
     jellyfin.updated(folder)
     return True
+
+
+QUALITY_LABEL = {'flac': 'FLAC', 'hires': '24-bit FLAC', 'mp3': 'MP3'}
+
+
+def notify_collected(album: dict, new: List[str]) -> None:
+    """Collected notifications, through the same queue as films and shows (each target's "Collected" switch applies).
+    A whole album is one notification; songs of an import or a request are one each. Nothing when no song is new
+    (a release replaced, links made again)."""
+    if not new:
+        return
+    from database.database_writing import add_to_collected_notifications
+    titles = [album['title']] if not album['only'] else new
+    for title in titles:
+        add_to_collected_notifications({
+            'id': f"music:{album['mbid']}:{title}", 'type': 'music', 'title': f"{album['artist']} - {title}",
+            'year': album.get('year') or '', 'version': QUALITY_LABEL.get(album.get('quality') or '', ''),
+            'new_state': 'Collected', 'is_upgrade': False, 'filled_by_file': album.get('release_name') or ''})
 
 
 def probe(files: List[str]) -> List[dict]:

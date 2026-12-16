@@ -185,3 +185,30 @@ def test_threads_opening_a_new_music_db_at_once_do_not_clash(db):
     from concurrent.futures import ThreadPoolExecutor
     with ThreadPoolExecutor(8) as pool:
         assert list(pool.map(lambda _: store.get('x'), range(32))) == [None] * 32
+
+
+def test_collected_notifications_go_through_the_main_queue(db, monkeypatch):
+    from database import database_writing
+    sent = []
+    monkeypatch.setattr(database_writing, 'add_to_collected_notifications', sent.append)
+    store.add('m1', artist='Avicii', title='Stories', year='2015')
+    store.update('m1', quality='flac')
+    worker.notify_collected(store.get('m1'), ['Waiting for Love', 'Talk to Myself'])
+    assert [(n['type'], n['title'], n['year'], n['version'], n['new_state']) for n in sent] == [
+        ('music', 'Avicii - Stories', '2015', 'FLAC', 'Collected')]  # a whole album: one
+    sent.clear()
+    store.add('x-2', artist='A', title='B', only=['S1', 'S2'])
+    worker.notify_collected(store.get('x-2'), ['S1', 'S2'])
+    assert [n['title'] for n in sent] == ['A - S1', 'A - S2'] and sent[0]['year'] == ''
+    sent.clear()
+    worker.notify_collected(store.get('x-2'), [])  # nothing new (a release replaced): no notification
+    assert sent == []
+
+
+def test_music_notifications_format():
+    from routes.notifications import format_notification_content
+    out = format_notification_content([{'type': 'music', 'title': 'Avicii - Stories', 'year': '2015', 'version': 'FLAC',
+                                        'new_state': 'Collected'},
+                                       {'type': 'music', 'title': 'A - S1', 'year': '', 'version': '', 'new_state': 'Collected'}],
+                                      'discord')
+    assert '🎵 **Avicii - Stories** (2015) [FLAC] → Collected' in out and '🎵 **A - S1** → Collected' in out
