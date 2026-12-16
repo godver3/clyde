@@ -89,7 +89,7 @@
             const b = el('div', 'mu-card'), c = cover(a), m = a.song_item ? a : find(a);
             b.tabIndex = 0; b.setAttribute('role', 'button');
             b.onkeydown = e => { if (e.key === 'Enter' && e.target === b) b.click(); };
-            if (!a.song_item) c.append(quick(a, m));
+            if (!a.song_item && !a.song_of_album) c.append(quick(a, m));
             if (m) c.append(el('div', 'mu-badge ' + badgeClass(m), label(m)));
             b.append(c, el('b', '', a.title), el('span', '', a.artist), el('span', '', [a.year, a.kind].filter(Boolean).join(' · ')));
             b.onclick = () => open(a.song || a.song_item ? { artist: a.artist, title: a.album || a.title } : a);
@@ -150,8 +150,18 @@
         drawMine();
     }
     // ---- Library as a database: albums and the import songs not in yet, by status; select several, act on them ----
-    let openSongs = [], libFilter = pref('filter', 'all'), picked = new Set();
-    const keyOf = a => a.song_item ? 's:' + a.import_id + ':' + a.pos : 'a:' + a.mbid;
+    let openSongs = [], libFilter = pref('filter', 'all'), picked = new Set(), songsOnly = pref('songsOnly', '') === '1';
+    // A song of an album (Songs only) acts as its album: selecting it selects the album.
+    const keyOf = a => a.song_item ? 's:' + a.import_id + ':' + a.pos : 'a:' + (a.parent || a).mbid;
+    function albumSongs() {  // Songs only: one row per song of the library's albums (linked, or asked for and on the way)
+        const out = [];
+        [...mine.values()].forEach(a => {
+            const titles = a.state === 'ready' ? a.songs.map(s => s[0]) : a.only;
+            titles.forEach(t => out.push({ ...a, parent: a, title: t, album: a.title, only: [t], songs: a.state === 'ready' ? [[t, '']] : [],
+                                           files: [], tracks: [], kind: 'Song', song_of_album: true }));
+        });
+        return out;
+    }
     const bucket = a => a.state === 'ready' ? 'library' : a.state === 'failed' ? (a.blacklisted ? 'blacklisted' : a.next_try ? 'sleeping' : 'failed') : 'open';
     const FILTERS = [['all', 'All'], ['library', 'In library'], ['open', 'Not finished'], ['sleeping', 'Sleeping'], ['blacklisted', 'Blacklisted'], ['failed', 'Failed']];
     function songItems() {  // a downloading song is listed by the entry it downloads under
@@ -175,7 +185,8 @@
         $('mu-bulk-n').textContent = picked.size + ' selected';
     }
     async function bulk(action) {
-        if (action === 'remove' && !confirm('Remove ' + picked.size + ' from your library (albums with their links and downloads, songs from their import list)?')) return;
+        if (action === 'remove' && !confirm('Remove ' + picked.size + ' from your library (albums with their links and downloads, songs from their import list)?'
+            + (songsOnly ? ' A song of an album removes its whole album.' : ''))) return;
         const albums = [], songsSel = [];
         picked.forEach(k => { const [t, x, y] = k.split(':'); if (t === 'a') albums.push(k.slice(2)); else songsSel.push([+x, +y]); });
         document.querySelectorAll('#mu-bulk button').forEach(b => { b.disabled = true; });
@@ -215,24 +226,27 @@
             if (m.error && m.state === 'failed') status.title = m.error;
             const name = el('b', '', a.title);
             if (a.song_item) name.append(el('span', 'kind', ' · song' + (a.list ? ' from ' + a.list : '')));
+            else if (a.song_of_album) name.append(el('span', 'kind', ' · ' + a.album));
             name.append(el('span', 'sub', a.artist));  // phones: the artist under the album
             r.append(box, c, name, el('span', 'dim sm-hide', a.artist), el('span', 'dim sm-hide', a.year || ''),
                 el('span', 'dim sm-hide', n ? (total && !a.only.length && n <= total ? n + '/' + total : String(n)) : ''),
                 el('span', 'dim sm-hide', a.state === 'ready' ? QUALITY[a.quality] || '' : ''), status,
                 el('span', 'dim sm-hide', a.added_at ? new Date(a.added_at * 1000).toLocaleDateString() : ''),
-                a.song_item ? el('span') : quick(a, m));
-            r.onclick = () => open(a.song_item ? { artist: a.artist, title: a.album || a.title } : a);
+                a.song_item || a.song_of_album ? el('span') : quick(a, m));  // a song's trash would remove its whole album
+            r.onclick = () => open(a.song_item ? { artist: a.artist, title: a.album || a.title } : a.parent || a);
             return r;
         }));
         drawBulk();
     }
     function drawMine() {
-        const q = $('mu-q').value.trim().toLowerCase(), all = [...mine.values(), ...songItems()];
+        const q = $('mu-q').value.trim().toLowerCase(), all = songsOnly ? [...albumSongs(), ...songItems()] : [...mine.values(), ...songItems()];
+        $('mu-songs').classList.toggle('on', songsOnly);
         drawFilters(all);
         const hits = sorted(all.filter(a => (libFilter === 'all' || bucket(a) === libFilter) && (a.artist + ' ' + a.title).toLowerCase().includes(q)));
         $('mu-grid').classList.toggle('mu-list', libView === 'list');
         document.querySelectorAll('.mu-views button').forEach(b => b.classList.toggle('on', b.dataset.view === libView));
-        $('mu-count').textContent = all.length ? (hits.length === all.length ? all.length : hits.length + ' of ' + all.length) + ' items' : '';
+        $('mu-count').textContent = all.length ? (hits.length === all.length ? all.length : hits.length + ' of ' + all.length) +
+            (songsOnly ? ' songs' : ' items') : '';
         if (libView === 'list' && hits.length) drawList(hits); else { draw(hits.filter(a => !a.song_item).concat(hits.filter(a => a.song_item))); drawBulk(); }
         note(hits.length ? '' : all.length ? 'Nothing here.' : 'No albums yet. Find one under Music, Discover.');
     }
@@ -437,6 +451,7 @@
         $('mu-sort').value = libSort;
         if ($('mu-sort').value !== libSort) setSort('added:desc');
         $('mu-sort').onchange = () => setSort($('mu-sort').value);
+        $('mu-songs').onclick = () => { songsOnly = !songsOnly; keep('songsOnly', songsOnly ? '1' : ''); picked.clear(); drawMine(); };
         document.querySelectorAll('#mu-bulk button[data-act]').forEach(b => {
             b.onclick = () => b.dataset.act === 'clear' ? (picked.clear(), drawMine()) : bulk(b.dataset.act);
         });
