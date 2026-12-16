@@ -311,7 +311,7 @@ def _start(qb, cfg: dict, album: dict, d: Optional[dict] = None) -> Optional[boo
     for r in fresh[:max(0, TRIES - len(tried))]:
         magnet = worker._magnet(r)
         h = worker._hash({**r, 'magnet': magnet})
-        tried.append(r['hash'] or r['key'] if album['only'] else r['key'])
+        tried.append((r.get('hash') or r['key']) if album['only'] else r['key'])
         store.update(album['mbid'], tried=tried)
         if not magnet or not h:
             continue
