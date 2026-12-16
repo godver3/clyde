@@ -259,7 +259,11 @@
     // Only while protection is active (playing AND an import is running).
     const protectedFiles = (o && o.plex_protection && o.plex_protection.active && o.plex_protection.files) || [];
     const streams = (st.streams || []).slice().sort((a, b) => (b.rate_bytes || 0) - (a.rate_bytes || 0) || (b.bytes_read || 0) - (a.bytes_read || 0));
-    $('#streams tbody').innerHTML = streams.length ? streams.map(x => {
+    // Songs are read whole and closed at once: shown from the media server's sessions.
+    const songs = (st.songs || []).map(x => '<tr><td title="' + esc(x.folder) + '">' + esc(x.song) + '</td><td>' + esc(x.protocol) +
+      '</td><td>' + esc(x.user) + '</td><td>music' + (x.state && x.state !== 'playing' ? ' (' + esc(x.state) + ')' : '') + '</td><td>' +
+      (x.progress == null ? '—' : Math.round(x.progress) + '%') + '</td><td>cached</td><td></td></tr>').join('');
+    $('#streams tbody').innerHTML = streams.length || songs ? songs + streams.map(x => {
       const pct = x.size ? Math.min(100, Math.round(100 * (x.position || 0) / x.size)) : 0;
       const prot = protectedFiles.some(f => f && f.job_id === x.job_id && f.file === x.file);
       const idle = !(x.bytes_read > 0);

@@ -1,0 +1,4 @@
+{% from 'settings_tabs/_page.html' import page_open, page_close %}
+{{ page_open('Music', 'Albums and songs for Plex and Jellyfin music libraries.') }}
+{% include 'settings_tabs/cards/music.html' %}
+{{ page_close() }}

@@ -115,7 +115,19 @@ function updateFilenameVisibility() {
     });
 }
 
+// Music (music.db) is not a media-items queue: its own box, items from data.music.
+function generateMusicItems(items) {
+    return items.map(i => {
+        const when = i.next_try ? ' until ' + new Date(i.next_try * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '';
+        const detail = [i.kind, i.list ? 'from ' + i.list : '', i.also ? 'also asked for elsewhere' : '', i.release]
+            .filter(Boolean).map(escapeHtml).join(' · ');
+        return `<div class="item"><span class="item-title">🎵 ${escapeHtml(i.name)}</span><span class="item-separator"> - </span>` +
+            `<span class="item-version">${escapeHtml(i.status + when)}</span>${detail ? `<span class="item-release"> · ${detail}</span>` : ''}</div>`;
+    }).join('');
+}
+
 function generateQueueContent(queueName, items) {
+    if (queueName === 'Music') return generateMusicItems(items);
     // For count-only queues, return empty content since we only show the count
     if (queueName === 'Blacklisted' || queueName === 'Unreleased' || queueName === 'Collected') {
         return ''; // Return empty string for count-only queues
@@ -622,7 +634,7 @@ function updateQueueContentsImmediate(data) {
 
         // Check for changes to queue content
         const hashStart = performance.now();
-        const currentDataHash = JSON.stringify(data.contents);
+        const currentDataHash = JSON.stringify(data.contents) + JSON.stringify(data.music || null);
         console.log('[PERF] Hash calculation took:', (performance.now() - hashStart).toFixed(2) + 'ms');
         
         if (lastProcessedData.hash === currentDataHash) {
@@ -700,6 +712,29 @@ function updateQueueContentsImmediate(data) {
             }
         });
         
+        // Music: one more box when Music is on and has something going on
+        const music = data.music;
+        if (music && (music.items.length || music.waiting || music.blacklisted)) {
+            hasContent = true;
+            const isExpanded = localStorage.getItem('queue_Music') === 'expanded';
+            queueDataCache['Music'] = music.items;
+            const musicDiv = document.createElement('div');
+            musicDiv.className = 'queue';
+            musicDiv.id = 'queue-box-music';
+            musicDiv.setAttribute('data-queue-name', 'Music');
+            const extra = [music.waiting ? `${music.waiting} waiting in imports` : '', music.blacklisted ? `${music.blacklisted} blacklisted` : '']
+                .filter(Boolean).join(' · ');
+            musicDiv.innerHTML = `
+                <div class="queue-title" onclick="toggleQueue(this);">
+                    <span>Music</span>
+                    <span class="queue-count">${music.items.length} items${extra ? ' · ' + extra : ''}</span>
+                </div>
+                <div class="queue-items" style="display: ${isExpanded ? 'block' : 'none'};">
+                    ${isExpanded ? generateMusicItems(music.items) : ''}
+                </div>`;
+            queueContents.appendChild(musicDiv);
+        }
+
         console.log('[PERF] All queue processing took:', (performance.now() - queueProcessingStart).toFixed(2) + 'ms');
         console.log('[PERF] Processed', queueCount, 'queues');
 

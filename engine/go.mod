@@ -7,6 +7,7 @@ require (
 	github.com/Tensai75/rapidyenc v0.0.1
 	github.com/hanwen/go-fuse/v2 v2.8.0
 	github.com/javi11/sevenzip v1.6.2-0.20251026160715-ca961b7f1239
+	github.com/nwaples/rardecode/v2 v2.4.6
 	github.com/winfsp/cgofuse v1.6.0
 	golang.org/x/net v0.55.0
 )

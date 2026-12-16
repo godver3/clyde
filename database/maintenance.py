@@ -1077,7 +1077,11 @@ def check_orphaned_symlinks(cursor, symlink_base_path):
 
     # Scan every directory. A tracked link and an untracked stale/live link can
     # coexist in the same folder, so Phase 1 visiting a folder cannot exclude it.
+    from utilities.settings import get_setting
+    music_path = (get_setting('Music', 'library_path', '') or '').rstrip('/')
     for root, _, files in os.walk(symlink_base_path):
+        if music_path and (root + '/').startswith(music_path + '/'):
+            continue  # music albums live in music.db, not media_items
         processed_dirs += 1
         if processed_dirs % 10 == 0 or processed_dirs == total_dirs:
             logging.info(f"Progress: {processed_dirs}/{total_dirs} directories checked ({(processed_dirs/total_dirs)*100:.1f}%)")

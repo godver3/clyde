@@ -20,7 +20,7 @@
     </div>
     {% endfor %}
 {% elif config.type == 'Overseerr' %}
-    {% set key = 'allow_partial_requests' %}
+    {% for key, title in [('allow_partial_requests', 'Allow partial requests'), ('music_requests', 'Music requests')] %}
     {% set value = config.get(key, False) %}
     <div class="settings-form-group">
         <label class="settings-title">
@@ -29,8 +29,9 @@
                    data-section="Content Sources"
                    data-key="{{ source_id }}.{{ key }}"
                    {% if value %}checked{% endif %}>
-            Allow partial requests
+            {{ title }}
         </label>
         {% if _schema.get(key, {}).description %}<p class="settings-description">{{ _schema[key].description }}</p>{% endif %}
     </div>
+    {% endfor %}
 {% endif %}

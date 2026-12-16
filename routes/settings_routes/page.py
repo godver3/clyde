@@ -478,7 +478,7 @@ def update_settings():
         # Compare new settings with current config to find what actually changed
         # Read live on every run, so saving them needs no restart
         ui_only_categories = {'Library Manager', 'Discover Settings', 'Overlay Settings', 'AI Assistant',
-                              'Plex Preset Collections', 'Clyde Recommends', 'Library Cleanup'}
+                              'Plex Preset Collections', 'Clyde Recommends', 'Library Cleanup', 'Music'}
         actually_changed_categories = set()
 
         for category, values in new_settings.items():
@@ -694,6 +694,13 @@ def update_settings():
             _existing_colls = {}
 
         _old_repairs = dict(config.get('Repairs') or {})
+
+        # Music: check a new folder and link the Plex / Jellyfin music library before anything is saved
+        if isinstance(new_settings.get('Music'), dict):
+            from music.config import prepare as prepare_music
+            music_problem = prepare_music(new_settings['Music'], config.get('Music') or {})
+            if music_problem:
+                return jsonify({"status": "error", "message": music_problem}), 400
 
         # Update the main config object with the new settings
         update_nested_dict(config, new_settings)

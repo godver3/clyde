@@ -75,7 +75,8 @@ def install_log_record_factory() -> None:
 
     def factory(*args, **kwargs):
         record = old_factory(*args, **kwargs)
-        record.item_tag = current_item_tag()
+        # Music (music.* loggers) has no items: its lines are tagged so the Logs page can find them.
+        record.item_tag = current_item_tag() or ('[Music] ' if record.name == 'music' or record.name.startswith('music.') else '')
         return record
 
     factory._cli_debrid_item_tag = True

@@ -280,6 +280,48 @@ class DebridProvider(ABC):
         active_count, max_downloads = self.get_active_downloads()
         return active_torrents, (active_count, max_downloads)
 
+    # ---- Music (music/worker.py) ------------------------------------------------------------------------------
+
+    MUSIC_READY_WAIT = 20  # seconds a cached torrent may take to show as ready
+
+    def add_music(self, magnet_link: str, on_added, wanted=None) -> Optional[str]:
+        """Add a torrent for its audio files, only if the service has it cached; its id, else None (and it is
+        removed again). For services that cache whole torrents (TorBox, AllDebrid, Premiumize, Debrid-Link): the
+        whole torrent is added, and the built-in mount shows only the audio files of music jobs. wanted(paths)
+        narrows the audio files (one song of a discography): nothing wanted inside, not kept. on_added(id) runs as
+        soon as the id is known, so the mount sync knows the torrent is music. Real-Debrid has its own (it selects
+        files)."""
+        import time
+        from .common import is_audio_file
+        if not getattr(self, 'supports_mount_links', False) or not magnet_link:
+            return None
+        torrent_id = self.add_torrent(magnet_link)
+        if not torrent_id:
+            return None
+        torrent_id, keep = str(torrent_id), False
+        try:
+            on_added(torrent_id)
+            deadline = time.time() + self.MUSIC_READY_WAIT
+            found = None
+            while True:
+                found = self.mount_files(torrent_id)  # None until the service has all of it
+                if found or time.time() >= deadline:
+                    break
+                time.sleep(2)
+            if not found:
+                return None  # still downloading on the service: not cached
+            audio = [f['name'] for f in found[1] if is_audio_file(f.get('name', ''))]
+            if not audio or (wanted and not wanted(audio)):
+                return None
+            keep = True
+            return torrent_id
+        finally:
+            if not keep:
+                try:
+                    self.remove_torrent(torrent_id, 'Music: not cached or not the song')
+                except Exception as exc:
+                    logging.debug(f'Music: removing torrent {torrent_id} failed: {exc}')
+
     def is_cached_sync(self, magnet_link: str, temp_file_path: Optional[str] = None, result_title: Optional[str] = None, result_index: Optional[str] = None, remove_uncached: bool = True, skip_phalanx_db: bool = False, **kwargs) -> Union[bool, Dict[str, bool], None]:
         """Synchronous version of is_cached — passes all kwargs through to the async method."""
         import asyncio

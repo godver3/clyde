@@ -1,0 +1,206 @@
+{# Settings card; rendered from templates/settings_tabs/page_music.html. Saved with Save Settings like every other
+   setting; routes/settings_routes/page.py checks the folder and links the Plex/Jellyfin library (music/config.py). #}
+{% set _music = settings.get('Music', {}) %}
+<div class="settings-section settings-card">
+    <div class="settings-section-header">
+        <svg class="expand-icon settings-toggle-icon" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7"/>
+        </svg>
+        <div class="settings-header-left">
+            <h4>Music</h4>
+        </div>
+    </div>
+    <div class="settings-section-content">
+        <div class="settings-form-group">
+            <label for="music-enabled" class="settings-title">Enable Music:</label>
+            <input type="checkbox" id="music-enabled" name="Music.enabled" data-section="Music" data-key="enabled"
+                   {% if _music.get('enabled', _music.get('library_path')) %}checked{% endif %}>
+            <p class="settings-description">Find albums and songs and add them to a Plex or Jellyfin music library. Needs the built-in mount or cli_mount. Off: the Music menu is hidden, and imports and Seerr music requests stop. Your albums stay. Reload the page after saving. <a href="https://godver3.github.io/cli_docs/features/music/" target="_blank" rel="noopener">Music guide</a></p>
+        </div>
+        <div class="settings-subheader"><h5>Library</h5></div>
+        <div class="settings-form-group">
+            <label for="music-library_path" class="settings-title">Music Folder:</label>
+            <input type="text" id="music-library_path" name="Music.library_path" class="settings-input" list="music-folders"
+                   data-section="Music" data-key="library_path" placeholder="/mnt/symlinked/Music"
+                   value="{{ _music.get('library_path', '') }}">
+            <datalist id="music-folders"></datalist>
+            <p class="settings-description">Albums are linked here as Artist/Album. Clyde and your media server must see this folder, and the mount, at the same path.</p>
+        </div>
+        <div class="settings-form-group">
+            <label for="music-plex_library" class="settings-title">Plex Music Library:</label>
+            <select id="music-plex_library" name="Music.plex_library" class="settings-input" data-section="Music" data-key="plex_library">
+                <option value="">Not linked</option>
+                {% if _music.get('plex_library') %}<option value="{{ _music.get('plex_library') }}" selected>Linked library</option>{% endif %}
+            </select>
+            <p class="settings-description" id="music-plex-hint">Saving adds the music folder to this library if it is not in it yet.</p>
+        </div>
+        <div class="settings-form-group" id="music-jellyfin-row"{% if not _music.get('jellyfin_library') %} hidden{% endif %}>
+            <label for="music-jellyfin_library" class="settings-title">Jellyfin / Emby Music Library:</label>
+            <select id="music-jellyfin_library" name="Music.jellyfin_library" class="settings-input" data-section="Music" data-key="jellyfin_library">
+                <option value="">Not linked</option>
+                {% if _music.get('jellyfin_library') %}<option value="{{ _music.get('jellyfin_library') }}" selected>Linked library</option>{% endif %}
+            </select>
+            <p class="settings-description">For Finamp and other Jellyfin music apps. Saving adds the music folder to this library too.</p>
+        </div>
+        <div class="settings-subheader"><h5>Finding music</h5></div>
+        <div class="settings-form-group">
+            <label for="music-quality" class="settings-title">Quality:</label>
+            <select id="music-quality" name="Music.quality" class="settings-input" data-section="Music" data-key="quality">
+                {% for value, label in [('flac', 'FLAC'), ('hires', '24-bit FLAC'), ('mp3', 'MP3')] %}
+                <option value="{{ value }}" {% if _music.get('quality', 'flac') == value %}selected{% endif %}>{{ label }}</option>
+                {% endfor %}
+            </select>
+        </div>
+        <div class="settings-form-group">
+            <label for="music-fallback" class="settings-title">Other Quality As Fallback:</label>
+            <input type="checkbox" id="music-fallback" name="Music.fallback" data-section="Music" data-key="fallback"
+                   {% if _music.get('fallback', True) %}checked{% endif %}>
+            <p class="settings-description">Use another quality when there is no working release in the one above.</p>
+        </div>
+        <div class="settings-form-group">
+            <label for="music-other_versions" class="settings-title">Accept Other Versions:</label>
+            <input type="checkbox" id="music-other_versions" name="Music.other_versions" data-section="Music" data-key="other_versions"
+                   {% if _music.get('other_versions') %}checked{% endif %}>
+            <p class="settings-description">A song's length tells versions apart: a file more than 15 seconds (or 6% of a long song) off is another recording, such as an older release, a radio edit or a remix. Off: such a file is passed over and the search goes on. On: it is kept when it is no more than a quarter off, and the song says so ("another version"), so you can replace it later with Search releases.</p>
+        </div>
+        <div class="settings-form-group">
+            <label for="music-source" class="settings-title">Source:</label>
+            <select id="music-source" name="Music.source" class="settings-input" data-section="Music" data-key="source">
+                <option value="usenet" {% if _music.get('source', 'usenet') == 'usenet' %}selected{% endif %}>Usenet first</option>
+                <option value="debrid" {% if _music.get('source') == 'debrid' %}selected{% endif %}>Debrid first</option>
+            </select>
+            <p class="settings-description">The other one is searched when the first has nothing that works in the quality above.</p>
+        </div>
+        <div class="settings-form-group">
+            <label for="music-knaben" class="settings-title">Also Search Knaben:</label>
+            <input type="checkbox" id="music-knaben" name="Music.knaben" data-section="Music" data-key="knaben"
+                   {% if _music.get('knaben') %}checked{% endif %}>
+            <p class="settings-description">Knaben (knaben.org) searches many public trackers at once (The Pirate Bay, 1337x and others), with no account. Its results join the Jackett/Prowlarr ones and are used through your debrid service like them (only cached ones stream).</p>
+        </div>
+        <div class="settings-form-group">
+            <p class="settings-description">Music follows the same retry rules as films and shows: an album or song that is not found sleeps and is searched again up to the Wake Limit, then it is blacklisted (Queues &amp; Upgrades: Wake Limit, Sleep Duration, Blacklist Duration; Debug: automatic unblacklisting). Releases that fail for good go on the Not Wanted list.</p>
+        </div>
+        <div class="settings-subheader"><h5>Local downloads</h5></div>
+        <div class="settings-form-group">
+            <label for="music-local_download" class="settings-title">Download Music No One Has Cached:</label>
+            <input type="checkbox" id="music-local_download" name="Music.local_download" data-section="Music" data-key="local_download"
+                   {% if _music.get('local_download') %}checked{% endif %}>
+            <p class="settings-description">Off by default. qBittorrent on your machine downloads the album, or only the song's file from a bigger torrent, and the music is in your library as real files. Run qBittorrent behind a VPN: the example compose file (gluetun + qBittorrent) sends all of its traffic through the VPN and none without it. <a href="https://godver3.github.io/cli_docs/features/music/#local-downloads-optional" target="_blank" rel="noopener">Setup and example compose</a></p>
+        </div>
+        <div class="settings-form-group">
+            <label for="music-local_order" class="settings-title">Use Local Downloads:</label>
+            <select id="music-local_order" name="Music.local_order" class="settings-input" data-section="Music" data-key="local_order">
+                {% for value, label in [('last', 'Last: when usenet and your debrid service have nothing cached'), ('first', 'First: download everything locally')] %}
+                <option value="{{ value }}" {% if _music.get('local_order', 'last') == value %}selected{% endif %}>{{ label }}</option>
+                {% endfor %}
+            </select>
+            <p class="settings-description">Last (the default): only when nothing streams from usenet or your debrid service. First: every album and song is downloaded locally, without looking for a cached copy.</p>
+        </div>
+        <div class="settings-subheader"><h5>Soulseek</h5></div>
+        <div class="settings-form-group">
+            <label for="music-slsk_on" class="settings-title">Also Search Soulseek:</label>
+            <input type="checkbox" id="music-slsk_on" name="Music.slsk_on" data-section="Music" data-key="slsk_on"
+                   {% if _music.get('slsk_on') %}checked{% endif %}>
+            <p class="settings-description">Soulseek is a network where people share their own music folders: single songs, remixes and old versions that no torrent has. Tried before the torrents: each file's length and bitrate are known before it is downloaded, so the right version is picked. Needs slskd (in the example compose file, behind the same VPN). What it downloads is shared back, as Soulseek users expect.</p>
+        </div>
+        <div class="settings-form-group">
+            <label for="music-slsk_url" class="settings-title">slskd Address:</label>
+            <input type="text" id="music-slsk_url" name="Music.slsk_url" class="settings-input" data-section="Music" data-key="slsk_url"
+                   placeholder="http://127.0.0.1:5030" value="{{ _music.get('slsk_url', '') }}">
+        </div>
+        <div class="settings-form-group">
+            <label for="music-slsk_key" class="settings-title">slskd API Key:</label>
+            <input type="password" id="music-slsk_key" name="Music.slsk_key" class="settings-input" data-section="Music" data-key="slsk_key"
+                   autocomplete="new-password" value="{{ _music.get('slsk_key', '') }}">
+        </div>
+        <div class="settings-form-group">
+            <label for="music-slsk_path" class="settings-title">slskd Download Folder:</label>
+            <input type="text" id="music-slsk_path" name="Music.slsk_path" class="settings-input" data-section="Music" data-key="slsk_path"
+                   placeholder="/downloads/music/soulseek" value="{{ _music.get('slsk_path', '') }}">
+            <p class="settings-description">slskd's downloads folder, as Clyde sees it (and your media server, at the same path).</p>
+        </div>
+        <div class="settings-subheader"><h5>qBittorrent</h5></div>
+        <div class="settings-form-group">
+            <label for="music-qbit_mode" class="settings-title">Use qBittorrent For:</label>
+            <select id="music-qbit_mode" name="Music.qbit_mode" class="settings-input" data-section="Music" data-key="qbit_mode">
+                {% for value, label in [('albums', 'Albums only'), ('all', 'Albums and songs'), ('off', 'Nothing')] %}
+                <option value="{{ value }}" {% if _music.get('qbit_mode', 'albums') == value %}selected{% endif %}>{{ label }}</option>
+                {% endfor %}
+            </select>
+            <p class="settings-description">After Soulseek. Public torrents hold whole popular albums well but single songs rarely (mostly packs whose seeders are gone): with Albums only, a song stops after Soulseek. A torrent you pick in Search releases is downloaded either way.</p>
+        </div>
+        <div class="settings-form-group">
+            <label for="music-qbit_url" class="settings-title">qBittorrent Address:</label>
+            <input type="text" id="music-qbit_url" name="Music.qbit_url" class="settings-input" data-section="Music" data-key="qbit_url"
+                   placeholder="http://127.0.0.1:8090" value="{{ _music.get('qbit_url', '') }}">
+        </div>
+        <div class="settings-form-group">
+            <label for="music-qbit_username" class="settings-title">qBittorrent Username:</label>
+            <input type="text" id="music-qbit_username" name="Music.qbit_username" class="settings-input" data-section="Music" data-key="qbit_username"
+                   autocomplete="off" value="{{ _music.get('qbit_username', '') }}">
+        </div>
+        <div class="settings-form-group">
+            <label for="music-qbit_password" class="settings-title">qBittorrent Password:</label>
+            <input type="password" id="music-qbit_password" name="Music.qbit_password" class="settings-input" data-section="Music" data-key="qbit_password"
+                   autocomplete="new-password" value="{{ _music.get('qbit_password', '') }}">
+        </div>
+        <div class="settings-form-group">
+            <label for="music-qbit_category" class="settings-title">qBittorrent Category:</label>
+            <input type="text" id="music-qbit_category" name="Music.qbit_category" class="settings-input" data-section="Music" data-key="qbit_category"
+                   value="{{ _music.get('qbit_category', 'clyde-music') }}">
+            <p class="settings-description">Clyde only looks at torrents in this category.</p>
+        </div>
+        <div class="settings-form-group">
+            <label for="music-download_path" class="settings-title">Download Folder:</label>
+            <input type="text" id="music-download_path" name="Music.download_path" class="settings-input" data-section="Music" data-key="download_path"
+                   placeholder="/downloads/music" value="{{ _music.get('download_path', '') }}">
+            <p class="settings-description">As Clyde sees it. Each torrent gets a folder of its own in here, and the library links point into it, so Plex (or Jellyfin) must see it at the same path. Removing an album deletes its downloaded files; nothing outside this folder is ever deleted.</p>
+        </div>
+        <div class="settings-form-group">
+            <label for="music-qbit_download_path" class="settings-title">Download Folder in qBittorrent:</label>
+            <input type="text" id="music-qbit_download_path" name="Music.qbit_download_path" class="settings-input" data-section="Music" data-key="qbit_download_path"
+                   placeholder="Same as above" value="{{ _music.get('qbit_download_path', '') }}">
+            <p class="settings-description">Only when qBittorrent's container sees the folder under another path.</p>
+        </div>
+        <div class="settings-form-group">
+            <label for="music-seed_ratio" class="settings-title">Seed Until Ratio:</label>
+            <input type="number" step="0.1" id="music-seed_ratio" name="Music.seed_ratio" class="settings-input" data-section="Music" data-key="seed_ratio"
+                   value="{{ _music.get('seed_ratio', 1.0) }}">
+            <p class="settings-description">1 = upload as much as was downloaded. -1 = no ratio limit. 0 = don't seed (the torrent is removed as soon as it finishes; private trackers may not allow that).</p>
+        </div>
+        <div class="settings-form-group">
+            <label for="music-seed_days" class="settings-title">Seed For At Most (Days):</label>
+            <input type="number" step="0.5" id="music-seed_days" name="Music.seed_days" class="settings-input" data-section="Music" data-key="seed_days"
+                   value="{{ _music.get('seed_days', 7) }}">
+            <p class="settings-description">Seeding stops at whichever limit comes first; then the torrent leaves qBittorrent and the files stay in your library. -1 = no time limit. 0 = don't seed.</p>
+        </div>
+        <div class="settings-subheader"><h5>VPN check</h5></div>
+        <div class="settings-form-group">
+            <label for="music-vpn_check_url" class="settings-title">VPN Check (gluetun Control Server):</label>
+            <input type="text" id="music-vpn_check_url" name="Music.vpn_check_url" class="settings-input" data-section="Music" data-key="vpn_check_url"
+                   placeholder="http://127.0.0.1:8009" value="{{ _music.get('vpn_check_url', '') }}">
+            <p class="settings-description">Optional. Set: nothing is sent to qBittorrent unless gluetun says the VPN is up.</p>
+        </div>
+        <div class="settings-form-group">
+            <label for="music-vpn_check_key" class="settings-title">VPN Check API Key:</label>
+            <input type="password" id="music-vpn_check_key" name="Music.vpn_check_key" class="settings-input" data-section="Music" data-key="vpn_check_key"
+                   autocomplete="new-password" value="{{ _music.get('vpn_check_key', '') }}">
+        </div>
+        <div class="settings-form-group">
+            <button type="button" class="btn btn-secondary" id="music-qbit-test">Test connection</button>
+            <span class="settings-description" id="music-qbit-result"></span>
+        </div>
+        <div class="settings-subheader"><h5>Album requests from SeerrNG</h5></div>
+        <div class="settings-form-group">
+            {# No name: the key is made and switched off by its buttons, never by Save Settings. #}
+            <label for="music-lidarr-key" class="settings-title">API Key:</label>
+            <input type="text" id="music-lidarr-key" class="settings-input" readonly placeholder="Off" value="{{ _music.get('lidarr_key', '') }}">
+            <div style="display:flex;gap:8px;margin-top:8px">
+                <button type="button" class="btn btn-secondary" id="music-lidarr-new">New key</button>
+                <button type="button" class="btn btn-secondary" id="music-lidarr-off">Switch off</button>
+            </div>
+            <p class="settings-description">SeerrNG only takes music requests with a Lidarr server set up. Clyde can be that server: in SeerrNG, Settings, Services, add a Lidarr server with Clyde's host name and port (<code id="music-host"></code>), URL base <code>/lidarr</code> and this API key, test it, pick the only profile and folder, and make it the default. Off without a key. <a href="https://godver3.github.io/cli_docs/features/music/#requests-from-seerrng" target="_blank" rel="noopener">SeerrNG setup</a></p>
+        </div>
+    </div>
+</div>
+<script src="{{ url_for('static', filename='js/music_settings.js') }}"></script>

@@ -246,6 +246,8 @@ def format_notification_content(notifications, notification_type, notification_c
         # Add version info for movies
         if media_type == 'movie':
             formatted_title += f" [{version}]"
+        elif media_type == 'music':  # "Artist - Album" or "Artist - Song", from music/worker.py; version is the quality
+            formatted_title = f"{prefix} 🎵 **{title}**" + (f" ({year})" if year else '') + (f" [{version}]" if version else '')
             
         # Add content source information if enabled and available for collected or upgraded items
         if enable_detailed_info and (new_state == 'Collected' or new_state == 'Upgraded'):
@@ -624,7 +626,7 @@ def _send_notifications(notifications, enabled_notifications, notification_categ
                     media_type = notification.get('type', 'movie')
                     new_state = notification.get('new_state', '')
 
-                    base_message = f"{title_base} ({year})"
+                    base_message = f"{title_base} ({year})" if year or media_type != 'music' else title_base
                     if media_type == 'episode':
                         season_num = notification.get('season_number', '??')
                         episode_num = notification.get('episode_number', '??')
@@ -706,7 +708,8 @@ def _send_notifications(notifications, enabled_notifications, notification_categ
                         final_message += "\n" + "\n".join(source_info)
                     # --- END RESTORED LOGIC ---
 
-                    if not store_notification(notification_title, final_message, notif_type, link="/debrid_manager/?tab=history"):
+                    link = '/music/library' if media_type == 'music' else "/debrid_manager/?tab=history"
+                    if not store_notification(notification_title, final_message, notif_type, link=link):
                         storage_successful = False
                         # break # Optional: stop on first failure
 
