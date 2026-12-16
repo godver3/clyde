@@ -234,7 +234,8 @@ def _song_album(s: dict) -> tuple:
     if title in _in_library(aid):
         return aid, title
     store.delete(aid)
-    store.add(aid, artist=artist, title=title, year=s['year'] or '', cover=s['cover'] or '', kind='Song', only=[title],
+    # The year finds the song in that year's chart packs: the ISRC carries it when the import file had none.
+    store.add(aid, artist=artist, title=title, year=_year(s), cover=s['cover'] or '', kind='Song', only=[title],
               credit=s.get('credit') or '')
     store.update(aid, tracks=[{'title': title, 'n': 0, 'disc': 0, 'artist': artist, 'ms': _ms(s)}], state=store.WORKING)
     return aid, title

@@ -308,3 +308,27 @@ def test_song_search_uses_apple_search(monkeypatch):
     assert out == [{'mbid': '', 'artist': 'Dax', 'title': 'Depression', 'year': '2022', 'kind': 'Song', 'song': True,
                     'album': 'Depression', 'cover': 'https://a/300x300bb.jpg'}]
     assert asked[0][1]['entity'] == 'song' and asked[0][1]['term'] == 'depression dax'
+
+
+def test_same_version_tolerance_grows_for_long_songs():
+    assert worker.same_version(262000 + 15000, 262000) and not worker.same_version(296000, 262000)  # Rusted Root: 34 s off
+    assert worker.same_version(600000 + 35000, 600000)  # 10 min: 6 % = 36 s
+    assert not worker.same_version(600000 + 40000, 600000)
+
+
+def test_other_versions_are_kept_only_when_switched_on(monkeypatch):
+    monkeypatch.setattr(worker, 'probe', lambda files: [{'file': f, 'title': '', 'ms': 296000} for f in files])
+    songs = [{'title': 'Send Me On My Way', 'ms': 262000}]
+    picked = {'Send Me On My Way': '/m/a.flac'}
+    assert worker._verify(['/m/a.flac'], picked, songs) == {}
+    others = {}
+    assert worker._verify(['/m/a.flac'], picked, songs, others) == picked and others == {'Send Me On My Way': (296, 262)}
+    monkeypatch.setattr(worker, 'probe', lambda files: [{'file': f, 'title': '', 'ms': 520000} for f in files])
+    others = {}
+    assert worker._verify(['/m/a.flac'], picked, songs, others) == {} and others == {}  # twice as long: another song
+
+
+def test_imported_song_gets_its_year_from_the_isrc(db):
+    from music import importer
+    aid, _ = importer._song_album({'artist': 'Dax', 'title': 'Depression', 'year': '', 'cover': '', 'isrc': 'USUG12200123', 'ms': 249000})
+    assert store.get(aid)['year'] == '2022'

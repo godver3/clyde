@@ -1179,7 +1179,7 @@ def test_a_release_without_the_song_is_not_opened_again_for_it(db, monkeypatch):
     monkeypatch.setattr(worker, 'search_indexers', lambda a, b: [r])
     monkeypatch.setattr(worker, '_submit', lambda c, m, rel: opened.append(rel['url']) or 'job')
     monkeypatch.setattr(worker, '_drop', lambda c, job: None)
-    monkeypatch.setattr(worker, '_verify', lambda files, picked, wanted: {})
+    monkeypatch.setattr(worker, '_verify', lambda files, picked, wanted, others=None: {})
     monkeypatch.setattr(worker.catalog, 'details', lambda m: {'tracks': [{'title': 'Freaks - Radio Edit', 'n': 1}], 'min_tracks': 1})
     monkeypatch.setattr(worker.mounts, 'get', lambda: mount)
     store.add('s1', artist='T', title='Freaks', only=['Freaks - Radio Edit'])

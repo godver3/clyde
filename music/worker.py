@@ -80,7 +80,8 @@ def settings() -> dict:
             'quality': get_setting(SECTION, 'quality', 'flac') or 'flac',
             'source': get_setting(SECTION, 'source', 'usenet') or 'usenet',
             'fallback': bool(get_setting(SECTION, 'fallback', True)),  # other qualities when there is none of the wanted one
-            'knaben': bool(get_setting(SECTION, 'knaben', False)),  # Knaben's search of public trackers, next to Jackett/Prowlarr
+            'knaben': bool(get_setting(SECTION, 'knaben', False)),
+            'other_versions': bool(get_setting(SECTION, 'other_versions', False)),  # another version over none  # Knaben's search of public trackers, next to Jackett/Prowlarr
             'plex_library': str(get_setting(SECTION, 'plex_library', '') or ''),
             'jellyfin_library': str(get_setting(SECTION, 'jellyfin_library', '') or '')}
 
@@ -919,8 +920,9 @@ def _finish(mount, album: dict, job: str, info: dict, cfg: dict, key: str = '', 
             files = list(picked.values())
     else:
         picked = match.pick_songs(files, info['tracks'], [t['title'] for t in wanted])
+    others = {} if cfg.get('other_versions') else None
     if album['only']:  # single songs: make sure it is the right one, and look inside the files for the rest
-        picked = _verify(files, picked, wanted)
+        picked = _verify(files, picked, wanted, others)
     if album['only']:
         missing = [t for t in album['only'] if t not in picked]
         # Adding to what is there must bring the new song; an import takes what a release has.
@@ -950,7 +952,10 @@ def _finish(mount, album: dict, job: str, info: dict, cfg: dict, key: str = '', 
         except OSError:
             pass
     before = {t for t, _ in album.get('songs') or []}
-    store.update(album['mbid'], state=store.READY, error='', folder=folder, files=links,
+    # Kept as another version (Accept other versions): said on the album, so it can be replaced by hand.
+    note = '; '.join(f'{t}: another version ({a // 60}:{a % 60:02d}, wanted {w // 60}:{w % 60:02d})'
+                     for t, (a, w) in (others or {}).items() if t in picked)
+    store.update(album['mbid'], state=store.READY, error=note, folder=folder, files=links,
                  songs=[[t, os.path.join(folder, names.get(f) or os.path.basename(f))] for t, f in picked.items()])
     notify_collected(store.get(album['mbid']) or album, [t for t in picked if t not in before])
     logger.info('%s - %s: ready, %d tracks from %s', album['artist'], album['title'], len(links), name)
@@ -993,13 +998,30 @@ def probe(files: List[str]) -> List[dict]:
         return list(pool.map(one, files))
 
 
-def _verify(files: List[str], picked: dict, songs: List[dict]) -> dict:
-    """Drop picks whose length is another version's, then find what is missing by the files' own tags."""
+SAME_VERSION = 15000  # ms: copies of one recording differ by silence and fades, rarely more
+SAME_VERSION_SHARE = 0.06  # ...or this share of a long song's length, when that is more
+OTHER_VERSION_MOST = 0.25  # "Accept other versions": not more than this far off (a different song, not a version)
+
+
+def same_version(real_ms: int, wanted_ms: int) -> bool:
+    return abs(real_ms - wanted_ms) <= max(SAME_VERSION, wanted_ms * SAME_VERSION_SHARE)
+
+
+def _verify(files: List[str], picked: dict, songs: List[dict], other_versions: Optional[dict] = None) -> dict:
+    """Drop picks whose length is another version's, then find what is missing by the files' own tags.
+    other_versions: given (Settings -> Music -> Accept other versions), another version not too far off is kept,
+    and noted in it as {title: (its s, wanted s)}."""
     length = {s['title']: s.get('ms') or 0 for s in songs}
     check = {t: f for t, f in picked.items() if length.get(t)}
     real = {p['file']: p['ms'] for p in probe(list(check.values()))} if check else {}
     for title, f in check.items():
-        if real[f] and abs(real[f] - length[title]) > 15000:
+        if real[f] and not same_version(real[f], length[title]):
+            near = abs(real[f] - length[title]) <= length[title] * OTHER_VERSION_MOST
+            if other_versions is not None and near:
+                other_versions[title] = (real[f] // 1000, length[title] // 1000)
+                logger.info('%s: %s is another version (%d s, wanted %d s), kept: other versions are accepted', title,
+                            os.path.basename(f), real[f] // 1000, length[title] // 1000)
+                continue
             logger.info('%s: %s is another version (%d s, wanted %d s)', title, os.path.basename(f), real[f] // 1000, length[title] // 1000)
             picked = {t: x for t, x in picked.items() if t != title}
     missing = [s for s in songs if s['title'] not in picked]

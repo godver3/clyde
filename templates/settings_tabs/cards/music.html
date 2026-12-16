@@ -62,6 +62,13 @@
         </div>
 
         <div class="settings-form-group">
+            <label for="music-other_versions" class="settings-title">Accept Other Versions:</label>
+            <input type="checkbox" id="music-other_versions" name="Music.other_versions" data-section="Music" data-key="other_versions"
+                   {% if _music.get('other_versions') %}checked{% endif %}>
+            <p class="settings-description">A song's length tells versions apart: a file more than 15 seconds (or 6% of a long song) off is another recording, such as an older release, a radio edit or a remix. Off: such a file is passed over and the search goes on. On: it is kept when it is no more than a quarter off, and the song says so ("another version"), so you can replace it later with Search releases.</p>
+        </div>
+
+        <div class="settings-form-group">
             <label for="music-source" class="settings-title">Source:</label>
             <select id="music-source" name="Music.source" class="settings-input" data-section="Music" data-key="source">
                 <option value="usenet" {% if _music.get('source', 'usenet') == 'usenet' %}selected{% endif %}>Usenet first</option>
