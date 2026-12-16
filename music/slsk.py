@@ -9,6 +9,7 @@ works, its torrents are tried. slskd is meant to run behind the VPN (gluetun), l
 import json
 import logging
 import os
+import re
 import time
 import uuid
 from typing import List, Optional
@@ -105,33 +106,99 @@ def _quality(f: dict) -> str:
     return 'mp3'
 
 
-def song_candidates(results: List[dict], artist: str, title: str, ms: int, prefer: str, other_versions: bool) -> List[dict]:
-    """One file per user: its name names the song, the path the artist; the right length (same version), the wanted
-    quality, a free upload slot and speed first."""
+CONNECTORS = {'x', 'vs', 'versus', 'and', 'with', 'feat', 'ft', 'featuring'}  # "Zombie x O Fortuna" = "Zombie vs O Fortuna"
+# Parts of a title nobody files under: "(feat. X)", "(from DreamWorks Animation's "TROLLS")", "(Mixed)", "[Explicit]".
+_NOISE = re.compile(r'\s*[\(\[][^)\]]*\b(feat|ft|featuring|with|from|explicit|clean|mixed|official|remaster(ed)?)\b[^)\]]*[\)\]]', re.I)
+
+
+def _words(text: str) -> set:
+    return {w for w in match.normalize(text) if w not in CONNECTORS}
+
+
+def song_words(title: str) -> List[str]:
+    """The words a file of this song is named with: guests and notes dropped, a remix's name kept
+    ("Water Verve (Mixed) - DJ Quicksilver Remix" -> water verve dj quicksilver remix)."""
+    t = _NOISE.sub('', title or '')
+    t = re.sub(r'\s+(feat\.?|ft\.?|featuring)\s.*$', '', t, flags=re.I)
+    return [w for w in match.normalize(t) if w not in CONNECTORS] or match.core(title)
+
+
+def song_queries(artist: str, title: str) -> List[tuple]:
+    """Search wordings, most precise first: (text, needs_artist). The title alone last: a blocked or misspelt artist
+    finds nothing, and the exact length then says it is the song."""
+    first = match.primary_artist(artist)
+    full = ' '.join(song_words(title))
+    short = ' '.join(w for w in match.core(title) if w not in CONNECTORS)
+    out, seen = [], set()
+    for text, needs in ((f'{first} {full}', True), (f'{first} {short}', True), (full, False), (short, False)):
+        key = text.lower().strip()
+        if key and key not in seen and (needs or len(key.split()) >= 2 or len(key) >= 6):  # a one-word title alone: too vague
+            seen.add(key)
+            out.append((text.strip(), needs))
+    return out
+
+
+def song_candidates(results: List[dict], artist: str, title: str, ms: int, prefer: str, other_versions: bool,
+                    needs_artist: bool = True) -> List[dict]:
+    """One file per user: its name has the song's words (a remix's name too), the path the artist; the right length
+    (same version), the wanted quality, a free upload slot and speed first. A file filed under another artist name
+    ("Machine Gun Kelly" for mgk, "Axwell Λ Ingrosso") counts when its length is exactly the song's;
+    needs_artist=False (a title-only search) takes only those."""
     from music.worker import OTHER_VERSION_MOST, OTHER_VERSIONS, same_version
-    words, by = set(match.normalize(title)), set(match.normalize(match.primary_artist(artist)))
+    words, by = set(song_words(title)), _words(match.primary_artist(artist))
     order, out = _QUALITY_ORDER.get(prefer, _QUALITY_ORDER['flac']), []
     for r in results:
         best = None
         for f in r['files']:
             parts = _parts(f['filename'])
-            name, where = set(match.normalize(os.path.splitext(parts[-1])[0])), set(match.normalize(' '.join(parts)))
-            if not _audio(parts[-1]) or not words <= name or not by <= where:
+            name, where = _words(os.path.splitext(parts[-1])[0]), _words(' '.join(parts))
+            if not _audio(parts[-1]) or not words <= name:
                 continue
             if (name - words - by) & OTHER_VERSIONS - words:
-                continue  # a remix or live take of it
+                continue  # a remix or live take of it (or another remix of a remix)
             length = int(f.get('length') or 0) * 1000
             exact = bool(ms and length and same_version(length, ms))
+            if not (by <= where) and not (exact and abs(length - ms) <= 3000):
+                continue  # another artist's song of that name, unless its length is the song's to the second
+            if not needs_artist and not exact:
+                continue
             if ms and length and not exact and not (other_versions and abs(length - ms) <= ms * OTHER_VERSION_MOST):
                 continue
             q = _quality(f)
-            rank = (not exact if ms else False, order.index(q) if q in order else 9, not r['free'], r['queue'], -r['speed'])
+            rank = (not exact if ms else False, not (by <= where), order.index(q) if q in order else 9, not r['free'], r['queue'], -r['speed'])
             if best is None or rank < best[0]:
                 best = (rank, {'username': r['username'], 'files': [{'filename': f['filename'], 'size': int(f.get('size') or 0)}],
                                'quality': q, 'name': parts[-1], 'exact': exact})
         if best:
             out.append(best)
     return [c for _, c in sorted(out, key=lambda x: x[0])]
+
+
+def find_song(cfg: dict, artist: str, title: str, ms: int, prefer: str, other_versions: bool) -> tuple:
+    """(candidates, how many answered): the wordings of song_queries until one gives a usable file."""
+    answered = 0
+    for text, needs in song_queries(artist, title):
+        results = search(cfg, text)
+        answered += len(results)
+        if not results:
+            logger.info('%s - %s: no answers on Soulseek for "%s" (too precise, or a phrase the Soulseek server blocks)',
+                        artist, title, text)
+            continue
+        found = song_candidates(results, artist, title, ms, prefer, other_versions, needs)
+        if found:
+            return found, answered
+    return [], answered
+
+
+def find_album(cfg: dict, artist: str, album: str, tracks: int, prefer: str) -> tuple:
+    answered = 0
+    for text in dict.fromkeys([f'{artist} {album}', f'{match.primary_artist(artist)} {album}', album]):
+        results = search(cfg, text)
+        answered += len(results)
+        found = album_candidates(results, artist, album, tracks, prefer)
+        if found:
+            return found, answered
+    return [], answered
 
 
 def album_candidates(results: List[dict], artist: str, album: str, tracks: int, prefer: str) -> List[dict]:

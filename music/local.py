@@ -194,11 +194,10 @@ def _slsk_start(scfg: dict, album: dict, d: dict) -> bool:
     if album['only']:
         song = album['only'][0]
         ms = next((t.get('ms') or 0 for t in album['tracks'] if t['title'] == song), 0)
-        results = slsk.search(scfg, f"{match.primary_artist(album['artist'])} {' '.join(match.core(song))}")
-        found = slsk.song_candidates(results, album['artist'], song, ms, wcfg['quality'], wcfg.get('other_versions'))
+        found, answered = slsk.find_song(scfg, album['artist'], song, ms, wcfg['quality'], wcfg.get('other_versions'))
     else:
-        results = slsk.search(scfg, f"{album['artist']} {match.plain(album['title'])}")
-        found = slsk.album_candidates(results, album['artist'], match.plain(album['title']), len(album['tracks'] or []), wcfg['quality'])
+        found, answered = slsk.find_album(scfg, album['artist'], match.plain(album['title']), len(album['tracks'] or []), wcfg['quality'])
+    results = range(answered)  # how many answered, for the log
     found = [c for c in found if c['username'] not in users]
     if not found or len(users) >= slsk.TRIES:
         store.update(album['mbid'], tried=tried + [SLSK_ROUND])

@@ -184,3 +184,38 @@ def test_search_reads_answers_only_once_slskd_has_finished(monkeypatch):
     monkeypatch.setattr(slsk, 'SEARCH_WAIT', -1)  # the wait is over before slskd says finished
     with pytest.raises(slsk.SlskError):
         slsk.search({'url': 'x', 'key': 'k'}, 'never ends')  # an unfinished search is not "nobody has it"
+
+
+def test_song_words_keep_the_remix_and_drop_the_noise():
+    assert slsk.song_words('Water Verve (Mixed) - DJ Quicksilver Remix') == ['water', 'verve', 'dj', 'quicksilver', 'remix']
+    assert slsk.song_words('CAN\'T STOP THE FEELING! (from DreamWorks Animation\'s "TROLLS")') == ['cant', 'stop', 'the', 'feeling']
+    assert slsk.song_words('Home (with Machine Gun Kelly, X Ambassadors & Bebe Rexha)') == ['home']
+    assert slsk.song_words('Zombie x O Fortuna') == ['zombie', 'o', 'fortuna']
+    qs = slsk.song_queries('Mark Van Dale', 'Water Verve (Mixed) - DJ Quicksilver Remix')
+    assert qs[0] == ('Mark Van Dale water verve dj quicksilver remix', True) and qs[1] == ('Mark Van Dale water verve', True)
+    assert ('water verve dj quicksilver remix', False) in qs  # the title alone, last
+
+
+def test_a_remix_needs_its_remixers_file_and_mashups_match_either_way():
+    results = [_resp('orig', [('Mark Van Dale\\Water Verve.flac', 400, None)]),
+               _resp('remix', [('Mark Van Dale\\Water Verve (DJ Quicksilver Remix).flac', 420, None)])]
+    found = slsk.song_candidates(results, 'Mark Van Dale', 'Water Verve (Mixed) - DJ Quicksilver Remix', 420000, 'flac', False)
+    assert [c['username'] for c in found] == ['remix']
+    mash = [_resp('vs', [('BTSM\\Black Tiger Sex Machine - Zombie vs O Fortuna.mp3', 210, 320)])]
+    assert slsk.song_candidates(mash, 'Black Tiger Sex Machine', 'Zombie x O Fortuna', 210000, 'flac', False)
+
+
+def test_another_artist_name_counts_only_with_the_exact_length():
+    results = [_resp('mgk', [('Machine Gun Kelly\\Home.flac', 225, None)]), _resp('other', [('Some Band\\Home.flac', 300, None)])]
+    found = slsk.song_candidates(results, 'mgk', 'Home', 225000, 'flac', True)
+    assert [c['username'] for c in found] == ['mgk']  # "Some Band - Home" is 75 s off: another song
+    assert slsk.song_candidates(results, 'mgk', 'Home', 0, 'flac', True) == []  # no length known: the artist must match
+
+
+def test_find_song_tries_the_next_wording_when_no_one_answers(monkeypatch):
+    asked = []
+    monkeypatch.setattr(slsk, 'search', lambda cfg, text: asked.append(text) or (
+        [_resp('u', [('Music\\Water Verve - DJ Quicksilver Remix.flac', 420, None)])] if text == 'water verve dj quicksilver remix' else []))
+    found, answered = slsk.find_song({}, 'Mark Van Dale', 'Water Verve (Mixed) - DJ Quicksilver Remix', 420000, 'flac', False)
+    assert [c['username'] for c in found] == ['u'] and answered == 1
+    assert asked[0].startswith('Mark Van Dale') and asked[-1] == 'water verve dj quicksilver remix'

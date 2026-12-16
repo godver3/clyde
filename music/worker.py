@@ -595,14 +595,18 @@ _pool_search = ThreadPoolExecutor(max_workers=2, thread_name_prefix='music-slsk-
 def _soulseek_releases(scfg: dict, album: dict, song: str) -> List[dict]:
     from music import slsk
     try:
+        results, found = [], []
         if song:
             ms = next((t.get('ms') or 0 for t in album.get('tracks') or [] if t['title'] == song), 0)
-            results = slsk.search(scfg, f"{match.primary_artist(album['artist'])} {' '.join(match.core(song))}")
-            found = slsk.song_candidates(results, album['artist'], song, ms, settings()['quality'], True)
+            for text, needs in slsk.song_queries(album['artist'], song):
+                results = slsk.search(scfg, text)
+                found = slsk.song_candidates(results, album['artist'], song, ms, settings()['quality'], True, needs)
+                if found:
+                    break
         else:
-            results = slsk.search(scfg, f"{album['artist']} {match.plain(album['title'])}")
-            found = slsk.album_candidates(results, album['artist'], match.plain(album['title']), len(album.get('tracks') or []),
-                                          settings()['quality'])
+            found, _ = slsk.find_album(scfg, album['artist'], match.plain(album['title']), len(album.get('tracks') or []),
+                                       settings()['quality'])
+            results = [{'username': c['username'], 'free': True, 'queue': 0} for c in found]
     except Exception as exc:
         logger.info('Soulseek search for %s failed: %s', album['title'], exc)
         return []
