@@ -17,6 +17,7 @@ logger = logging.getLogger(__name__)
 SECTION = 'Music'
 TIMEOUT = 20
 ORDERS = ('last', 'first')
+MODES = ('albums', 'all', 'off')  # what qBittorrent downloads: albums only (default), albums and songs, nothing
 
 
 class QbitError(Exception):
@@ -130,6 +131,7 @@ def settings() -> dict:
             'seed_ratio': number('seed_ratio', 1.0), 'seed_days': number('seed_days', 7),
             # last: when usenet and the debrid service have nothing cached; first: before them (everything downloaded locally)
             'order': next((o for o in ORDERS if o == get_setting(SECTION, 'local_order', 'last')), 'last'),
+            'mode': next((m for m in MODES if m == get_setting(SECTION, 'qbit_mode', 'albums')), 'albums'),
             'vpn_url': (get_setting(SECTION, 'vpn_check_url', '') or '').strip().rstrip('/'),
             'vpn_key': get_setting(SECTION, 'vpn_check_key', '') or ''}
 

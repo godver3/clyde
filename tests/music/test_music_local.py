@@ -60,7 +60,7 @@ def qb(db, tmp_path, monkeypatch):
     dl = tmp_path / 'dl'
     dl.mkdir()
     cfg = {'on': True, 'url': 'http://q', 'username': 'u', 'password': 'p', 'category': 'clyde-music', 'path': str(dl),
-           'qbit_path': '/q/dl', 'seed_ratio': 1.0, 'seed_days': 7.0, 'vpn_url': '', 'vpn_key': ''}
+           'qbit_path': '/q/dl', 'seed_ratio': 1.0, 'seed_days': 7.0, 'vpn_url': '', 'vpn_key': '', 'order': 'last', 'mode': 'all'}
     monkeypatch.setattr(qbit, 'settings', lambda: dict(cfg))
     monkeypatch.setattr(qbit, 'client', lambda c=None: fake)
     monkeypatch.setattr(worker, 'unavailable_for_local', lambda: '')
@@ -493,3 +493,30 @@ def test_an_imports_musicbrainz_album_is_not_downloaded_as_an_album(db, monkeypa
     store.add('cfb6d690-2574-499d-b88f-9042c1e02bc4', artist='A', title='B')
     worker.fetch_now('cfb6d690-2574-499d-b88f-9042c1e02bc4')  # how the import fetches
     assert store.downloads() == []
+
+
+
+def test_qbittorrent_for_albums_only_by_default(qb, monkeypatch):
+    from music import slsk
+    monkeypatch.setattr(slsk, 'available', lambda cfg=None: False)
+    qb.cfg['mode'] = 'albums'
+    assert local.can_download() and not local.can_download(song=True)  # a song: no source without Soulseek
+    store.add('s1', artist='A', title='S', only=['S'])
+    local.queue('s1', None, None)
+    monkeypatch.setattr(local, '_candidates', lambda album, cfg: pytest.fail('songs are not searched on qBittorrent'))
+    local.check(store.downloads())
+    assert store.downloads() == []
+    qb.cfg['mode'] = 'off'
+    assert not local.can_download()
+
+
+def test_a_running_song_torrent_stops_when_qbittorrent_is_for_albums_only(qb, monkeypatch):
+    monkeypatch.setattr(local, '_candidates', lambda album, cfg: [{'name': 'A-S', 'key': 'k1', 'quality': 'mp3', 'seeders': 9}])
+    iid = store.add_request({'artist': 'A', 'title': 'S'})
+    store.add('s1', artist='A', title='S', only=['S'])
+    local.queue('s1', iid, 0)
+    local.check(store.downloads())
+    assert qb.added
+    qb.cfg['mode'] = 'albums'
+    local.check(store.downloads())
+    assert qb.deleted == [(H, True)] and store.downloads() == [] and store.import_songs(iid, 'failed')

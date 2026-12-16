@@ -266,12 +266,12 @@ def _download(s: dict) -> bool:
     """No one has the song cached: qBittorrent on this machine downloads it (Settings -> Music -> Local downloads,
     opt-in; music/local.py takes only the song's file). False: local downloads are off."""
     from music import local
-    if not local.can_download():
+    if not local.can_download(song=True):
         return False
     aid, _ = _song_album(s)
     local.queue(aid, s['import_id'], s['pos'])
     store.set_songs(s['import_id'], [s['pos']], 'downloading')
-    logger.info('%s - %s: queued for qBittorrent', s['artist'], s['title'])
+    logger.info('%s - %s: queued for a local download (Soulseek, then torrents if they are on for songs)', s['artist'], s['title'])
     return True
 
 

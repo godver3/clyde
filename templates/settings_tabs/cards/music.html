@@ -121,6 +121,15 @@
         </div>
         <div class="settings-subheader"><h5>qBittorrent</h5></div>
         <div class="settings-form-group">
+            <label for="music-qbit_mode" class="settings-title">Use qBittorrent For:</label>
+            <select id="music-qbit_mode" name="Music.qbit_mode" class="settings-input" data-section="Music" data-key="qbit_mode">
+                {% for value, label in [('albums', 'Albums only'), ('all', 'Albums and songs'), ('off', 'Nothing')] %}
+                <option value="{{ value }}" {% if _music.get('qbit_mode', 'albums') == value %}selected{% endif %}>{{ label }}</option>
+                {% endfor %}
+            </select>
+            <p class="settings-description">After Soulseek. Public torrents hold whole popular albums well but single songs rarely (mostly packs whose seeders are gone): with Albums only, a song stops after Soulseek. A torrent you pick in Search releases is downloaded either way.</p>
+        </div>
+        <div class="settings-form-group">
             <label for="music-qbit_url" class="settings-title">qBittorrent Address:</label>
             <input type="text" id="music-qbit_url" name="Music.qbit_url" class="settings-input" data-section="Music" data-key="qbit_url"
                    placeholder="http://127.0.0.1:8090" value="{{ _music.get('qbit_url', '') }}">

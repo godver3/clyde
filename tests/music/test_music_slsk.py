@@ -46,7 +46,7 @@ def soul(tmp_path, monkeypatch):
     dl.mkdir()
     scfg = {'on': True, 'url': 'http://s', 'key': 'k', 'path': str(dl)}
     monkeypatch.setattr(slsk, 'settings', lambda: dict(scfg))
-    monkeypatch.setattr(qbit, 'settings', lambda: {'on': False, 'url': '', 'path': '', 'vpn_url': '', 'vpn_key': '', 'order': 'last',
+    monkeypatch.setattr(qbit, 'settings', lambda: {'on': True, 'url': '', 'path': '', 'vpn_url': '', 'vpn_key': '', 'order': 'last', 'mode': 'albums',
                                                    'seed_ratio': 1, 'seed_days': 7, 'category': 'c', 'qbit_path': ''})
     monkeypatch.setattr(worker, 'unavailable_for_local', lambda: '')
     monkeypatch.setattr(worker, 'settings', lambda: {'quality': 'flac', 'other_versions': False, 'library_path': '/l'})

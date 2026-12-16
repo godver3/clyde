@@ -881,7 +881,7 @@ def check_downloads() -> None:
         album = store.get(d['mbid'])
         if not album:
             store.drop_download(d['mbid'])
-        elif local.can_download():
+        elif local.can_download(song=True):
             store.update(album['mbid'], tried=[], job_id='', release_name='')
             local.queue(album['mbid'], d['import_id'], d['pos'])
         else:

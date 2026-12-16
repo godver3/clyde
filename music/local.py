@@ -26,15 +26,24 @@ NO_SEEDERS_WAIT = 3 * 60  # ...or after this long when its trackers report no se
 SEEDERS = 3
 
 
-def can_download() -> bool:
-    """qBittorrent or Soulseek switched on and set up, and music can run at all."""
+def can_download(song: bool = False) -> bool:
+    """Local downloads switched on, with a source set up (Soulseek, or qBittorrent for this kind: Settings -> Music ->
+    Use qBittorrent for), and music can run at all. song: for a single song."""
     from music import slsk, worker
-    return (_qbit_ready() or slsk.available()) and not worker.unavailable_for_local()
+    if not qbit.settings()['on'] or worker.unavailable_for_local():
+        return False
+    return slsk.available() or qbit_for(song)
 
 
 def _qbit_ready() -> bool:
     cfg = qbit.settings()
-    return cfg['on'] and bool(cfg['url'] and cfg['path'])
+    return cfg['on'] and bool(cfg['url'] and cfg['path']) and cfg['mode'] != 'off'
+
+
+def qbit_for(song: bool) -> bool:
+    """Whether qBittorrent downloads this kind: albums only (the default; songs stop after Soulseek, where torrents
+    rarely have them), albums and songs, or nothing."""
+    return _qbit_ready() and (not song or qbit.settings()['mode'] == 'all')
 
 
 def order() -> str:
@@ -142,7 +151,12 @@ def check(rows: List[dict]) -> None:
             if d.get('slsk'):
                 _slsk_move_on(scfg, album, d)
             elif d['hash']:
-                if qb:
+                if qb and album['only'] and not d.get('pick') and not qbit_for(True):
+                    # Songs are not downloaded with qBittorrent any more (Use qBittorrent for: Albums only)
+                    _remove_torrent(qb, d['hash'], cfg)
+                    store.update_download(album['mbid'], hash='', release_key='', selected=0, progress=0, started=0, moved_at=0)
+                    _give_up(album, d, 'no one on Soulseek has it (qBittorrent is for albums only)')
+                elif qb:
                     _move_on(qb, cfg, album, d)
             elif busy < AT_ONCE:
                 # Soulseek first (exact files, lengths known before downloading), once per item; then torrents.
@@ -152,7 +166,8 @@ def check(rows: List[dict]) -> None:
                         busy += 1
                         continue
                     album = store.get(d['mbid'])
-                if not qb:
+                # A torrent picked by hand is downloaded whatever qBittorrent is used for.
+                if not qb or not (d.get('pick') or qbit_for(bool(album['only']))):
                     if not soulseek or SLSK_ROUND in album['tried']:
                         _give_up(album, d, 'no one on Soulseek has it')
                     continue
