@@ -35,7 +35,8 @@ class Client:
     def _login(self) -> None:
         r = self.session.post(f'{self.url}/api/v2/auth/login', timeout=TIMEOUT,
                               data={'username': self.username, 'password': self.password})
-        if r.status_code != 200 or r.text.strip() == 'Fails.':
+        # 200 "Ok." (4.x), 204 with no body (5.x); "Fails." or 401/403: a wrong login.
+        if r.status_code not in (200, 204) or r.text.strip() == 'Fails.':
             raise QbitError('qBittorrent refused the login (check the username and password).'
                             if r.status_code in (200, 401, 403) else f'qBittorrent login failed (HTTP {r.status_code}).')
         self._logged_in = True

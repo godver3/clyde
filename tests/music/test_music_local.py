@@ -240,6 +240,13 @@ def test_qbit_client_logs_in_again_when_the_session_expires(monkeypatch):
     assert c.session.headers['Referer'] == 'http://q'
 
 
+def test_qbit_5_answers_a_login_with_204(monkeypatch):
+    c = qbit.Client('http://q', 'u', 'p')
+    monkeypatch.setattr(c.session, 'post', lambda url, **k: FakeResponse(204, ''))
+    monkeypatch.setattr(c.session, 'request', lambda m, url, **k: FakeResponse(text='v5.3.1'))
+    assert c.version() == 'v5.3.1'
+
+
 def test_qbit_client_bad_login_and_4x_resume(monkeypatch):
     c = qbit.Client('http://q', 'u', 'bad')
     monkeypatch.setattr(c.session, 'post', lambda url, **k: FakeResponse(text='Fails.'))
