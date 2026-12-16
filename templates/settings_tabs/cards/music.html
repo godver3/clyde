@@ -15,7 +15,7 @@
             <label for="music-enabled" class="settings-title">Enable Music:</label>
             <input type="checkbox" id="music-enabled" name="Music.enabled" data-section="Music" data-key="enabled"
                    {% if _music.get('enabled', _music.get('library_path')) %}checked{% endif %}>
-            <p class="settings-description">Find albums and songs and add them to a Plex or Jellyfin music library. Needs the built-in mount or cli_mount. Off: the Music menu is hidden, and imports and Seerr music requests stop. Your albums stay. Reload the page after saving.</p>
+            <p class="settings-description">Find albums and songs and add them to a Plex or Jellyfin music library. Needs the built-in mount or cli_mount. Off: the Music menu is hidden, and imports and Seerr music requests stop. Your albums stay. Reload the page after saving. <a href="https://godver3.github.io/cli_docs/features/music/" target="_blank" rel="noopener">Music guide</a></p>
         </div>
         <div class="settings-subheader"><h5>Library</h5></div>
         <div class="settings-form-group">
@@ -85,7 +85,7 @@
             <label for="music-local_download" class="settings-title">Download Music No One Has Cached:</label>
             <input type="checkbox" id="music-local_download" name="Music.local_download" data-section="Music" data-key="local_download"
                    {% if _music.get('local_download') %}checked{% endif %}>
-            <p class="settings-description">Off by default. qBittorrent on your machine downloads the album, or only the song's file from a bigger torrent, and the music is in your library as real files. Run qBittorrent behind a VPN: the example compose file (gluetun + qBittorrent) sends all of its traffic through the VPN and none without it.</p>
+            <p class="settings-description">Off by default. qBittorrent on your machine downloads the album, or only the song's file from a bigger torrent, and the music is in your library as real files. Run qBittorrent behind a VPN: the example compose file (gluetun + qBittorrent) sends all of its traffic through the VPN and none without it. <a href="https://godver3.github.io/cli_docs/features/music/#local-downloads-optional" target="_blank" rel="noopener">Setup and example compose</a></p>
         </div>
         <div class="settings-form-group">
             <label for="music-local_order" class="settings-title">Use Local Downloads:</label>
@@ -199,7 +199,7 @@
                 <button type="button" class="btn btn-secondary" id="music-lidarr-new">New key</button>
                 <button type="button" class="btn btn-secondary" id="music-lidarr-off">Switch off</button>
             </div>
-            <p class="settings-description">SeerrNG only takes music requests with a Lidarr server set up. Clyde can be that server: in SeerrNG, Settings, Services, add a Lidarr server with Clyde's host name and port (<code id="music-host"></code>), URL base <code>/lidarr</code> and this API key, test it, pick the only profile and folder, and make it the default. Off without a key.</p>
+            <p class="settings-description">SeerrNG only takes music requests with a Lidarr server set up. Clyde can be that server: in SeerrNG, Settings, Services, add a Lidarr server with Clyde's host name and port (<code id="music-host"></code>), URL base <code>/lidarr</code> and this API key, test it, pick the only profile and folder, and make it the default. Off without a key. <a href="https://godver3.github.io/cli_docs/features/music/#requests-from-seerrng" target="_blank" rel="noopener">SeerrNG setup</a></p>
         </div>
     </div>
 </div>
