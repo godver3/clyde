@@ -22,7 +22,7 @@ AT_ONCE = 10  # mostly waiting for file lists (no bandwidth); the downloads them
 TRIES = 4  # torrents tried per album or song
 STALLED = 6 * 3600  # no progress for this long: the next torrent
 METADATA_WAIT = 30 * 60  # no file list after this long (no peers): the next torrent
-NO_SEEDERS_WAIT = 5 * 60  # ...or after this long when its trackers report no seeder
+NO_SEEDERS_WAIT = 3 * 60  # ...or after this long when its trackers report no seeder (they answer within a minute)
 SEEDERS = 3
 
 

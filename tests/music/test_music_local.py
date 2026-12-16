@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import pytest
 
 import database  # noqa: F401  (app import order)
-from music import local, mounts, qbit, store, worker
+from music import local, mounts, qbit, retry, store, worker
 
 H = 'a' * 40
 
@@ -441,3 +441,41 @@ def test_use_skips_the_debrid_service_for_a_torrent_known_uncached(qb, monkeypat
     monkeypatch.setattr(worker, '_cache_known', {H: (False, time.time())})
     worker._use_release('m1', {'name': 'A - B', 'key': 'k', 'magnet': f'magnet:?xt=urn:btih:{H}'})
     assert store.downloads()[0]['via'] == 'local'
+
+
+def test_queue_view_merges_the_same_music(db):
+    now = time.time()
+    store.add('d1', artist='Dax', title='Depression')
+    store.update('d1', state=store.DOWNLOADING)
+    iid = store.add_request({'artist': 'Dax', 'title': 'Depression'})
+    retry.fail_songs(iid, [0])
+    v = store.queue_view(now)
+    assert [i['name'] for i in v['items']] == ['Dax - Depression'] and v['items'][0]['also'] == 1
+
+
+def test_an_imports_own_album_entry_is_not_downloaded_as_an_album(db, monkeypatch):
+    monkeypatch.setattr(worker, 'unavailable', lambda: '')
+    monkeypatch.setattr(worker, '_debrid', lambda: object())
+    monkeypatch.setattr(worker, 'settings', lambda: {'source': 'debrid', 'quality': 'flac', 'library_path': '/l'})
+    monkeypatch.setattr(worker, 'search_torrents', lambda a, b: [])
+    monkeypatch.setattr(worker, 'search_indexers', lambda a, b: [])
+    monkeypatch.setattr(worker.mounts, 'get', lambda: SimpleNamespace(usenet=lambda: True))
+    monkeypatch.setattr(local, 'can_download', lambda: True)
+    store.add('x-abc', artist='A', title='B')
+    worker._fetch('x-abc')
+    assert store.downloads() == [] and store.get('x-abc')['state'] == store.FAILED
+
+
+def test_search_releases_searches_torrents_fresh(db, monkeypatch):
+    calls = []
+    monkeypatch.setattr(store, 'cached_search', lambda key, since: calls.append(key) or [])
+    monkeypatch.setattr(worker, 'get_setting', lambda s, *a: {} if s == 'Scrapers' else None)
+    worker.search_torrents('A', 'B')
+    assert calls  # an ordinary search uses what was kept
+    calls.clear()
+    worker._fresh.on = True
+    try:
+        worker.search_torrents('A', 'B')
+    finally:
+        worker._fresh.on = False
+    assert calls == []

@@ -28,6 +28,8 @@ USELESS_FOR = 3600  # the mount could not use it, for no proven reason (a timeou
 NOT_CACHED_FOR = 86400  # not cached on the debrid account: caches change, but not by the minute
 NOT_IN_IT_FOR = 30 * 86400  # opened, and the song is not in it
 SEARCH_FOR = 86400  # a search's results are used again for this long: retries spend no indexer API hits
+TORRENT_SEARCH_FOR = 2 * 3600  # torrent results carry seeder counts, which go stale
+_fresh = threading.local()  # set by Search releases: search again, keep the new results
 
 
 def _skip(key: str, seconds: float) -> None:
@@ -298,7 +300,7 @@ def search_torrents(artist: str, album: str) -> List[dict]:
                 if c.get('type') in ('Jackett', 'Prowlarr') and c.get('enabled') and (c.get('url') or '').strip()]
     knaben = bool(get_setting(SECTION, 'knaben', False))
     cache = 'torrents:' + ','.join(sorted(n for n, _ in scrapers)) + (',knaben' if knaben else '') + ':' + q
-    cached = store.cached_search(cache, time.time() - SEARCH_FOR)
+    cached = None if getattr(_fresh, 'on', False) else store.cached_search(cache, time.time() - TORRENT_SEARCH_FOR)
     if cached is not None:
         for r in cached:  # a .torrent fetched since the search was kept
             if r.get('link') and not r.get('magnet'):
@@ -551,7 +553,9 @@ def _fetch(mbid: str) -> None:
     if old:  # keep what was there
         return store.update(mbid, state=store.READY, job_id=old, release_name=album['release_name'], only=album['before'],
                             quality=album['quality'], error='No release found for the addition.')
-    if not album['only'] and local.can_download():  # nothing cached: qBittorrent downloads the album (opt-in)
+    # Nothing cached: qBittorrent downloads the album (opt-in), when it was asked for as an album (Discover, Seerr).
+    # An import's own entries (DIRECT ids) look for songs: their songs go to qBittorrent one by one.
+    if not album['only'] and not mbid.startswith(DIRECT) and local.can_download():
         logger.info('%s - %s: nothing cached, queued for qBittorrent', album['artist'], album['title'])
         return local.queue(mbid)
     retry.fail_album(mbid, 'No complete release found.' if seen else 'No matching release found.')
@@ -564,6 +568,14 @@ def search_releases(album: dict, song: str = '') -> List[dict]:
     the wanted quality first; for a song, releases known to hold it, then named after it (its own version first),
     then the artist's albums and packs; most seeders first in each. A release the mount failed for good, or on the
     Not Wanted list, is marked, not hidden."""
+    _fresh.on = True  # what you see is a new search: current seeders
+    try:
+        return _search_releases(album, song)
+    finally:
+        _fresh.on = False
+
+
+def _search_releases(album: dict, song: str) -> List[dict]:
     cfg = settings()
     if song:
         first = match.primary_artist(album['artist'])

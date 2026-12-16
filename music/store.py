@@ -398,7 +398,18 @@ def queue_view(now: float) -> dict:
                       'next_try': a['next_try'] if a['state'] == FAILED else 0, 'release': a['release_name'] or '', 'sort': sort})
     items += [{'name': f"{s['artist']} - {s['title']}", 'kind': 'Song', 'status': 'Sleeping', 'next_try': s['next_try'],
                'release': '', 'sort': s['next_try'], 'list': s['list']} for s in songs]
-    items.sort(key=lambda i: i['sort'])
+    # The same music twice (a Liked song and the same single asked for in Discover): one line, the most active state
+    def rank(i):
+        return 0 if i['status'].startswith('Downloading') else 1 if i['status'].startswith(('Searching', 'Waiting', 'Queued')) else 2
+    merged = {}
+    for i in sorted(items, key=rank):
+        key = i['name'].lower()
+        if key in merged:
+            merged[key]['also'] = merged[key].get('also', 0) + 1
+            merged[key]['list'] = merged[key].get('list') or i.get('list')
+        else:
+            merged[key] = i
+    items = sorted(merged.values(), key=lambda i: i['sort'])
     return {'items': items, 'waiting': waiting, 'blacklisted': blacklisted}
 
 

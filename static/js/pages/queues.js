@@ -119,7 +119,8 @@ function updateFilenameVisibility() {
 function generateMusicItems(items) {
     return items.map(i => {
         const when = i.next_try ? ' until ' + new Date(i.next_try * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '';
-        const detail = [i.kind, i.list ? 'from ' + i.list : '', i.release].filter(Boolean).map(escapeHtml).join(' · ');
+        const detail = [i.kind, i.list ? 'from ' + i.list : '', i.also ? 'also asked for elsewhere' : '', i.release]
+            .filter(Boolean).map(escapeHtml).join(' · ');
         return `<div class="item"><span class="item-title">🎵 ${escapeHtml(i.name)}</span><span class="item-separator"> - </span>` +
             `<span class="item-version">${escapeHtml(i.status + when)}</span>${detail ? `<span class="item-release"> · ${detail}</span>` : ''}</div>`;
     }).join('');
