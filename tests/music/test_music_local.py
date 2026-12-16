@@ -1,0 +1,264 @@
+"""Local music downloads through qBittorrent (music/local.py, music/qbit.py), against a fake qBittorrent."""
+import os
+import time
+from types import SimpleNamespace
+
+import pytest
+
+import database  # noqa: F401  (app import order)
+from music import local, mounts, qbit, store, worker
+
+H = 'a' * 40
+
+
+@pytest.fixture
+def db(tmp_path, monkeypatch):
+    monkeypatch.setattr(worker, '_useless', {})
+    monkeypatch.setenv('USER_DB_CONTENT', str(tmp_path))
+    return tmp_path
+
+
+class FakeQbit:
+    def __init__(self):
+        self.added, self.deleted, self.kept, self.limits, self.started = [], [], [], [], []
+        self.torrents_ = {}   # hash -> info
+        self.files_ = {}      # hash -> files
+
+    def ensure_category(self, category, path):
+        pass
+
+    def add(self, magnet, save_path, category):
+        self.added.append((magnet, save_path, category))
+        self.torrents_[H] = {'hash': H, 'state': 'stoppedDL', 'name': 'A-B'}
+
+    def info(self, h):
+        return self.torrents_.get(h)
+
+    def torrents(self, category):
+        return list(self.torrents_.values())
+
+    def files(self, h):
+        return self.files_.get(h, [])
+
+    def keep_only(self, h, keep, every):
+        self.kept.append(sorted(keep))
+
+    def share_limits(self, h, ratio, minutes):
+        self.limits.append((ratio, minutes))
+
+    def start(self, h):
+        self.started.append(h)
+
+    def delete(self, h, delete_files):
+        self.deleted.append((h, delete_files))
+        self.torrents_.pop(h, None)
+
+
+@pytest.fixture
+def qb(db, tmp_path, monkeypatch):
+    fake = FakeQbit()
+    dl = tmp_path / 'dl'
+    dl.mkdir()
+    cfg = {'on': True, 'url': 'http://q', 'username': 'u', 'password': 'p', 'category': 'clyde-music', 'path': str(dl),
+           'qbit_path': '/q/dl', 'seed_ratio': 1.0, 'seed_days': 7.0, 'vpn_url': '', 'vpn_key': ''}
+    monkeypatch.setattr(qbit, 'settings', lambda: dict(cfg))
+    monkeypatch.setattr(qbit, 'client', lambda c=None: fake)
+    monkeypatch.setattr(worker, 'unavailable_for_local', lambda: '')
+    monkeypatch.setattr(worker, '_magnet', lambda r: f"magnet:?xt=urn:btih:{H}")
+    monkeypatch.setattr(worker, '_add_not_wanted', lambda r, name: fake.deleted.append(('not-wanted', r['hash'])))
+    fake.cfg, fake.dl = cfg, dl
+    return fake
+
+
+def _album(only=None):
+    store.add('m1', artist='A', title='B', only=only or [])
+    store.update('m1', tracks=[{'title': 'One', 'n': 1}, {'title': 'Two', 'n': 2}])
+    local.queue('m1')
+    return store.get('m1')
+
+
+def test_an_album_downloads_with_only_its_audio_then_seeds(qb, monkeypatch):
+    monkeypatch.setattr(local, '_candidates', lambda album, cfg: [{'name': 'A-B-FLAC', 'key': 'k1', 'quality': 'flac', 'seeders': 9}])
+    finished = []
+    monkeypatch.setattr(worker, '_finish', lambda mount, album, job, info, cfg, key='', release=None:
+                        finished.append((type(mount).__name__, mount.files(job)[1], job, key)) or True)
+    monkeypatch.setattr(worker, 'settings', lambda: {'library_path': '/l'})
+    _album()
+    local.check(store.downloads())
+    assert qb.added == [(f'magnet:?xt=urn:btih:{H}', f'/q/dl/{H}', 'clyde-music')]  # stops once the file list is in
+    assert store.get('m1')['job_id'] == local.PREFIX + H and store.downloads()[0]['hash'] == H
+    local.check(store.downloads())  # no file list yet: waits
+    assert qb.kept == []
+    qb.files_[H] = [{'index': 0, 'name': 'A-B/01 One.flac', 'size': 10, 'progress': 0, 'priority': 1},
+                    {'index': 1, 'name': 'A-B/cover.jpg', 'size': 1, 'progress': 0, 'priority': 1},
+                    {'index': 2, 'name': 'A-B/02 Two.flac', 'size': 10, 'progress': 0, 'priority': 1}]
+    local.check(store.downloads())
+    assert qb.kept == [[0, 2]] and qb.limits == [(1.0, 7 * 1440)] and qb.started == [H]
+    for f in qb.files_[H]:
+        f['priority'] = 1 if f['index'] != 1 else 0
+        f['progress'] = 0.5
+    local.check(store.downloads())
+    assert store.get('m1')['error'] == 'Downloading on qBittorrent: 50%'
+    for f in qb.files_[H]:
+        f['progress'] = 1
+    folder = qb.dl / H / 'A-B'
+    folder.mkdir(parents=True)
+    for n in ('01 One.flac', '02 Two.flac'):
+        (folder / n).write_bytes(b'fLaC')
+    local.check(store.downloads())
+    assert finished and finished[0][0] == 'Local' and finished[0][2] == local.PREFIX + H and finished[0][3] == 'k1'
+    assert sorted(os.path.basename(p) for p in finished[0][1]) == ['01 One.flac', '02 Two.flac']
+    assert store.downloads() == [] and qb.deleted == []  # seeding goes on
+    qb.torrents_[H]['state'] = 'stoppedUP'  # qBittorrent stopped it at the limit
+    local.sweep_seeding()
+    assert qb.deleted == [(H, False)] and (folder / '01 One.flac').exists()  # out of qBittorrent, files kept
+
+
+def test_no_seeding_removes_the_torrent_at_once(qb, monkeypatch):
+    qb.cfg['seed_ratio'] = 0
+    assert local._limits(qb.cfg) == (0, 0)
+    qb.cfg.update(seed_ratio=-1, seed_days=-1)
+    assert local._limits(qb.cfg) == (-1, -1)
+    qb.cfg.update(seed_ratio=2, seed_days=0.5)
+    assert local._limits(qb.cfg) == (2, 720)
+
+
+def test_the_vpn_must_be_up(qb, monkeypatch):
+    monkeypatch.setattr(local, '_candidates', lambda album, cfg: [{'name': 'A-B-FLAC', 'key': 'k1', 'quality': 'flac', 'seeders': 9}])
+    monkeypatch.setattr(qbit, 'vpn_status', lambda cfg=None: (False, 'the VPN is stopped'))
+    _album()
+    local.check(store.downloads())
+    assert qb.added == []
+
+
+def test_a_song_keeps_only_its_file(qb, monkeypatch):
+    store.add('s1', artist='Avicii', title='Levels', only=['Levels'])
+    store.update('s1', tracks=[{'title': 'Levels', 'n': 0}])
+    local.queue('s1', 1, 0)
+    monkeypatch.setattr(local, '_candidates', lambda album, cfg: [{'name': 'Avicii Discography', 'key': 'k', 'hash': H, 'quality': 'mp3', 'seeders': 50}])
+    local.check(store.downloads())
+    qb.files_[H] = [{'index': 0, 'name': 'Avicii/2011 - Levels/01 - Avicii - Levels.mp3', 'size': 9, 'progress': 0, 'priority': 1},
+                    {'index': 1, 'name': 'Avicii/2013 - True/01 - Avicii - Wake Me Up.mp3', 'size': 9, 'progress': 0, 'priority': 1}]
+    local.check(store.downloads())
+    assert qb.kept == [[0]] and store.listing(H)  # the pack's file list is remembered
+
+
+def test_stalled_or_useless_torrents_make_way_for_the_next(qb, monkeypatch):
+    cands = [{'name': 'A-B-FLAC', 'key': 'k1', 'quality': 'flac', 'seeders': 9}]
+    monkeypatch.setattr(local, '_candidates', lambda album, cfg: cands)
+    _album()
+    local.check(store.downloads())
+    qb.files_[H] = [{'index': 0, 'name': 'A-B/info.nfo', 'size': 1, 'progress': 0, 'priority': 1}]
+    local.check(store.downloads())  # no audio in it
+    assert qb.deleted == [(H, True)] and store.downloads()[0]['hash'] == '' and store.get('m1')['job_id'] == ''
+    local.check(store.downloads())  # the next round: k1 was tried, none left -> the album fails and sleeps
+    a = store.get('m1')
+    assert store.downloads() == [] and a['state'] == store.FAILED and a['next_try'] and 'no torrent' in a['error']
+
+
+def test_stalled_download(qb, monkeypatch):
+    monkeypatch.setattr(local, '_candidates', lambda album, cfg: [{'name': 'A-B-FLAC', 'key': 'k1', 'quality': 'flac', 'seeders': 9}])
+    _album()
+    local.check(store.downloads())
+    qb.files_[H] = [{'index': 0, 'name': 'A-B/01 One.flac', 'size': 10, 'progress': 0, 'priority': 1}]
+    local.check(store.downloads())
+    store.update_download('m1', moved_at=time.time() - local.STALLED - 1)
+    local.check(store.downloads())
+    assert qb.deleted == [(H, True)]
+
+
+def test_removing_an_album_deletes_its_torrent_and_files_only_inside_the_download_folder(qb):
+    (qb.dl / H).mkdir()
+    (qb.dl / H / 'x.flac').write_bytes(b'x')
+    qb.torrents_[H] = {'hash': H}
+    local.forget(local.PREFIX + H)
+    assert qb.deleted == [(H, True)] and not (qb.dl / H).exists()
+    outside = qb.dl.parent / 'keep'
+    outside.mkdir()
+    local._rmtree(str(outside), qb.cfg)
+    local._rmtree(str(qb.dl), qb.cfg)  # never the folder itself
+    assert outside.exists() and qb.dl.exists()
+
+
+def test_local_files_are_ready_as_they_are(tmp_path):
+    f = tmp_path / 'a.flac'
+    f.write_bytes(b'x')
+    assert mounts.Local([str(f), str(tmp_path / 'b.jpg')]).files('qbit-x') == (mounts.READY, [str(f)])
+    assert mounts.Local([str(tmp_path / 'gone.flac')]).files('qbit-x')[0] == mounts.GONE
+
+
+def test_nothing_cached_queues_the_album_for_qbittorrent(db, monkeypatch):
+    monkeypatch.setattr(worker, 'unavailable', lambda: '')
+    monkeypatch.setattr(worker, '_debrid', lambda: object())
+    monkeypatch.setattr(worker, 'settings', lambda: {'source': 'debrid', 'quality': 'flac', 'library_path': '/l'})
+    monkeypatch.setattr(worker, 'search_torrents', lambda a, b: [])
+    monkeypatch.setattr(worker, 'search_indexers', lambda a, b: [])
+    monkeypatch.setattr(worker.catalog, 'details', lambda m: {'tracks': [], 'min_tracks': 1})
+    monkeypatch.setattr(worker.mounts, 'get', lambda: SimpleNamespace(usenet=lambda: True))
+    on = [True]
+    monkeypatch.setattr(local, 'can_download', lambda: on[0])
+    store.add('m1', artist='A', title='B')
+    worker._fetch('m1')
+    assert store.get('m1')['state'] == store.DOWNLOADING and store.downloads()[0]['via'] == 'local'
+    on[0] = False
+    store.drop_download('m1')
+    store.update('m1', state=store.WANTED)
+    worker._fetch('m1')
+    assert store.get('m1')['state'] == store.FAILED  # off (the default): as before
+    store.delete('x1')
+    store.add('x1', artist='A', title='B', only=['S'])  # an import's album: its songs go their own way
+    on[0] = True
+    worker._fetch('x1')
+    assert store.get('x1')['state'] == store.FAILED
+
+
+def test_settings_need_a_real_download_folder(tmp_path):
+    from music import config
+    assert 'qBittorrent address' in config.prepare({'local_download': True, 'download_path': str(tmp_path)}, {})
+    assert 'download folder' in config.prepare({'local_download': True, 'qbit_url': 'http://q', 'download_path': '/nope'}, {})
+    new = {'local_download': True, 'qbit_url': 'http://q/', 'download_path': f'{tmp_path}/', 'seed_ratio': 'x', 'seed_days': -5}
+    assert config.prepare(new, {}) == ''
+    assert new['qbit_url'] == 'http://q' and new['seed_ratio'] == 1.0 and new['seed_days'] == -1.0
+    assert config.prepare({'local_download': False, 'download_path': '/nope'}, {}) == ''  # off: not checked
+
+
+class FakeResponse:
+    def __init__(self, status=200, text='Ok.', data=None):
+        self.status_code, self.text, self._data = status, text, data
+
+    def json(self):
+        return self._data
+
+
+def test_qbit_client_logs_in_again_when_the_session_expires(monkeypatch):
+    c = qbit.Client('http://q/', 'u', 'p')
+    calls, answers = [], {'auth/login': [FakeResponse(), FakeResponse()], 'app/version': [FakeResponse(403), FakeResponse(text='v5.0.2')]}
+    monkeypatch.setattr(c.session, 'post', lambda url, **k: calls.append(url) or answers['auth/login'].pop(0))
+    monkeypatch.setattr(c.session, 'request', lambda m, url, **k: calls.append(url) or answers[url.split('/api/v2/')[1]].pop(0))
+    assert c.version() == 'v5.0.2'
+    assert [u.split('/api/v2/')[1] for u in calls] == ['auth/login', 'app/version', 'auth/login', 'app/version']
+    assert c.session.headers['Referer'] == 'http://q'
+
+
+def test_qbit_client_bad_login_and_4x_resume(monkeypatch):
+    c = qbit.Client('http://q', 'u', 'bad')
+    monkeypatch.setattr(c.session, 'post', lambda url, **k: FakeResponse(text='Fails.'))
+    with pytest.raises(qbit.QbitError, match='refused the login'):
+        c.version()
+    c._logged_in = True
+    seen = []
+    monkeypatch.setattr(c.session, 'request', lambda m, url, **k: seen.append(url.split('/api/v2/')[1]) or
+                        FakeResponse(404 if url.endswith('/start') else 200))
+    c.start(H)
+    assert seen == ['torrents/start', 'torrents/resume']
+
+
+def test_vpn_status(monkeypatch):
+    cfg = {'vpn_url': 'http://g:8000', 'vpn_key': 'k'}
+    answers = {'/v1/vpn/status': FakeResponse(data={'status': 'running'}), '/v1/publicip/ip': FakeResponse(data={'public_ip': '1.2.3.4'})}
+    monkeypatch.setattr(qbit.requests, 'get', lambda url, headers=None, timeout=None: answers[url[len('http://g:8000'):]])
+    assert qbit.vpn_status(cfg) == (True, '1.2.3.4')
+    answers['/v1/vpn/status'] = FakeResponse(data={'status': 'stopped'})
+    assert qbit.vpn_status(cfg) == (False, 'the VPN is stopped')
+    assert qbit.vpn_status({'vpn_url': '', 'vpn_key': ''}) == (True, '')
+

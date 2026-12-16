@@ -1,0 +1,51 @@
+# Example: music downloads for Clyde (Settings -> Music -> Local downloads), with qBittorrent behind a VPN.
+# Put your VPN login in a .env next to this file (PIA_USER, PIA_PASSWORD, PIA_REGION, GLUETUN_API_KEY), or
+# change the gluetun lines for your provider (https://github.com/qdm12/gluetun-wiki).
+# In Clyde: qBittorrent address http://127.0.0.1:8090, download folder /path/to/music-downloads (Clyde and your
+# media server must see it at that path), VPN check http://127.0.0.1:8009 with GLUETUN_API_KEY.
+# qBittorrent uses gluetun's network: when the VPN is down it has no network at all (gluetun's kill switch).
+# Clyde reaches qBittorrent's Web UI on 127.0.0.1:8090 and checks the VPN on 127.0.0.1:8009.
+services:
+  gluetun:
+    image: qmcgaw/gluetun:latest
+    container_name: music-gluetun
+    cap_add:
+      - NET_ADMIN
+    devices:
+      - /dev/net/tun:/dev/net/tun
+    environment:
+      - VPN_SERVICE_PROVIDER=private internet access
+      - VPN_TYPE=openvpn
+      - OPENVPN_USER=${PIA_USER}
+      - OPENVPN_PASSWORD=${PIA_PASSWORD}
+      - SERVER_REGIONS=${PIA_REGION}
+      # PIA port forwarding: peers can connect in, so seeding works. gluetun hands the port to qBittorrent.
+      - VPN_PORT_FORWARDING=on
+      - VPN_PORT_FORWARDING_UP_COMMAND=/bin/sh -c 'wget -q -O- --retry-connrefused --post-data "json={\"listen_port\":{{PORTS}},\"current_network_interface\":\"{{VPN_INTERFACE}}\",\"random_port\":false,\"upnp\":false}" http://127.0.0.1:8090/api/v2/app/setPreferences'
+      # Control server, for Clyde's "is the VPN up" check (API key below).
+      - HTTP_CONTROL_SERVER_ADDRESS=:8000
+      - 'HTTP_CONTROL_SERVER_AUTH_DEFAULT_ROLE={"auth":"apikey","apikey":"${GLUETUN_API_KEY}"}'
+      - TZ=Etc/UTC
+    ports:
+      - 127.0.0.1:8090:8090   # qBittorrent Web UI (only from this machine)
+      - 127.0.0.1:8009:8000   # gluetun control server
+    volumes:
+      - ./gluetun:/gluetun
+    restart: unless-stopped
+
+  qbittorrent:
+    image: lscr.io/linuxserver/qbittorrent:latest
+    container_name: music-qbittorrent
+    network_mode: service:gluetun
+    depends_on:
+      - gluetun
+    environment:
+      - PUID=1000
+      - PGID=1000
+      - TZ=Etc/UTC
+      - WEBUI_PORT=8090
+    volumes:
+      - ./qbittorrent:/config
+      # Same path inside as on the host: Clyde and Plex see the files at this path too.
+      - /path/to/music-downloads:/path/to/music-downloads
+    restart: unless-stopped

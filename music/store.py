@@ -65,6 +65,14 @@ def _schema(conn: sqlite3.Connection) -> None:
     # Songs the debrid account downloads; started: when the torrent was added (0: waits for a free slot). The import song to
     # mark ready when it is in.
     conn.execute('CREATE TABLE IF NOT EXISTS downloads (mbid TEXT PRIMARY KEY, import_id INTEGER, pos INTEGER, started REAL)')
+    # via: 'rd' (Real-Debrid downloads it) or 'local' (qBittorrent on this machine, music/local.py). For local: the
+    # torrent's hash, the release key, whether its files were chosen, progress (0-1) and when it last moved. An album
+    # request has no import_id / pos.
+    have = {r['name'] for r in conn.execute('PRAGMA table_info(downloads)')}
+    for name, kind in (('via', "TEXT DEFAULT 'rd'"), ('hash', "TEXT DEFAULT ''"), ('release_key', "TEXT DEFAULT ''"),
+                       ('selected', 'INTEGER DEFAULT 0'), ('progress', 'REAL DEFAULT 0'), ('moved_at', 'REAL DEFAULT 0')):
+        if name not in have:
+            conn.execute(f'ALTER TABLE downloads ADD COLUMN {name} {kind}')
     conn.execute('''CREATE TABLE IF NOT EXISTS imports (
         id INTEGER PRIMARY KEY, name TEXT NOT NULL, state TEXT NOT NULL, error TEXT, plex_key TEXT, added_at REAL)''')
     if 'kind' not in {r['name'] for r in conn.execute('PRAGMA table_info(imports)')}:
@@ -212,9 +220,20 @@ def delete(mbid: str) -> None:
         c.execute('DELETE FROM downloads WHERE mbid=?', (mbid,))
 
 
-def add_download(mbid: str, iid: int, pos: int) -> None:
+def add_download(mbid: str, iid: Optional[int], pos: Optional[int], via: str = 'rd') -> None:
     with closing(_connect()) as c, c:
-        c.execute('INSERT OR REPLACE INTO downloads VALUES (?, ?, ?, 0)', (mbid, iid, pos))
+        c.execute('INSERT OR REPLACE INTO downloads (mbid, import_id, pos, started, via) VALUES (?, ?, ?, 0, ?)',
+                  (mbid, iid, pos, via))
+
+
+_DOWNLOAD_FIELDS = frozenset({'started', 'hash', 'release_key', 'selected', 'progress', 'moved_at'})
+
+
+def update_download(mbid: str, **f) -> None:
+    if set(f) - _DOWNLOAD_FIELDS:
+        raise ValueError(f'unknown fields: {set(f) - _DOWNLOAD_FIELDS}')
+    with closing(_connect()) as c, c:
+        c.execute(f"UPDATE downloads SET {', '.join(k + '=?' for k in f)} WHERE mbid=?", (*f.values(), mbid))
 
 
 def downloads() -> List[dict]:

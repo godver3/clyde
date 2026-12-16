@@ -150,6 +150,20 @@ class CliMount:
             self.client.remove_nzb_exact(job)
 
 
+class Local:
+    """Files downloaded on this machine (music/local.py): ready as they are. worker._finish takes it like a mount."""
+
+    def __init__(self, paths: List[str]):
+        self.paths, self.why = paths, {}
+
+    def files(self, job: str, name: str = '') -> Tuple[str, List[str]]:
+        found = _audio([p for p in self.paths if os.path.isfile(p)])
+        return (READY, found) if found else (GONE, [])
+
+    def drop(self, job: str) -> None:
+        pass
+
+
 def selected() -> Optional[str]:
     m = get()
     return type(m).__name__ if m else None

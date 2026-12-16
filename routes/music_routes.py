@@ -17,7 +17,7 @@ logger = logging.getLogger('music.page')
 
 
 # Settings -> Music fills its library lists and the SeerrNG key from these, also while Music is off.
-_SETTINGS_ENDPOINTS = {'music.plex_libraries', 'music.jellyfin_libraries', 'music.lidarr_key'}
+_SETTINGS_ENDPOINTS = {'music.plex_libraries', 'music.jellyfin_libraries', 'music.lidarr_key', 'music.qbit_test'}
 
 
 @music_bp.before_request
@@ -143,7 +143,9 @@ def album():
 @music_bp.route('/api/library')
 @admin_required
 def library():
-    return jsonify({'success': True, 'albums': store.all_albums(), 'requested': store.requested(), 'settings': worker.settings(),
+    progress = {d['mbid']: d['progress'] for d in store.downloads() if d.get('via') == 'local' and d.get('selected')}
+    albums = [{**a, 'progress': progress[a['mbid']]} if a['mbid'] in progress else a for a in store.all_albums()]
+    return jsonify({'success': True, 'albums': albums, 'requested': store.requested(), 'settings': worker.settings(),
                     'unavailable': worker.unavailable()})
 
 
@@ -244,6 +246,33 @@ def jellyfin_libraries():
         return jsonify({'success': True, 'enabled': True, 'libraries': jellyfin.libraries()})
     except Exception as exc:
         return _fail(f'Jellyfin did not answer ({type(exc).__name__}).', 502)
+
+
+@music_bp.route('/api/qbit-test', methods=['POST'])
+@admin_required
+def qbit_test():
+    """Settings -> Music -> Local downloads: try the values in the form (not saved yet)."""
+    from music import qbit
+    data = request.get_json(silent=True) or {}
+    cfg = {**qbit.settings(), **{k: str(data.get(k) or '').strip() for k in
+                                 ('qbit_url', 'qbit_username', 'qbit_password', 'download_path', 'vpn_check_url', 'vpn_check_key')}}
+    cfg.update(url=cfg['qbit_url'].rstrip('/'), username=cfg['qbit_username'], password=cfg['qbit_password'],
+               path=cfg['download_path'].rstrip('/'), vpn_url=cfg['vpn_check_url'].rstrip('/'), vpn_key=cfg['vpn_check_key'])
+    if not cfg['url']:
+        return _fail('Enter the qBittorrent address.')
+    try:
+        version = qbit.Client(cfg['url'], cfg['username'], cfg['password']).version()
+    except Exception as exc:
+        return _fail(str(exc) if isinstance(exc, qbit.QbitError) else f'qBittorrent did not answer ({type(exc).__name__}).')
+    parts = [f'qBittorrent {version}']
+    if cfg['path'] and not os.path.isdir(cfg['path']):
+        return _fail(f"qBittorrent {version} answers, but the download folder {cfg['path']} does not exist inside Clyde.")
+    if cfg['vpn_url']:
+        ok, why = qbit.vpn_status(cfg)
+        if not ok:
+            return _fail(f'qBittorrent {version} answers, but {why}.')
+        parts.append(f'VPN up ({why})' if why else 'VPN up')
+    return jsonify({'success': True, 'message': ', '.join(parts) + '.'})
 
 
 @music_bp.route('/api/lidarr-key', methods=['GET', 'POST'])

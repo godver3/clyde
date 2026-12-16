@@ -262,7 +262,15 @@ def _album_version(s: dict, base: str) -> tuple:
 
 
 def _download(s: dict) -> bool:
-    """No one has the song cached: the debrid account downloads it (worker.check_downloads finishes it)."""
+    """No one has the song cached: qBittorrent on this machine downloads it (opt-in), else the debrid account
+    (worker.check_downloads finishes both)."""
+    from music import local
+    if local.can_download():
+        aid, _ = _song_album(s)
+        local.queue(aid, s['import_id'], s['pos'])
+        store.set_songs(s['import_id'], [s['pos']], 'downloading')
+        logger.info('%s - %s: not cached anywhere, queued for qBittorrent', s['artist'], s['title'])
+        return True
     if not worker.can_download():
         return False
     aid, _ = _song_album(s)

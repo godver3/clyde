@@ -1,0 +1,275 @@
+"""Music no one has cached, downloaded by qBittorrent on this machine (Settings -> Music -> Local downloads, opt-in).
+
+Used only after every cached source failed. An album request downloads the album; a song of an import or request
+keeps only that song's file. The torrent's other files are never downloaded (it is added to stop once its file list
+is in). Finished files are linked into the library like streamed ones (worker._finish: length and tag checks, Plex /
+Jellyfin, playlists, notifications); the links point at the downloaded files, so seeding goes on. qBittorrent stops
+the torrent at the seeding limits; the watcher then removes it from qBittorrent and keeps the files.
+Runs in worker.check_downloads (every 2 minutes), next to the Real-Debrid downloads.
+"""
+
+import logging
+import os
+import shutil
+import time
+from typing import List, Optional
+
+from music import match, mounts, qbit, retry, store
+
+logger = logging.getLogger(__name__)
+PREFIX = 'qbit-'  # job ids of local downloads: qbit-<hash>
+AT_ONCE = 3
+TRIES = 4  # torrents tried per album or song
+STALLED = 6 * 3600  # no progress for this long: the next torrent
+METADATA_WAIT = 30 * 60  # no file list after this long (no peers): the next torrent
+SEEDERS = 3
+
+
+def can_download() -> bool:
+    """Switched on and set up, and music can run at all."""
+    from music import worker
+    cfg = qbit.settings()
+    return cfg['on'] and bool(cfg['url'] and cfg['path']) and not worker.unavailable_for_local()
+
+
+def queue(mbid: str, import_id: Optional[int] = None, pos: Optional[int] = None) -> None:
+    store.add_download(mbid, import_id, pos, via='local')
+    store.update(mbid, state=store.DOWNLOADING, error='Waiting for a free download slot.')
+
+
+def job_hash(job: str) -> str:
+    return job[len(PREFIX):] if job and job.startswith(PREFIX) else ''
+
+
+def folder(info_hash: str, cfg: Optional[dict] = None) -> str:
+    """Where a torrent's files are, as Clyde sees them: one folder per torrent."""
+    return os.path.join((cfg or qbit.settings())['path'], info_hash)
+
+
+# ---- picking torrents -------------------------------------------------------------------------------------------
+
+def _album_candidates(album: dict, cfg: dict) -> List[dict]:
+    """Torrents of the album, cached or not: the wanted quality first (others too when fallback is on), then
+    the most seeders."""
+    from music import worker
+    wcfg = worker.settings()
+    title = match.plain(album['title'])
+    credit = album.get('credit') or album['artist']
+    first = album['artist'] if album.get('credit') else match.primary_artist(album['artist'])
+    info = {'min_tracks': max(1, len(album.get('tracks') or []))}
+    results, found = [], []
+    for q in worker._queries(credit, title, first):
+        results += worker.search_torrents(*q)
+        found = match.rank(results, first, title, info['min_tracks'], wcfg['quality'], album['tried'], credit=credit)
+        if found:
+            break
+    if not wcfg.get('fallback', True):
+        found = [r for r in found if r['quality'] == wcfg['quality']]
+    out = store.dead([r['key'] for r in found])
+    found = [r for r in found if r['key'] not in out and r.get('seeders', 0) >= SEEDERS and not worker.not_wanted(r)]
+    order = {q: n for n, q in enumerate(dict.fromkeys(r['quality'] for r in found))}  # rank's quality order
+    return sorted(found, key=lambda r: (order[r['quality']], -r.get('seeders', 0)))
+
+
+def _candidates(album: dict, cfg: dict) -> List[dict]:
+    from music import worker
+    if album['only']:
+        return worker._download_candidates(album)  # artist torrents and chart packs that hold the song
+    return _album_candidates(album, cfg)
+
+
+def _wanted_files(album: dict, files: List[dict]) -> List[dict]:
+    names = [f['name'] for f in files]
+    if album['only']:
+        keep = set(match.song_files(names, album['artist'], album['only'][0])[:1])
+    else:
+        keep = {n for n in names if _is_audio(n) or n.lower().endswith('.cue')}
+    return [f for f in files if f['name'] in keep]
+
+
+def _is_audio(name: str) -> bool:
+    from debrid.common import is_audio_file
+    return is_audio_file(name)
+
+
+# ---- the watcher ------------------------------------------------------------------------------------------------
+
+def check(rows: List[dict]) -> None:
+    """Start waiting downloads while there are free slots, move the running ones on. rows: via='local'."""
+    cfg = qbit.settings()
+    if not rows or not can_download():
+        return
+    ok, why = qbit.vpn_status(cfg)
+    if not ok:
+        logger.warning('local downloads wait: %s', why)
+        return
+    qb = qbit.client(cfg)
+    try:
+        qb.ensure_category(cfg['category'], cfg['qbit_path'])
+    except Exception as exc:
+        logger.warning('qBittorrent: %s', exc)
+        return
+    busy = sum(1 for d in rows if d['hash'])
+    for d in rows:
+        album = store.get(d['mbid'])
+        if not album:
+            store.drop_download(d['mbid'])
+            continue
+        try:
+            if d['hash']:
+                _move_on(qb, cfg, album, d)
+            elif busy < AT_ONCE:
+                started = _start(qb, cfg, album)
+                if started:
+                    busy += 1
+                elif started is False:
+                    _give_up(album, d, 'no torrent with enough seeders has it')
+        except qbit.QbitError as exc:
+            logger.warning('%s - %s: %s', album['artist'], album['title'], exc)
+
+
+def _start(qb, cfg: dict, album: dict) -> Optional[bool]:
+    """True: a torrent was added. False: none left to try. None: later."""
+    from music import worker
+    tried = list(album['tried'])
+    fresh = [r for r in _candidates(album, cfg) if r['key'] not in tried and (r.get('hash') or r['key']) not in tried]
+    for r in fresh[:max(0, TRIES - len(tried))]:
+        magnet = worker._magnet(r)
+        h = worker._hash({**r, 'magnet': magnet})
+        tried.append(r['hash'] or r['key'] if album['only'] else r['key'])
+        store.update(album['mbid'], tried=tried)
+        if not magnet or not h:
+            continue
+        if qb.info(h):  # already in qBittorrent (another song of the same pack): not taken over
+            continue
+        qb.add(magnet, os.path.join(cfg['qbit_path'], h), cfg['category'])
+        now = time.time()
+        store.update_download(album['mbid'], hash=h, release_key=r['key'], started=now, moved_at=now, selected=0, progress=0)
+        store.update(album['mbid'], job_id=PREFIX + h, release_name=r['name'], quality=r['quality'], state=store.DOWNLOADING,
+                     error='Downloading on qBittorrent: waiting for the file list.')
+        logger.info('%s - %s: no cached copy, qBittorrent downloads %s (%s seeders)', album['artist'],
+                    album['only'][0] if album['only'] else album['title'], r['name'], r.get('seeders', 0))
+        return True
+    return False
+
+
+def _move_on(qb, cfg: dict, album: dict, d: dict) -> None:
+    h, now = d['hash'], time.time()
+    info = qb.info(h)
+    if not info or info.get('state') in ('error', 'missingFiles'):
+        if info:
+            from music import worker
+            worker._add_not_wanted({'magnet': '', 'hash': h}, album['release_name'])
+        return _next(qb, album, d, f"{(info or {}).get('state', 'gone')} in qBittorrent")
+    if not d['selected']:
+        files = qb.files(h)
+        if not files:
+            if now - d['started'] > METADATA_WAIT:
+                return _next(qb, album, d, 'no file list (no peers)')
+            return
+        store.keep_listing(h, [f['name'] for f in files])  # a pack is looked into once
+        keep = _wanted_files(album, files)
+        if not keep:
+            return _next(qb, album, d, 'the song is not in it' if album['only'] else 'no audio files in it')
+        qb.keep_only(h, [f['index'] for f in keep], [f['index'] for f in files])
+        qb.share_limits(h, *_limits(cfg))
+        qb.start(h)
+        store.update_download(album['mbid'], selected=1, moved_at=now)
+        store.update(album['mbid'], error='Downloading on qBittorrent: 0%')
+        return
+    files = [f for f in qb.files(h) if f.get('priority')]
+    size = sum(f['size'] for f in files) or 1
+    progress = sum(f['size'] * f['progress'] for f in files) / size
+    if progress > d['progress'] + 1e-6:
+        store.update_download(album['mbid'], progress=progress, moved_at=now)
+        store.update(album['mbid'], error=f'Downloading on qBittorrent: {int(progress * 100)}%')
+    elif now - d['moved_at'] > STALLED:
+        return _next(qb, album, d, f'no progress in {STALLED // 3600} h ({int(progress * 100)}%)')
+    if files and all(f['progress'] >= 1 for f in files):
+        _done(qb, cfg, album, d, [os.path.join(folder(h, cfg), f['name']) for f in files])
+
+
+def _done(qb, cfg: dict, album: dict, d: dict, paths: List[str]) -> None:
+    from music import worker
+    h = d['hash']
+    store.update(album['mbid'], state=store.WORKING, error='')
+    info = {'tracks': album['tracks'], 'min_tracks': 1 if album['only'] else max(1, int(len(album['tracks'] or []) * 0.9))}
+    if worker._finish(mounts.Local(paths), store.get(album['mbid']), PREFIX + h, info, worker.settings(), d['release_key']):
+        store.drop_download(album['mbid'])
+        if d['import_id'] is not None:
+            worker._download_done(album, d)
+        if _limits(cfg) == (0, 0):  # no seeding
+            qb.delete(h, False)
+        logger.info('%s - %s: downloaded by qBittorrent, in the library', album['artist'],
+                    album['only'][0] if album['only'] else album['title'])
+        return
+    _next(qb, album, d, 'downloaded, but it is not the right music')
+
+
+def _next(qb, album: dict, d: dict, why: str) -> None:
+    """This torrent is no use: remove it with its files; the next one on the next round."""
+    logger.info('%s: %s', album['release_name'] or d['hash'], why)
+    _remove_torrent(qb, d['hash'], qbit.settings())
+    store.update_download(album['mbid'], hash='', release_key='', selected=0, progress=0, started=0, moved_at=0)
+    store.update(album['mbid'], job_id='', release_name='', state=store.DOWNLOADING, error='Waiting for a free download slot.')
+
+
+def _give_up(album: dict, d: dict, why: str) -> None:
+    from music import worker
+    store.drop_download(album['mbid'])
+    if d['import_id'] is not None:
+        return worker._download_failed(album, d, why)
+    logger.info('%s - %s: %s', album['artist'], album['title'], why)
+    retry.fail_album(album['mbid'], f'No release found; {why}.')
+
+
+def _limits(cfg: dict) -> tuple:
+    """(ratio, minutes) for qBittorrent: -1 no limit; 0 and 0: no seeding."""
+    ratio, days = cfg['seed_ratio'], cfg['seed_days']
+    if ratio == 0 or days == 0:
+        return 0, 0
+    return (ratio if ratio > 0 else -1), (int(days * 1440) if days > 0 else -1)
+
+
+def _remove_torrent(qb, info_hash: str, cfg: dict) -> None:
+    try:
+        qb.delete(info_hash, True)
+    except Exception as exc:
+        logger.warning('removing %s from qBittorrent failed: %s', info_hash, exc)
+    _rmtree(folder(info_hash, cfg), cfg)
+
+
+def _rmtree(path: str, cfg: dict) -> None:
+    """Only ever inside the download folder."""
+    root = os.path.realpath(cfg['path'])
+    real = os.path.realpath(path)
+    if cfg['path'] and real != root and real.startswith(root + os.sep) and os.path.isdir(real):
+        shutil.rmtree(real, ignore_errors=True)
+
+
+def sweep_seeding() -> None:
+    """Torrents qBittorrent stopped at their seeding limit: out of qBittorrent, files kept (the library's)."""
+    cfg = qbit.settings()
+    if not can_download():
+        return
+    downloading = {d['hash'] for d in store.downloads() if d.get('hash')}
+    try:
+        qb = qbit.client(cfg)
+        for t in qb.torrents(cfg['category']):
+            if t['hash'] not in downloading and t.get('state') in ('pausedUP', 'stoppedUP'):
+                qb.delete(t['hash'], False)
+                logger.info('%s: seeding limit reached, removed from qBittorrent (files kept)', t.get('name', t['hash']))
+    except Exception as exc:
+        logger.debug('seeding sweep: %s', exc)
+
+
+def forget(job: str) -> None:
+    """An album removed from the library: its torrent and its downloaded files go too."""
+    h, cfg = job_hash(job), qbit.settings()
+    if not h:
+        return
+    try:
+        _remove_torrent(qbit.client(cfg), h, cfg)
+    except Exception as exc:
+        logger.warning('removing %s failed: %s', job, exc)
+        _rmtree(folder(h, cfg), cfg)

@@ -102,6 +102,7 @@
         const n = m.only.length;
         if (m.state === 'failed' && m.blacklisted) return 'Blacklisted';
         if (m.state === 'failed' && m.next_try) return 'Sleeping';  // searched again on its own (music/retry.py)
+        if (m.state === 'downloading' && m.progress !== undefined) return 'Downloading ' + Math.floor(m.progress * 100) + '%';  // qBittorrent
         return m.state === 'ready' && n ? n + (n === 1 ? ' song' : ' songs') : LABEL[m.state];
     }
 
@@ -120,6 +121,7 @@
         drawn = state(d.albums);
         clearTimeout(timer);
         if ([...songs.values()].includes('working') || d.albums.some(a => a.state === 'wanted' || a.state === 'working')) timer = setTimeout(poll, 3000);
+        else if (d.albums.some(a => a.state === 'downloading')) timer = setTimeout(poll, 30000);  // download progress
     }
     // ---- Library: cards or a list, sorted; both remembered in this browser ----
     const pref = (k, d) => { try { return localStorage.getItem('music.' + k) || d; } catch (e) { return d; } };

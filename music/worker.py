@@ -100,6 +100,16 @@ def enabled() -> bool:
     return bool(get_setting(SECTION, 'library_path', '')) if on is None else bool(on)
 
 
+def unavailable_for_local() -> str:
+    """Why music can't be downloaded locally ('' when it can): no mount is needed for that."""
+    if not enabled():
+        return 'Music is switched off in Settings -> Music.'
+    path = settings()['library_path']
+    if not path or not os.path.isdir(path):
+        return 'Set a music folder in Settings -> Music.'
+    return ''
+
+
 def unavailable() -> str:
     """Why music can't be fetched ('' when it can)."""
     if not enabled():
@@ -448,7 +458,11 @@ def _patiently(call):
 
 
 def _drop(mount, job: str) -> None:
-    """Remove a release from the mount, and from the debrid account when it is a torrent."""
+    """Remove a release from the mount, and from the debrid account when it is a torrent (a local download: from
+    qBittorrent, with its files)."""
+    from music import local
+    if local.job_hash(job):
+        return local.forget(job)
     p, torrent_id = mounts._torrent(job)
     if p:
         try:
@@ -532,6 +546,10 @@ def _fetch(mbid: str) -> None:
     if old:  # keep what was there
         return store.update(mbid, state=store.READY, job_id=old, release_name=album['release_name'], only=album['before'],
                             quality=album['quality'], error='No release found for the addition.')
+    from music import local
+    if not album['only'] and local.can_download():  # nothing cached: qBittorrent downloads the album (opt-in)
+        logger.info('%s - %s: nothing cached, queued for qBittorrent', album['artist'], album['title'])
+        return local.queue(mbid)
     retry.fail_album(mbid, 'No complete release found.' if seen else 'No matching release found.')
 
 
@@ -664,6 +682,8 @@ def watch_downloads() -> None:
             if enabled():
                 check_downloads()
                 retry.wake_due()
+                from music import local
+                local.sweep_seeding()
         except Exception:
             logger.exception('checking the downloads failed')
         time.sleep(WATCH_EVERY)
@@ -671,7 +691,10 @@ def watch_downloads() -> None:
 
 def check_downloads() -> None:
     """Start waiting downloads while there are free slots, and finish the ones the debrid account has."""
-    rows, p, mount = store.downloads(), _debrid(), mounts.get()
+    from music import local
+    rows = store.downloads()
+    local.check([d for d in rows if d.get('via') == 'local'])
+    rows, p, mount = [d for d in rows if d.get('via') != 'local'], _debrid(), mounts.get()
     if not rows or not p or not mount:
         return
     busy = sum(1 for d in rows if d['started'])
@@ -944,7 +967,8 @@ def remove(mbid: str) -> None:
             break
     if album['job_id']:
         mount = mounts.get()
-        if mount:
+        from music import local
+        if mount or local.job_hash(album['job_id']):
             _drop(mount, album['job_id'])
     logger.info('%s - %s: removed', album['artist'], album['title'])
     forget_in_plex(set(album['files']))

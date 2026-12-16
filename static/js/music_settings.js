@@ -44,6 +44,16 @@
         const r = await api('lidarr-key', body);
         if (r.success) $('music-lidarr-key').value = r.key; else alert(r.error);
     }
+    $('music-qbit-test').onclick = async () => {
+        const out = $('music-qbit-result'), b = $('music-qbit-test'), v = id => $(id).value;
+        b.disabled = true; out.textContent = 'Testing…';
+        const r = await api('qbit-test', { qbit_url: v('music-qbit_url'), qbit_username: v('music-qbit_username'),
+            qbit_password: v('music-qbit_password'), download_path: v('music-download_path'),
+            vpn_check_url: v('music-vpn_check_url'), vpn_check_key: v('music-vpn_check_key') });
+        b.disabled = false;
+        out.textContent = r.success ? r.message : (r.error || 'Failed.');
+        out.style.color = r.success ? '#4ade80' : '#f87171';
+    };
     $('music-host').textContent = location.host;
     $('music-lidarr-new').onclick = () => { if (!$('music-lidarr-key').value || confirm('The old key stops working.')) key({ on: true }); };
     $('music-lidarr-off').onclick = () => key({ on: false });

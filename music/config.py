@@ -22,6 +22,21 @@ def prepare(new: dict, old: dict) -> str:
     for key in ('plex_library', 'jellyfin_library'):
         if key in new:
             new[key] = str(new.get(key) or '')
+    for key, default in (('seed_ratio', 1.0), ('seed_days', 7.0)):
+        if key in new:
+            try:
+                new[key] = max(-1.0, float(new[key]))
+            except (TypeError, ValueError):
+                new[key] = default
+    for key in ('download_path', 'qbit_download_path', 'qbit_url', 'vpn_check_url'):
+        if key in new:
+            new[key] = str(new.get(key) or '').strip().rstrip('/')
+    if new.get('local_download'):
+        dl = new.get('download_path', old.get('download_path') or '')
+        if not new.get('qbit_url', old.get('qbit_url')):
+            return 'Music: local downloads need the qBittorrent address.'
+        if not dl or not os.path.isabs(dl) or not os.path.isdir(dl):
+            return 'Music: the download folder must be a full path that exists inside the Clyde container.'
     path_changed = path != (old.get('library_path') or '')
     if path and path_changed and (not os.path.isabs(path) or not os.path.isdir(path)):
         return 'Music: the folder must be a full path that exists inside the Clyde container.'

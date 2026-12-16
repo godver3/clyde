@@ -96,6 +96,85 @@
             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7"/>
         </svg>
         <div class="settings-header-left">
+            <h4>Local Downloads (qBittorrent)</h4>
+        </div>
+    </div>
+    <div class="settings-section-content">
+        <div class="settings-form-group">
+            <label for="music-local_download" class="settings-title">Download Music No One Has Cached:</label>
+            <input type="checkbox" id="music-local_download" name="Music.local_download" data-section="Music" data-key="local_download"
+                   {% if _music.get('local_download') %}checked{% endif %}>
+            <p class="settings-description">Off by default. Only after every cached source (usenet, Real-Debrid) has nothing: qBittorrent on your machine downloads the album, or only the song's file from a bigger torrent. The music is then in your library as real files. Tried before "Let Real-Debrid Download Uncached Songs" when both are on. Run qBittorrent behind a VPN: the example compose file (gluetun + qBittorrent) sends all of its traffic through the VPN and none without it.</p>
+        </div>
+        <div class="settings-form-group">
+            <label for="music-qbit_url" class="settings-title">qBittorrent Address:</label>
+            <input type="text" id="music-qbit_url" name="Music.qbit_url" class="settings-input" data-section="Music" data-key="qbit_url"
+                   placeholder="http://127.0.0.1:8090" value="{{ _music.get('qbit_url', '') }}">
+        </div>
+        <div class="settings-form-group">
+            <label for="music-qbit_username" class="settings-title">qBittorrent Username:</label>
+            <input type="text" id="music-qbit_username" name="Music.qbit_username" class="settings-input" data-section="Music" data-key="qbit_username"
+                   autocomplete="off" value="{{ _music.get('qbit_username', '') }}">
+        </div>
+        <div class="settings-form-group">
+            <label for="music-qbit_password" class="settings-title">qBittorrent Password:</label>
+            <input type="password" id="music-qbit_password" name="Music.qbit_password" class="settings-input" data-section="Music" data-key="qbit_password"
+                   autocomplete="new-password" value="{{ _music.get('qbit_password', '') }}">
+        </div>
+        <div class="settings-form-group">
+            <label for="music-qbit_category" class="settings-title">qBittorrent Category:</label>
+            <input type="text" id="music-qbit_category" name="Music.qbit_category" class="settings-input" data-section="Music" data-key="qbit_category"
+                   value="{{ _music.get('qbit_category', 'clyde-music') }}">
+            <p class="settings-description">Clyde only looks at torrents in this category.</p>
+        </div>
+        <div class="settings-form-group">
+            <label for="music-download_path" class="settings-title">Download Folder:</label>
+            <input type="text" id="music-download_path" name="Music.download_path" class="settings-input" data-section="Music" data-key="download_path"
+                   placeholder="/downloads/music" value="{{ _music.get('download_path', '') }}">
+            <p class="settings-description">As Clyde sees it. Each torrent gets a folder of its own in here, and the library links point into it, so Plex (or Jellyfin) must see it at the same path. Removing an album deletes its downloaded files; nothing outside this folder is ever deleted.</p>
+        </div>
+        <div class="settings-form-group">
+            <label for="music-qbit_download_path" class="settings-title">Download Folder in qBittorrent:</label>
+            <input type="text" id="music-qbit_download_path" name="Music.qbit_download_path" class="settings-input" data-section="Music" data-key="qbit_download_path"
+                   placeholder="Same as above" value="{{ _music.get('qbit_download_path', '') }}">
+            <p class="settings-description">Only when qBittorrent's container sees the folder under another path.</p>
+        </div>
+        <div class="settings-form-group">
+            <label for="music-seed_ratio" class="settings-title">Seed Until Ratio:</label>
+            <input type="number" step="0.1" id="music-seed_ratio" name="Music.seed_ratio" class="settings-input" data-section="Music" data-key="seed_ratio"
+                   value="{{ _music.get('seed_ratio', 1.0) }}">
+            <p class="settings-description">1 = upload as much as was downloaded. -1 = no ratio limit. 0 = don't seed (the torrent is removed as soon as it finishes; private trackers may not allow that).</p>
+        </div>
+        <div class="settings-form-group">
+            <label for="music-seed_days" class="settings-title">Seed For At Most (Days):</label>
+            <input type="number" step="0.5" id="music-seed_days" name="Music.seed_days" class="settings-input" data-section="Music" data-key="seed_days"
+                   value="{{ _music.get('seed_days', 7) }}">
+            <p class="settings-description">Seeding stops at whichever limit comes first; then the torrent leaves qBittorrent and the files stay in your library. -1 = no time limit. 0 = don't seed.</p>
+        </div>
+        <div class="settings-form-group">
+            <label for="music-vpn_check_url" class="settings-title">VPN Check (gluetun Control Server):</label>
+            <input type="text" id="music-vpn_check_url" name="Music.vpn_check_url" class="settings-input" data-section="Music" data-key="vpn_check_url"
+                   placeholder="http://127.0.0.1:8009" value="{{ _music.get('vpn_check_url', '') }}">
+            <p class="settings-description">Optional. Set: nothing is sent to qBittorrent unless gluetun says the VPN is up.</p>
+        </div>
+        <div class="settings-form-group">
+            <label for="music-vpn_check_key" class="settings-title">VPN Check API Key:</label>
+            <input type="password" id="music-vpn_check_key" name="Music.vpn_check_key" class="settings-input" data-section="Music" data-key="vpn_check_key"
+                   autocomplete="new-password" value="{{ _music.get('vpn_check_key', '') }}">
+        </div>
+        <div class="settings-form-group">
+            <button type="button" class="btn btn-secondary" id="music-qbit-test">Test connection</button>
+            <span class="settings-description" id="music-qbit-result"></span>
+        </div>
+    </div>
+</div>
+
+<div class="settings-section settings-card">
+    <div class="settings-section-header">
+        <svg class="expand-icon settings-toggle-icon" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7"/>
+        </svg>
+        <div class="settings-header-left">
             <h4>Album Requests From SeerrNG</h4>
         </div>
     </div>
