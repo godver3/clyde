@@ -812,6 +812,17 @@ func (e *Engine) Rename(id, name string) (store.Job, error) {
 	return j, err
 }
 
+// SetTags replaces a job's tags. Virtual folders can filter on tags, so the
+// tree is rebuilt: a debrid job gets its tags from cli_debrid only after it
+// is published, and its tag folders stayed empty until the next restart.
+func (e *Engine) SetTags(id string, tags []string) (store.Job, error) {
+	j, err := e.Store.Update(id, func(j *store.Job) { j.Tags = tags })
+	if err == nil {
+		e.rebuildTree()
+	}
+	return j, err
+}
+
 // Files returns readers for a ready job, building them on first use.
 // Built readers hold the job's parsed NZB (every article id), so they are
 // kept only while in use: see trimOpen.

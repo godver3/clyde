@@ -463,10 +463,45 @@ def add_default_mdblists():
         logging.error(f"Error adding default MDBLists: {str(e)}", exc_info=True)
         return jsonify({'success': False, 'error': str(e)}), 500
 
+def _create_builtin_virtual_folders(wanted, mode):
+    """The built-in mount keeps its virtual folders in Built-in Mount
+    settings (the Mount page), not in cli_mount's config.json."""
+    import json as _json
+    from routes.mount_routes import SECTION, _current, _sync_in_background
+    from utilities.builtin_engine import virtual_folders
+    from utilities.settings import set_setting
+
+    folders = virtual_folders(_current())
+    taken = {n.lower() for n in folders}
+    created, skipped = [], []
+    for name, tag_value in wanted.items():
+        if name.lower() in taken:
+            if mode != 'per_tag':
+                return jsonify({'success': False, 'error': f'Folder "{name}" already exists'}), 400
+            skipped.append(name)
+            continue
+        folders[name] = {'tags': tag_value}
+        taken.add(name.lower())
+        created.append(name)
+    if created:
+        rows = [{'name': n, 'filters': [{'type': k, 'value': v} for k, v in f.items()]}
+                for n, f in folders.items()]
+        try:
+            virtual_folders({'virtual_folders': rows}, strict=True)
+        except ValueError as exc:
+            return jsonify({'success': False, 'error': str(exc)}), 400
+        set_setting(SECTION, 'virtual_folders', _json.dumps(rows))
+        _sync_in_background()
+    msg = f'Created: {", ".join(created)}' if created else 'Nothing created'
+    if skipped:
+        msg += f'. Skipped (already exist): {", ".join(skipped)}'
+    return jsonify({'success': True, 'message': msg, 'created': created, 'skipped': skipped})
+
+
 @settings_bp.route('/api/create_virtual_folder', methods=['POST'])
 @admin_required
 def create_virtual_folder():
-    """Create cli_mount virtual folder(s) from tags in config.json."""
+    """Create virtual folder(s) from tags: in the built-in mount's settings, or in cli_mount's config.json."""
     try:
         import json as _json
         import os as _os
@@ -480,6 +515,19 @@ def create_virtual_folder():
             return jsonify({'success': False, 'error': 'Folder name required'}), 400
         if not tags:
             return jsonify({'success': False, 'error': 'At least one tag required'}), 400
+
+        wanted = {}
+        if mode == 'per_tag':
+            for tag in tags:
+                tag = tag.strip()
+                if tag:
+                    wanted[tag] = tag
+        else:
+            wanted[folder_name] = ','.join(tag.strip() for tag in tags if tag.strip())
+
+        from routes.mount_routes import builtin_selected
+        if builtin_selected():
+            return _create_builtin_virtual_folders(wanted, mode)
 
         # Get cli_mount data_path
         config = load_config()

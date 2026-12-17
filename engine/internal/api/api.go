@@ -363,10 +363,13 @@ func (a *api) patch(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	j, err := a.e.Store.Update(id, func(j *store.Job) {
-		if body.Tags != nil {
-			j.Tags = *body.Tags
+	if body.Tags != nil {
+		if _, err := a.e.SetTags(id, *body.Tags); err != nil {
+			storeErr(w, err)
+			return
 		}
+	}
+	j, err := a.e.Store.Update(id, func(j *store.Job) {
 		if body.CLIIDs != nil {
 			if j.CLIIDs == nil {
 				j.CLIIDs = map[string]int{}
