@@ -492,7 +492,8 @@ def _create_builtin_virtual_folders(wanted, mode):
             return jsonify({'success': False, 'error': str(exc)}), 400
         set_setting(SECTION, 'virtual_folders', _json.dumps(rows))
         _sync_in_background()
-    msg = f'Created: {", ".join(created)}' if created else 'Nothing created'
+    msg = (f'Created: {", ".join(created)}. The built-in mount restarts to show it.' if created
+           else 'Nothing created')
     if skipped:
         msg += f'. Skipped (already exist): {", ".join(skipped)}'
     return jsonify({'success': True, 'message': msg, 'created': created, 'skipped': skipped})
