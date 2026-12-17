@@ -4,6 +4,7 @@ Checking only ever looked at rows grouped by torrent ID, so a row without one sa
 in Checking for good. Its episode's other row then waited behind it in Scraping
 ("already in-flight"), and a full Scraping queue paused Wanted: nothing moved.
 """
+import sqlite3
 import unittest
 from datetime import datetime, timedelta
 from unittest import mock
@@ -24,7 +25,8 @@ def _queue(items, times=None):
 
 def _row(item_id, **kw):
     row = {'id': item_id, 'type': 'episode', 'state': 'Checking', 'filled_by_torrent_id': None,
-           'filled_by_file': f'ep{item_id}.mkv', 'ghostlisted': 0, 'last_updated': None}
+           'filled_by_file': f'ep{item_id}.mkv', 'ghostlisted': 0, 'last_updated': None,
+           'imdb_id': 'tt1', 'season_number': 1, 'episode_number': 2, 'version': '2160p'}
     row.update(kw)
     return row
 
@@ -108,6 +110,81 @@ class UntrackedItemsTest(unittest.TestCase):
                     mock.patch.object(CheckingQueue, '_process_untracked_items') as settle:
                 q.process(self.qm, mock.MagicMock())
             self.assertEqual(settle.call_count, expected, mode)
+
+
+class _Conn:
+    def __init__(self, conn):
+        self._conn = conn
+
+    def execute(self, *a):
+        return self._conn.execute(*a)
+
+    def close(self):
+        pass
+
+
+def _db(rows):
+    conn = sqlite3.connect(":memory:")
+    conn.execute("CREATE TABLE media_items (id INTEGER PRIMARY KEY, imdb_id TEXT, tmdb_id TEXT, type TEXT, "
+                 "season_number INTEGER, episode_number INTEGER, version TEXT, state TEXT, "
+                 "filled_by_torrent_id TEXT, filled_by_file TEXT)")
+    conn.executemany("INSERT INTO media_items VALUES (?,?,?,?,?,?,?,?,?,?)", rows)
+    return conn
+
+
+class EmptyTwinTest(unittest.TestCase):
+    """The real case: 2160p rows left in Checking since Feb with nothing in them,
+    each with a 2160p twin in Scraping/Wanted. Deleting the empty one loses nothing."""
+
+    EMPTY = _row(10, filled_by_file=None)
+
+    def setUp(self):
+        self.qm = mock.MagicMock()
+        for target, value in (('get_media_item_by_id', None), ('get_setting', False),
+                              ('check_local_file_for_item', False)):
+            p = mock.patch.object(cq, target, return_value=value)
+            p.start()
+            self.addCleanup(p.stop)
+
+    def _run(self, rows, item=EMPTY, times=None):
+        q = _queue([item], times or {item['id']: NOW})
+        conn = _db(rows)
+        with mock.patch.object(cq, 'get_db_connection', return_value=_Conn(conn)), \
+                mock.patch('database.database_writing.remove_from_media_items', return_value=True) as rm:
+            q._process_untracked_items([item], self.qm, NOW)
+        return q, rm
+
+    def test_empty_row_with_live_twin_is_deleted(self):
+        for twin_state in ('Scraping', 'Wanted', 'Collected', 'Adding'):
+            q, rm = self._run([(11, 'tt1', None, 'episode', 1, 2, '2160p*', twin_state, None, None)])
+            rm.assert_called_once_with(10)
+            self.assertEqual(q.items, [], twin_state)
+            self.qm.move_to_wanted.assert_not_called()
+
+    def test_no_twin_other_episode_or_version_is_kept(self):
+        q, rm = self._run([(11, 'tt1', None, 'episode', 1, 3, '2160p', 'Scraping', None, None),
+                           (12, 'tt1', None, 'episode', 1, 2, '1080p', 'Collected', None, 'f.mkv')],
+                          times={10: NOW - 2 * CheckingQueue.UNTRACKED_GIVE_UP_SECONDS})
+        rm.assert_not_called()
+        self.qm.move_to_wanted.assert_called_once()
+
+    def test_twin_that_is_itself_empty_checking_does_not_count(self):
+        # Two empty placeholders must not delete each other.
+        q, rm = self._run([(11, 'tt1', None, 'episode', 1, 2, '2160p', 'Checking', None, None)])
+        rm.assert_not_called()
+
+    def test_row_holding_anything_is_never_deleted(self):
+        rows = [(11, 'tt1', None, 'episode', 1, 2, '2160p', 'Scraping', None, None)]
+        for col, value in (('filled_by_file', 'x.mkv'), ('location_on_disk', '/m/x.mkv'),
+                           ('collected_at', '2026-01-01'), ('replaced_files', '["old.mkv"]'),
+                           ('upgrading_from', 'old.mkv')):
+            _, rm = self._run(rows, item=_row(10, **dict({'filled_by_file': None}, **{col: value})))
+            rm.assert_not_called()
+
+    def test_movie_twin_matches_without_episode_numbers(self):
+        movie = _row(10, filled_by_file=None, type='movie', season_number=None, episode_number=None)
+        _, rm = self._run([(11, 'tt1', None, 'movie', None, None, '2160p', 'Wanted', None, None)], item=movie)
+        rm.assert_called_once_with(10)
 
 
 if __name__ == '__main__':

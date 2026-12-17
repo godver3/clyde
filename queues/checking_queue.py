@@ -1375,12 +1375,54 @@ class CheckingQueue:
         except (TypeError, ValueError):
             return None
 
+    # Columns that mean a row holds something (a file, a collection, a pending
+    # cleanup). A row with none of them set is an empty placeholder.
+    _UNTRACKED_CONTENT_COLUMNS = ('filled_by_torrent_id', 'filled_by_file', 'location_on_disk',
+                                  'original_path_for_symlink', 'collected_at', 'upgrading_from',
+                                  'replaced_files')
+
+    @classmethod
+    def _is_empty_row(cls, item) -> bool:
+        return not any(item.get(col) for col in cls._UNTRACKED_CONTENT_COLUMNS)
+
+    @staticmethod
+    def _find_live_twin(item):
+        """ID of another row for the same movie/episode and version that is not
+        itself an empty torrent-less Checking row, else None."""
+        imdb_id, tmdb_id = item.get('imdb_id'), item.get('tmdb_id')
+        if not imdb_id and not tmdb_id:
+            return None
+        where = ["type = ?", "id != ?", "RTRIM(COALESCE(version, ''), '*') = ?",
+                 "NOT (state = 'Checking' AND COALESCE(filled_by_torrent_id, '') = '' "
+                 "AND COALESCE(filled_by_file, '') = '')"]
+        params = [item.get('type'), item['id'], (item.get('version') or '').rstrip('*')]
+        if imdb_id:
+            where.append("imdb_id = ?")
+            params.append(imdb_id)
+        else:
+            where.append("tmdb_id = ?")
+            params.append(tmdb_id)
+        if item.get('type') == 'episode':
+            if item.get('season_number') is None or item.get('episode_number') is None:
+                return None
+            where += ["season_number = ?", "episode_number = ?"]
+            params += [item['season_number'], item['episode_number']]
+        conn = get_db_connection()
+        try:
+            row = conn.execute(f"SELECT id FROM media_items WHERE {' AND '.join(where)} LIMIT 1",
+                               params).fetchone()
+        finally:
+            conn.close()
+        return row[0] if row else None
+
     def _process_untracked_items(self, items, queue_manager, now):
         """Settle Symlinked/Local Checking rows that have no torrent ID.
 
-        If the file is on the mount, symlink it and mark the row Collected (the
-        usual case: the symlink is already in the library, only the row was never
-        closed). If it can't be found within UNTRACKED_GIVE_UP_SECONDS, send the
+        An empty row (no file, collection or pending cleanup) whose movie/episode
+        and version already has another live row is a leftover placeholder: it is
+        deleted, which loses nothing (sending it to Wanted would scrape the same
+        thing twice). If the file is on the mount, symlink it and mark the row
+        Collected. If it can't be found within UNTRACKED_GIVE_UP_SECONDS, send the
         row back to Wanted. Rate-limited per pass and per row: a large backlog
         must not turn each 30 s pass into thousands of mount walks.
         """
@@ -1397,6 +1439,21 @@ class CheckingQueue:
         for item in due[:self.UNTRACKED_CHECKS_PER_PASS]:
             item_id = item['id']
             self._untracked_checked_at[item_id] = now
+            if self._is_empty_row(item):
+                try:
+                    twin_id = self._find_live_twin(item)
+                except Exception as e:
+                    logging.warning(f"[CheckingQueue] Twin lookup failed for untracked item {item_id}: {e}")
+                    twin_id = None
+                if twin_id is not None:
+                    from database.database_writing import remove_from_media_items
+                    if remove_from_media_items(item_id):
+                        logging.info(f"[CheckingQueue] Deleted empty Checking item {item_id} (no torrent ID or file); "
+                                     f"item {twin_id} already covers this {item.get('type')} and version.")
+                        if self.contains_item_id(item_id):
+                            self.remove_item(item)
+                        self._untracked_checked_at.pop(item_id, None)
+                        continue
             try:
                 found = bool(item.get('filled_by_file')) and check_local_file_for_item(dict(item))
             except Exception as e:
