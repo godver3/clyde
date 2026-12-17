@@ -40,16 +40,19 @@ class UntrackedItemsTest(unittest.TestCase):
             self.addCleanup(p.stop)
 
     def _run(self, q, items, found=False):
-        with mock.patch.object(cq, 'check_local_file_for_item', return_value=found) as check:
+        rows = {i['id']: i for i in items}
+        with mock.patch.object(cq, 'check_local_file_for_item', return_value=found) as check, \
+                mock.patch.object(cq, 'get_media_item_by_id', side_effect=lambda i: dict(rows[i])):
             q._process_untracked_items(items, self.qm, NOW)
         return check
 
     def test_found_locally_is_collected(self):
         item = _row(1)
         q = _queue([item], {1: NOW})
-        with mock.patch.object(cq, 'get_media_item_by_id',
-                               return_value=dict(item, state='Collected', location_on_disk='/m/tv/S/ep1.mkv')):
-            self._run(q, [item], found=True)
+        reads = [dict(item), dict(item, state='Collected', location_on_disk='/m/tv/S/ep1.mkv')]
+        with mock.patch.object(cq, 'check_local_file_for_item', return_value=True), \
+                mock.patch.object(cq, 'get_media_item_by_id', side_effect=lambda i: reads.pop(0)):
+            q._process_untracked_items([item], self.qm, NOW)
         self.qm.move_to_collected.assert_called_once()
         self.assertEqual(self.qm.move_to_collected.call_args.args[1], 'Checking')
         self.qm.move_to_wanted.assert_not_called()
@@ -115,7 +118,8 @@ class UntrackedItemsTest(unittest.TestCase):
     def test_other_modes_leave_rows_with_a_file_alone(self):
         item = _row(1)  # names a file
         q = _queue([item], {1: NOW - 2 * CheckingQueue.UNTRACKED_GIVE_UP_SECONDS})
-        with mock.patch.object(cq, 'check_local_file_for_item') as check:
+        with mock.patch.object(cq, 'check_local_file_for_item') as check, \
+                mock.patch.object(cq, 'get_media_item_by_id', side_effect=lambda i: dict(item)):
             q._process_untracked_items([item], self.qm, NOW, symlink_mode=False)
         check.assert_not_called()
         self.qm.move_to_wanted.assert_not_called()
@@ -124,7 +128,8 @@ class UntrackedItemsTest(unittest.TestCase):
     def test_other_modes_send_empty_row_without_twin_to_wanted(self):
         item = _row(1, filled_by_file=None, imdb_id=None)  # no IDs -> no twin lookup
         q = _queue([item], {1: NOW - 2 * CheckingQueue.UNTRACKED_GIVE_UP_SECONDS})
-        with mock.patch.object(cq, 'check_local_file_for_item') as check:
+        with mock.patch.object(cq, 'check_local_file_for_item') as check, \
+                mock.patch.object(cq, 'get_media_item_by_id', side_effect=lambda i: dict(item)):
             q._process_untracked_items([item], self.qm, NOW, symlink_mode=False)
         check.assert_not_called()
         self.qm.move_to_wanted.assert_called_once_with(item, 'Checking')
@@ -168,6 +173,7 @@ class EmptyTwinTest(unittest.TestCase):
         q = _queue([item], times or {item['id']: NOW})
         conn = _db(rows)
         with mock.patch.object(cq, 'get_db_connection', return_value=_Conn(conn)), \
+                mock.patch.object(cq, 'get_media_item_by_id', side_effect=lambda i: dict(item)), \
                 mock.patch('database.database_writing.remove_from_media_items', return_value=True) as rm:
             q._process_untracked_items([item], self.qm, NOW, symlink_mode=symlink_mode)
         return q, rm
@@ -203,6 +209,19 @@ class EmptyTwinTest(unittest.TestCase):
         _, rm = self._run([(11, 'tt1', None, 'episode', 1, 2, '2160p', 'Scraping', None, None)],
                           symlink_mode=False)
         rm.assert_called_once_with(10)
+
+    def test_row_changed_since_load_is_left_alone(self):
+        # Rescraped, picked up by Adding, or deleted since the queue loaded it.
+        rows = [(11, 'tt1', None, 'episode', 1, 2, '2160p', 'Scraping', None, None)]
+        q = _queue([self.EMPTY], {10: NOW - 2 * CheckingQueue.UNTRACKED_GIVE_UP_SECONDS})
+        for fresh in (dict(self.EMPTY, state='Wanted'), dict(self.EMPTY, filled_by_torrent_id='abc'), None):
+            q._untracked_checked_at = {}
+            with mock.patch.object(cq, 'get_db_connection', return_value=_Conn(_db(rows))), \
+                    mock.patch.object(cq, 'get_media_item_by_id', return_value=fresh), \
+                    mock.patch('database.database_writing.remove_from_media_items') as rm:
+                q._process_untracked_items([self.EMPTY], self.qm, NOW)
+            rm.assert_not_called()
+            self.qm.move_to_wanted.assert_not_called()
 
     def test_movie_twin_matches_without_episode_numbers(self):
         movie = _row(10, filled_by_file=None, type='movie', season_number=None, episode_number=None)

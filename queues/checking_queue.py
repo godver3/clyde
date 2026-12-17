@@ -1445,6 +1445,13 @@ class CheckingQueue:
         for item in due[:self.UNTRACKED_CHECKS_PER_PASS]:
             item_id = item['id']
             self._untracked_checked_at[item_id] = now
+            # Act on the row as it is now, not as the queue last loaded it: it may
+            # have been rescraped, deleted or picked up since (never delete or
+            # move a row that has left Checking or gained a job).
+            fresh = get_media_item_by_id(item_id)
+            if not fresh or fresh.get('state') != 'Checking' or fresh.get('filled_by_torrent_id'):
+                continue
+            item = dict(fresh)
             if self._is_empty_row(item):
                 try:
                     twin_id = self._find_live_twin(item)
