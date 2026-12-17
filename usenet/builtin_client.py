@@ -909,6 +909,28 @@ def get_builtin_client() -> BuiltinClient:
     return _client_instance
 
 
+_debrid_client_instance = None
+
+
+def get_builtin_debrid_client() -> BuiltinClient:
+    """A client for the engine's debrid jobs: on whenever the built-in mount
+    is in use, also when another provider (or none) handles usenet. Only
+    calls aimed at a torrent's job (tags, cli_ids, rename) use it; see
+    usenet.get_mount_client_for."""
+    global _debrid_client_instance
+    if _debrid_client_instance is None:
+        _debrid_client_instance = BuiltinClient()
+    c = _debrid_client_instance
+    try:  # read each time: turning the built-in mount on or off resets nothing here
+        from utilities.mount_debrid import engine_holds_debrid
+        c.enabled = engine_holds_debrid(get_setting)
+    except Exception as exc:
+        logging.debug(f'{_LOG} debrid client: could not read settings: {exc}')
+        c.enabled = False
+    return c
+
+
 def reset_builtin_client() -> None:
-    global _client_instance
+    global _client_instance, _debrid_client_instance
     _client_instance = None
+    _debrid_client_instance = None

@@ -1713,8 +1713,8 @@ class CheckingQueue:
                                             _ih2 = _m2.group(1).lower()
                                     if _ih2:
                                         try:
-                                            from usenet.climount_client import get_climount_client as _get_dc2
-                                            _dc2 = _get_dc2()
+                                            from usenet import get_mount_client_for as _get_dc2
+                                            _dc2 = _get_dc2(_ih2)
                                             if _dc2 and _dc2.is_enabled() and self._register_cli_ids_once(_dc2, _ih2, _cli_ids2):
                                                 logging.info(f'[CheckingQueue] Registered {len(_cli_ids2)} cli_debrid IDs for {_ih2}')
                                         except Exception as _r2:
@@ -1972,8 +1972,8 @@ class CheckingQueue:
                                     if _m:
                                         _infohash = _m.group(1).lower()
                                 if _infohash:
-                                    from usenet.climount_client import get_climount_client as _get_dc
-                                    _dc = _get_dc()
+                                    from usenet import get_mount_client_for as _get_dc
+                                    _dc = _get_dc(_infohash)
                                     if _dc and _dc.is_enabled():
                                         self._register_cli_ids_once(_dc, _infohash, _cli_ids)
                         except Exception as _cli_reg_err:

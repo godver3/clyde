@@ -212,20 +212,23 @@ def bulk_queue_action():
 
                     if pushed_hashes:
                         try:
-                            from usenet.climount_client import get_climount_client as _get_dc_assign
-                            _dc_assign = _get_dc_assign()
-                            if _dc_assign and _dc_assign.is_enabled():
-                                for _ih, _tags, _row_id in pushed_hashes:
-                                    if _dc_assign.push_tags(_ih, _tags):
-                                        logging.info(f"[AssignTags] Pushed tags '{_tags}' to cli_mount for {_ih}")
-                                        cursor.execute(
-                                            'UPDATE media_items SET tags_pushed_at = ? WHERE id = ?',
-                                            [datetime.now(), _row_id]
-                                        )
-                                        conn.commit()
-                                    else:
-                                        logging.warning(f"[AssignTags] cli_mount tag push returned false for {_ih} (tags='{_tags}')")
-                            else:
+                            from usenet import get_mount_client_for as _get_dc_assign
+                            _any_client = False
+                            for _ih, _tags, _row_id in pushed_hashes:
+                                _dc_assign = _get_dc_assign(_ih)  # debrid torrents may live in the built-in mount
+                                if not (_dc_assign and _dc_assign.is_enabled()):
+                                    continue
+                                _any_client = True
+                                if _dc_assign.push_tags(_ih, _tags):
+                                    logging.info(f"[AssignTags] Pushed tags '{_tags}' to cli_mount for {_ih}")
+                                    cursor.execute(
+                                        'UPDATE media_items SET tags_pushed_at = ? WHERE id = ?',
+                                        [datetime.now(), _row_id]
+                                    )
+                                    conn.commit()
+                                else:
+                                    logging.warning(f"[AssignTags] cli_mount tag push returned false for {_ih} (tags='{_tags}')")
+                            if not _any_client:
                                 logging.warning('[AssignTags] cli_mount client disabled/not configured — tags not pushed')
                         except Exception as _push_err:
                             logging.warning(f'[AssignTags] cli_mount tag push error: {_push_err}')
@@ -285,20 +288,23 @@ def bulk_queue_action():
 
                     if pushed_hashes:
                         try:
-                            from usenet.climount_client import get_climount_client as _get_dc_update
-                            _dc_update = _get_dc_update()
-                            if _dc_update and _dc_update.is_enabled():
-                                for _ih, _tags, _row_id in pushed_hashes:
-                                    if _dc_update.push_tags(_ih, _tags):
-                                        logging.info(f"[UpdateTags] Pushed tags '{_tags}' to cli_mount for {_ih}")
-                                        cursor.execute(
-                                            'UPDATE media_items SET tags_pushed_at = ? WHERE id = ?',
-                                            [datetime.now(), _row_id]
-                                        )
-                                        conn.commit()
-                                    else:
-                                        logging.warning(f"[UpdateTags] cli_mount tag push returned false for {_ih} (tags='{_tags}')")
-                            else:
+                            from usenet import get_mount_client_for as _get_dc_update
+                            _any_client = False
+                            for _ih, _tags, _row_id in pushed_hashes:
+                                _dc_update = _get_dc_update(_ih)  # debrid torrents may live in the built-in mount
+                                if not (_dc_update and _dc_update.is_enabled()):
+                                    continue
+                                _any_client = True
+                                if _dc_update.push_tags(_ih, _tags):
+                                    logging.info(f"[UpdateTags] Pushed tags '{_tags}' to cli_mount for {_ih}")
+                                    cursor.execute(
+                                        'UPDATE media_items SET tags_pushed_at = ? WHERE id = ?',
+                                        [datetime.now(), _row_id]
+                                    )
+                                    conn.commit()
+                                else:
+                                    logging.warning(f"[UpdateTags] cli_mount tag push returned false for {_ih} (tags='{_tags}')")
+                            if not _any_client:
                                 logging.warning('[UpdateTags] cli_mount client disabled/not configured — tags not pushed')
                         except Exception as _push_err:
                             logging.warning(f'[UpdateTags] cli_mount tag push error: {_push_err}')
@@ -363,20 +369,23 @@ def bulk_queue_action():
 
                     if pushed_hashes:
                         try:
-                            from usenet.climount_client import get_climount_client as _get_dc_remove
-                            _dc_remove = _get_dc_remove()
-                            if _dc_remove and _dc_remove.is_enabled():
-                                for _ih, _tag, _row_id in pushed_hashes:
-                                    if _dc_remove.remove_tags(_ih, _tag):
-                                        logging.info(f"[RemoveTags] Removed tag '{_tag}' from cli_mount for {_ih}")
-                                        cursor.execute(
-                                            'UPDATE media_items SET tags_pushed_at = ? WHERE id = ?',
-                                            [datetime.now(), _row_id]
-                                        )
-                                        conn.commit()
-                                    else:
-                                        logging.warning(f"[RemoveTags] cli_mount tag removal returned false for {_ih} (tag='{_tag}')")
-                            else:
+                            from usenet import get_mount_client_for as _get_dc_remove
+                            _any_client = False
+                            for _ih, _tag, _row_id in pushed_hashes:
+                                _dc_remove = _get_dc_remove(_ih)  # debrid torrents may live in the built-in mount
+                                if not (_dc_remove and _dc_remove.is_enabled()):
+                                    continue
+                                _any_client = True
+                                if _dc_remove.remove_tags(_ih, _tag):
+                                    logging.info(f"[RemoveTags] Removed tag '{_tag}' from cli_mount for {_ih}")
+                                    cursor.execute(
+                                        'UPDATE media_items SET tags_pushed_at = ? WHERE id = ?',
+                                        [datetime.now(), _row_id]
+                                    )
+                                    conn.commit()
+                                else:
+                                    logging.warning(f"[RemoveTags] cli_mount tag removal returned false for {_ih} (tag='{_tag}')")
+                            if not _any_client:
                                 logging.warning('[RemoveTags] cli_mount client disabled/not configured — tag not removed remotely')
                         except Exception as _push_err:
                             logging.warning(f'[RemoveTags] cli_mount tag removal error: {_push_err}')

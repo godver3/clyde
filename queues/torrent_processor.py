@@ -2147,8 +2147,8 @@ class TorrentProcessor:
                                             import time as _t
                                             logging.info(f'[DebridNaming] Thread started for {ident!r} hash={h!r}')
                                             try:
-                                                from usenet import get_usenet_client
-                                                _dc = get_usenet_client()
+                                                from usenet import get_mount_client_for
+                                                _dc = get_mount_client_for(h)  # a debrid-only built-in mount holds the torrent
                                                 from usenet.base import supports, RENAME
                                                 if not supports(_dc, RENAME):
                                                     logging.info(f'[DebridNaming] Client has no rename_nzb for {ident!r}')

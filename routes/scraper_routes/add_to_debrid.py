@@ -818,8 +818,8 @@ def add_torrent_to_debrid():
                                     def _do_rename_sp(h, name, provider_id=None):
                                         import time as _t
                                         try:
-                                            from usenet import get_usenet_client
-                                            _dc_sp = get_usenet_client()
+                                            from usenet import get_mount_client_for
+                                            _dc_sp = get_mount_client_for(h)  # a debrid-only built-in mount holds the torrent
                                             from usenet.base import supports, RENAME
                                             if not supports(_dc_sp, RENAME):
                                                 return  # active usenet provider (e.g. nzbdav) has no rename semantics
@@ -983,8 +983,8 @@ def add_torrent_to_debrid():
                                     def _do_rename2(h, name, item_id):
                                         import time as _t
                                         try:
-                                            from usenet import get_usenet_client
-                                            _dc2 = get_usenet_client()
+                                            from usenet import get_mount_client_for
+                                            _dc2 = get_mount_client_for(h)  # a debrid-only built-in mount holds the torrent
                                             from usenet.base import supports, RENAME
                                             if not supports(_dc2, RENAME):
                                                 return  # active usenet provider (e.g. nzbdav) has no rename semantics
