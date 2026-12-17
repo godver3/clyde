@@ -1357,6 +1357,106 @@ class CheckingQueue:
     # Most expired Plex-mode releases decided in one pass. Each asks Plex about every
     # file in it; the rest wait for the next pass (30 s) with their clocks unchanged.
     PLEX_VERDICTS_PER_PASS = 25
+    # Checking rows with no torrent/job behind them (Symlinked/Local mode). Nothing
+    # polls a provider for them, so they used to sit in Checking for good and hold
+    # their episode's other rows in Scraping, which then paused Wanted.
+    UNTRACKED_CHECKS_PER_PASS = 25      # local file lookups per pass (each walks the mount)
+    UNTRACKED_RECHECK_SECONDS = 600     # least time between two lookups for one row
+    UNTRACKED_GIVE_UP_SECONDS = 3600    # not found for this long -> back to Wanted
+
+    @staticmethod
+    def _seconds_since(value, now):
+        """Seconds from a stored last_updated value to now, or None."""
+        if not value:
+            return None
+        try:
+            ts = value if isinstance(value, datetime) else datetime.fromisoformat(str(value).strip())
+            return now - ts.timestamp()
+        except (TypeError, ValueError):
+            return None
+
+    def _process_untracked_items(self, items, queue_manager, now):
+        """Settle Symlinked/Local Checking rows that have no torrent ID.
+
+        If the file is on the mount, symlink it and mark the row Collected (the
+        usual case: the symlink is already in the library, only the row was never
+        closed). If it can't be found within UNTRACKED_GIVE_UP_SECONDS, send the
+        row back to Wanted. Rate-limited per pass and per row: a large backlog
+        must not turn each 30 s pass into thousands of mount walks.
+        """
+        if not hasattr(self, '_untracked_checked_at'):
+            self._untracked_checked_at = {}
+        live_ids = {item['id'] for item in items}
+        for stale_id in [i for i in self._untracked_checked_at if i not in live_ids]:
+            del self._untracked_checked_at[stale_id]
+
+        due = [item for item in items
+               if now - self._untracked_checked_at.get(item['id'], 0) >= self.UNTRACKED_RECHECK_SECONDS]
+        due.sort(key=lambda item: self._untracked_checked_at.get(item['id'], 0))
+        directories_to_scan = {}
+        for item in due[:self.UNTRACKED_CHECKS_PER_PASS]:
+            item_id = item['id']
+            self._untracked_checked_at[item_id] = now
+            try:
+                found = bool(item.get('filled_by_file')) and check_local_file_for_item(dict(item))
+            except Exception as e:
+                logging.warning(f"[CheckingQueue] Local check failed for untracked item {item_id}: {e}")
+                found = False
+
+            if found:
+                updated = get_media_item_by_id(item_id) or {}
+                if updated.get('state') == 'Upgrading':
+                    logging.info(f"[CheckingQueue] Untracked item {item_id} found locally; it is Upgrading, leaving it there.")
+                    if self.contains_item_id(item_id):
+                        self.remove_item(item)
+                    continue
+                logging.info(f"[CheckingQueue] Untracked item {item_id} (no torrent ID) found locally; marking Collected.")
+                # check_local_file_for_item already ran handle_state_change for this transition.
+                queue_manager.move_to_collected(item, "Checking", skip_notification=True, skip_state_change_hook=True)
+                location = updated.get('location_on_disk') or updated.get('full_path')
+                if location:
+                    import os
+                    directory = os.path.dirname(location)
+                    if directory:
+                        directories_to_scan[directory] = updated.get('type') or item.get('type') or 'episode'
+                continue
+
+            waited = now - self.checking_queue_times.get(item_id, now)
+            # The in-memory clock restarts with the app; a row untouched for longer
+            # than that has been waiting since its last write.
+            since_write = self._seconds_since(item.get('last_updated'), now)
+            if since_write is not None:
+                waited = max(waited, since_write)
+            if waited < self.UNTRACKED_GIVE_UP_SECONDS:
+                logging.debug(f"[CheckingQueue] Untracked item {item_id} not found locally yet ({waited:.0f}s waited).")
+                continue
+            if item.get('ghostlisted') == 1:
+                logging.warning(f"[CheckingQueue] Untracked item {item_id} not found locally and ghostlisted; setting Blacklisted.")
+                from database.database_writing import update_media_item_state
+                update_media_item_state(item_id, 'Blacklisted')
+                if self.contains_item_id(item_id):
+                    self.remove_item(item)
+            else:
+                logging.info(f"[CheckingQueue] Untracked item {item_id} (no torrent ID) not found locally after "
+                             f"{waited / 60:.0f} min; moving back to Wanted.")
+                queue_manager.move_to_wanted(item, "Checking")
+
+        if directories_to_scan:
+            from utilities.silo_functions import is_silo_mode, silo_update_item
+            use_silo = is_silo_mode()
+            use_jellyfin = not use_silo and get_setting('Debug', 'emby_jellyfin_url', default=False)
+            use_plex = not use_silo and get_setting('File Management', 'plex_url_for_symlink', default=False)
+            for directory, item_type in directories_to_scan.items():
+                target = {'full_path': directory, 'location_on_disk': directory, 'type': item_type}
+                try:
+                    if use_silo:
+                        silo_update_item(target)
+                    elif use_jellyfin:
+                        emby_update_item(target)
+                    elif use_plex:
+                        plex_update_item(target)
+                except Exception as e:
+                    logging.warning(f"[CheckingQueue] Media server scan failed for {directory}: {e}")
 
     def _plex_mode_verdict(self, torrent_id, items, finished_at, now):
         """What to do with a Plex-mode release whose Checking period ran out.
@@ -1518,12 +1618,12 @@ class CheckingQueue:
 
         items_by_torrent_id_to_process = {}
         temp_items_to_remove_stale = []
+        untracked_items = []
 
         for item in list(self.items): # Iterate over a copy if modifying self.items indirectly
             torrent_id = item.get('filled_by_torrent_id')
-            if not torrent_id: # Item has no torrent ID, process individually or skip
-                # This logic might need refinement based on how items without torrent_id are handled
-                logging.debug(f"Item {item['id']} has no torrent ID, skipping grouped processing in main loop.")
+            if not torrent_id:
+                untracked_items.append(item)
                 continue
 
             if torrent_id not in active_torrent_ids_in_queue:
@@ -1537,6 +1637,15 @@ class CheckingQueue:
                 items_by_torrent_id_to_process[torrent_id] = []
             items_by_torrent_id_to_process[torrent_id].append(item)
         
+        if untracked_items:
+            if get_setting('File Management', 'file_collection_management') == 'Symlinked/Local':
+                try:
+                    self._process_untracked_items(untracked_items, queue_manager, current_time)
+                except Exception as e:
+                    logging.error(f"Error settling Checking items without a torrent ID: {e}", exc_info=True)
+            else:
+                logging.debug(f"{len(untracked_items)} Checking item(s) have no torrent ID; left for the media server scan.")
+
         for stale_item in temp_items_to_remove_stale:
             if self.contains_item_id(stale_item['id']): # Check before removing
                 self.remove_item(stale_item) # Ensure it is removed from self.items

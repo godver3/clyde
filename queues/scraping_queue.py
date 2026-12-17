@@ -244,7 +244,10 @@ class ScrapingQueue:
     @staticmethod
     def _find_inflight_sibling(item):
         """ID of another row for the same episode/version that is in Adding or
-        Checking, else None. Raises on DB errors; callers decide how to degrade."""
+        Checking, else None. Raises on DB errors; callers decide how to degrade.
+
+        A Checking row with no torrent ID is not in flight: nothing is downloading
+        for it, and deferring behind it held the episode in Scraping for good."""
         if item.get('type') != 'episode':
             return None
         imdb_id = item.get('imdb_id')
@@ -259,7 +262,8 @@ class ScrapingQueue:
             row = conn.execute(
                 "SELECT id FROM media_items "
                 "WHERE imdb_id=? AND season_number=? AND episode_number=? "
-                "AND type='episode' AND state IN ('Adding','Checking') "
+                "AND type='episode' AND (state='Adding' OR (state='Checking' "
+                "AND filled_by_torrent_id IS NOT NULL AND filled_by_torrent_id != '')) "
                 "AND REPLACE(version,'*','')=? AND id!=?",
                 (imdb_id, season, episode, version, item['id'])
             ).fetchone()
@@ -1171,7 +1175,8 @@ class ScrapingQueue:
                                                         _bep_in_flight = _conn_binf.execute(
                                                             "SELECT id FROM media_items "
                                                             "WHERE imdb_id=? AND season_number=? AND episode_number=? "
-                                                            "AND type='episode' AND state IN ('Adding','Checking') "
+                                                            "AND type='episode' AND (state='Adding' OR (state='Checking' "
+                                                            "AND filled_by_torrent_id IS NOT NULL AND filled_by_torrent_id != '')) "
                                                             "AND REPLACE(version,'*','')=? AND id!=?",
                                                             (_bep.get('imdb_id'), _curr_season,
                                                              _bep.get('episode_number'), _bep_ver, _bep['id'])
