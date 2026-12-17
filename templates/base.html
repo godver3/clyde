@@ -74,7 +74,6 @@
     <!-- <link rel="stylesheet" href="{{ url_for('static', filename='css/tangerine/tangerine_onboarding.css') }}"> -->
     <link rel="stylesheet" href="{{ url_for('static', filename='css/tangerine/tangerine_rate_limits.css') }}">
     <link rel="stylesheet" href="{{ url_for('static', filename='css/tangerine/tangerine_library_management.css') }}">
-    <link rel="stylesheet" href="{{ url_for('static', filename='css/credits.css') }}">
 
     {% if ai_butler_enabled and not is_onboarding %}
     <link rel="stylesheet" href="{{ url_for('static', filename='css/tangerine/tangerine_ai_butler.css') }}">
@@ -290,9 +289,6 @@
                     <button class="st-nav-icon-btn" id="st_releaseNotesButton" title="Release notes" data-tooltip="global.releaseNotesButton">
                         <i class="fas fa-file-alt"></i>
                     </button>
-                    <button class="st-nav-icon-btn credits-link" id="st_creditsButton" title="Credits" aria-label="Credits">
-                        <i class="fas fa-award"></i>
-                    </button>
                     {% if current_user.role == 'admin' %}
                     <button class="st-nav-icon-btn" id="st_bugReportButton" title="Report a bug" data-tooltip="global.bugReportButton">
                         <i class="fas fa-bug"></i>
@@ -321,9 +317,6 @@
                     </button>
                     <button class="st-nav-icon-btn" id="st_releaseNotesButton" title="Release notes" data-tooltip="global.releaseNotesButton">
                         <i class="fas fa-file-alt"></i>
-                    </button>
-                    <button class="st-nav-icon-btn credits-link" id="st_creditsButton" title="Credits" aria-label="Credits">
-                        <i class="fas fa-award"></i>
                     </button>
                     <button class="st-nav-icon-btn" id="st_bugReportButton" title="Report a bug" data-tooltip="global.bugReportButton">
                         <i class="fas fa-bug"></i>
@@ -917,8 +910,6 @@
         </div>
     </div>
 
-    {% include 'partials/credits_popup.html' %}
-
     <!-- Scripts -->
     <script>
     // Remove page-loading class after page is fully loaded to enable nav menu hover
@@ -933,7 +924,6 @@
     <script type="module" src="{{ url_for('static', filename='js/base.js') }}"></script>
     <script src="{{ url_for('static', filename='js/bug_report.js') }}" defer></script>
     <script src="{{ url_for('static', filename='js/zabby.js') }}" defer></script>
-    <script src="{{ url_for('static', filename='js/credits.js') }}" defer></script>
 
     <!-- Support Modal -->
     <div id="supportModal" class="modal" style="display: none;">
