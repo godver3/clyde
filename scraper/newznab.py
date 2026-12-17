@@ -210,7 +210,11 @@ def _text_search_title(title: str) -> str:
     the country out ("The.Traitors.India.S02..."). Codes releases use as-is
     (UK, US, AU...) and titles without a tag are unchanged."""
     from scraper.functions.filter_results import _COUNTRY_NAMES, _TRAILING_COUNTRY_TAG
-    m = _TRAILING_COUNTRY_TAG.search(title or '')
+    from scraper.functions.similarity_checks import _DASHES
+    # Release names use '-': "Terrace House Tokyo 2019–2020" (en dash) found
+    # nothing on indexers that match words literally.
+    title = (title or '').translate(_DASHES)
+    m = _TRAILING_COUNTRY_TAG.search(title)
     if not m:
         return title
     code = m.group(1).upper()

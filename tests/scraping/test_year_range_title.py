@@ -55,5 +55,19 @@ class YearRangeTitleTests(unittest.TestCase):
                               'Terrace.House.Opening.New.Doors.S01E01.1080p.NF.WEB-DL.x264-GRP'), [])
 
 
+class SearchQueryDashTests(unittest.TestCase):
+    """Text searches sent the en dash; indexers that match words literally
+    found nothing for 'Terrace House Tokyo 2019–2020'."""
+
+    def test_newznab_text_search_uses_a_hyphen(self):
+        from scraper.newznab import _text_search_title
+        self.assertEqual(_text_search_title('Terrace House: Tokyo 2019\u20132020'), 'Terrace House: Tokyo 2019-2020')
+
+    def test_jackett_query_uses_a_hyphen(self):
+        from scraper.jackett import rename_special_characters
+        self.assertNotIn('\u2013', rename_special_characters('Terrace House: Tokyo 2019\u20132020'))
+        self.assertIn('2019-2020', rename_special_characters('Terrace House: Tokyo 2019\u20132020'))
+
+
 if __name__ == '__main__':
     unittest.main()
