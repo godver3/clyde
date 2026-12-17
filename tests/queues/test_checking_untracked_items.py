@@ -99,9 +99,9 @@ class UntrackedItemsTest(unittest.TestCase):
         second = {c.args[0]['id'] for c in check.call_args_list}
         self.assertFalse(first & second)
 
-    def test_process_routes_untracked_rows_only_in_symlink_mode(self):
+    def test_process_passes_mode(self):
         item = _row(1)
-        for mode, expected in (('Symlinked/Local', 1), ('Plex', 0)):
+        for mode, expected in (('Symlinked/Local', True), ('Plex', False)):
             q = _queue([item], {1: NOW})
             q.uncached_torrents = {}
             with mock.patch.object(cq, 'get_setting', side_effect=lambda s, k, d=None: mode
@@ -109,7 +109,25 @@ class UntrackedItemsTest(unittest.TestCase):
                     mock.patch.object(cq, 'AddingQueue'), mock.patch.object(cq, 'PhalanxDBClassManager'), \
                     mock.patch.object(CheckingQueue, '_process_untracked_items') as settle:
                 q.process(self.qm, mock.MagicMock())
-            self.assertEqual(settle.call_count, expected, mode)
+            settle.assert_called_once()
+            self.assertIs(settle.call_args.kwargs['symlink_mode'], expected, mode)
+
+    def test_other_modes_leave_rows_with_a_file_alone(self):
+        item = _row(1)  # names a file
+        q = _queue([item], {1: NOW - 2 * CheckingQueue.UNTRACKED_GIVE_UP_SECONDS})
+        with mock.patch.object(cq, 'check_local_file_for_item') as check:
+            q._process_untracked_items([item], self.qm, NOW, symlink_mode=False)
+        check.assert_not_called()
+        self.qm.move_to_wanted.assert_not_called()
+        self.qm.move_to_collected.assert_not_called()
+
+    def test_other_modes_send_empty_row_without_twin_to_wanted(self):
+        item = _row(1, filled_by_file=None, imdb_id=None)  # no IDs -> no twin lookup
+        q = _queue([item], {1: NOW - 2 * CheckingQueue.UNTRACKED_GIVE_UP_SECONDS})
+        with mock.patch.object(cq, 'check_local_file_for_item') as check:
+            q._process_untracked_items([item], self.qm, NOW, symlink_mode=False)
+        check.assert_not_called()
+        self.qm.move_to_wanted.assert_called_once_with(item, 'Checking')
 
 
 class _Conn:
@@ -146,12 +164,12 @@ class EmptyTwinTest(unittest.TestCase):
             p.start()
             self.addCleanup(p.stop)
 
-    def _run(self, rows, item=EMPTY, times=None):
+    def _run(self, rows, item=EMPTY, times=None, symlink_mode=True):
         q = _queue([item], times or {item['id']: NOW})
         conn = _db(rows)
         with mock.patch.object(cq, 'get_db_connection', return_value=_Conn(conn)), \
                 mock.patch('database.database_writing.remove_from_media_items', return_value=True) as rm:
-            q._process_untracked_items([item], self.qm, NOW)
+            q._process_untracked_items([item], self.qm, NOW, symlink_mode=symlink_mode)
         return q, rm
 
     def test_empty_row_with_live_twin_is_deleted(self):
@@ -180,6 +198,11 @@ class EmptyTwinTest(unittest.TestCase):
                            ('upgrading_from', 'old.mkv')):
             _, rm = self._run(rows, item=_row(10, **dict({'filled_by_file': None}, **{col: value})))
             rm.assert_not_called()
+
+    def test_empty_twin_deleted_in_plex_mode_too(self):
+        _, rm = self._run([(11, 'tt1', None, 'episode', 1, 2, '2160p', 'Scraping', None, None)],
+                          symlink_mode=False)
+        rm.assert_called_once_with(10)
 
     def test_movie_twin_matches_without_episode_numbers(self):
         movie = _row(10, filled_by_file=None, type='movie', season_number=None, episode_number=None)

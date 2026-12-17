@@ -1415,15 +1415,20 @@ class CheckingQueue:
             conn.close()
         return row[0] if row else None
 
-    def _process_untracked_items(self, items, queue_manager, now):
-        """Settle Symlinked/Local Checking rows that have no torrent ID.
+    def _process_untracked_items(self, items, queue_manager, now, symlink_mode=True):
+        """Settle Checking rows that have no torrent ID.
 
-        An empty row (no file, collection or pending cleanup) whose movie/episode
+        In every mode, an empty row (no file, collection or pending cleanup) whose movie/episode
         and version already has another live row is a leftover placeholder: it is
         deleted, which loses nothing (sending it to Wanted would scrape the same
-        thing twice). If the file is on the mount, symlink it and mark the row
-        Collected. If it can't be found within UNTRACKED_GIVE_UP_SECONDS, send the
-        row back to Wanted. Rate-limited per pass and per row: a large backlog
+        thing twice); an empty row with no twin goes back to Wanted after
+        UNTRACKED_GIVE_UP_SECONDS. Normal Checking rows always arrive from Adding
+        with a torrent ID, so an empty one is never waiting on anything.
+
+        Symlinked/Local only, for rows that name a file: if it is on the mount,
+        symlink it and mark the row Collected; if it can't be found within
+        UNTRACKED_GIVE_UP_SECONDS, send the row back to Wanted. Other modes leave
+        such rows to their media server scan, as before. Rate-limited per pass and per row: a large backlog
         must not turn each 30 s pass into thousands of mount walks.
         """
         if not hasattr(self, '_untracked_checked_at'):
@@ -1433,7 +1438,8 @@ class CheckingQueue:
             del self._untracked_checked_at[stale_id]
 
         due = [item for item in items
-               if now - self._untracked_checked_at.get(item['id'], 0) >= self.UNTRACKED_RECHECK_SECONDS]
+               if (symlink_mode or self._is_empty_row(item))
+               and now - self._untracked_checked_at.get(item['id'], 0) >= self.UNTRACKED_RECHECK_SECONDS]
         due.sort(key=lambda item: self._untracked_checked_at.get(item['id'], 0))
         directories_to_scan = {}
         for item in due[:self.UNTRACKED_CHECKS_PER_PASS]:
@@ -1695,13 +1701,11 @@ class CheckingQueue:
             items_by_torrent_id_to_process[torrent_id].append(item)
         
         if untracked_items:
-            if get_setting('File Management', 'file_collection_management') == 'Symlinked/Local':
-                try:
-                    self._process_untracked_items(untracked_items, queue_manager, current_time)
-                except Exception as e:
-                    logging.error(f"Error settling Checking items without a torrent ID: {e}", exc_info=True)
-            else:
-                logging.debug(f"{len(untracked_items)} Checking item(s) have no torrent ID; left for the media server scan.")
+            symlink_mode = get_setting('File Management', 'file_collection_management') == 'Symlinked/Local'
+            try:
+                self._process_untracked_items(untracked_items, queue_manager, current_time, symlink_mode=symlink_mode)
+            except Exception as e:
+                logging.error(f"Error settling Checking items without a torrent ID: {e}", exc_info=True)
 
         for stale_item in temp_items_to_remove_stale:
             if self.contains_item_id(stale_item['id']): # Check before removing
