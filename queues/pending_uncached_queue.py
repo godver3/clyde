@@ -205,8 +205,8 @@ class PendingUncachedQueue:
                         def _do_rename3(h, name, item_id):
                             import time as _t
                             try:
-                                from usenet import get_usenet_client
-                                _dc3 = get_usenet_client()
+                                from usenet import get_mount_client_for
+                                _dc3 = get_mount_client_for(h)  # a debrid-only built-in mount holds the torrent
                                 from usenet.base import supports, RENAME
                                 if not supports(_dc3, RENAME):
                                     return  # active usenet provider (e.g. nzbdav) has no rename semantics

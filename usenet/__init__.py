@@ -36,6 +36,8 @@ Caller migration path:
       client = get_usenet_client()
 """
 
+import logging
+import re
 from typing import TYPE_CHECKING, Union, Optional
 
 from utilities.settings import get_setting
@@ -97,6 +99,29 @@ def get_usenet_client():
     # default + 'climount'
     from .climount_client import get_climount_client
     return get_climount_client()
+
+
+_TORRENT_HASH = re.compile(r'[0-9a-fA-F]{40}')
+
+
+def get_mount_client_for(ident):
+    """The client holding the job ident names, for tags, cli_ids and renames.
+
+    A torrent hash goes to the built-in mount whenever it holds the debrid
+    torrents: with another usenet provider (or none) get_usenet_client()
+    returned a client that never had them, so a debrid-only built-in mount
+    got no tags (tag virtual folders stayed empty), cli_ids or renames.
+    Everything else goes to the usenet provider as before."""
+    if _TORRENT_HASH.fullmatch(str(ident or '').strip()):
+        try:
+            from utilities.mount_debrid import engine_holds_debrid
+            from utilities.settings import get_setting
+            if engine_holds_debrid(get_setting):
+                from .builtin_client import get_builtin_debrid_client
+                return get_builtin_debrid_client()
+        except Exception as exc:
+            logging.debug(f'get_mount_client_for({ident!r}): {exc}')
+    return get_usenet_client()
 
 
 def get_usenet_provider_display_name() -> str:

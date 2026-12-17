@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime/debug"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -807,6 +808,23 @@ func (e *Engine) Rename(id, name string) (store.Job, error) {
 	}
 	j, err := e.Store.Update(id, func(j *store.Job) { j.Name = name })
 	if err == nil {
+		e.rebuildTree()
+	}
+	return j, err
+}
+
+// SetTags replaces a job's tags. Virtual folders can filter on tags, so the
+// tree is rebuilt when they change: a debrid job gets its tags from
+// cli_debrid only after it is published, and its tag folders stayed empty
+// until the next restart. cli_debrid re-sends unchanged tags often (every
+// push merges and PATCHes), and those don't rebuild.
+func (e *Engine) SetTags(id string, tags []string) (store.Job, error) {
+	changed := false
+	j, err := e.Store.Update(id, func(j *store.Job) {
+		changed = !slices.Equal(j.Tags, tags)
+		j.Tags = tags
+	})
+	if err == nil && changed {
 		e.rebuildTree()
 	}
 	return j, err

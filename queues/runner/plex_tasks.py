@@ -909,8 +909,8 @@ class PlexTasks:
                                                     def _do_chk_rename(h, name, ident, iid):
                                                         import time as _t
                                                         try:
-                                                            from usenet import get_usenet_client
-                                                            _dc = get_usenet_client()
+                                                            from usenet import get_mount_client_for
+                                                            _dc = get_mount_client_for(h)  # a debrid-only built-in mount holds the torrent
                                                             from usenet.base import supports, RENAME
                                                             if not supports(_dc, RENAME):
                                                                 return  # active usenet provider (e.g. nzbdav) has no rename semantics
