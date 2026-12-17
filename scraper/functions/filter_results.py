@@ -205,6 +205,7 @@ def _same_exact_title(left, right):
 
 
 _YEAR_TOKEN = re.compile(r'(?:19|20)\d\d')
+_TRAILING_YEAR_RANGE = re.compile(r'\s*\(?(?:19|20)\d\d\s*[-\u2010-\u2015\u2212]\s*(?:19|20)\d\d\)?\s*$')
 
 
 def _title_numbers(normalized):
@@ -484,7 +485,9 @@ def filter_results(
     is_ufc = False
     
     # Pre-normalize query title and aliases
-    normalized_query_title = normalize_title(title).lower()
+    # A trailing year range ('Terrace House: Tokyo 2019–2020') labels the
+    # title like '(2019)' does; releases often leave it out.
+    normalized_query_title = normalize_title(_TRAILING_YEAR_RANGE.sub('', title) or title).lower()
     # "The Traitors (IN)": the country tag PTT can't see, and the title without it,
     # which release names follow with ".IN" or ".India".
     query_country_tag = title_country_tag(title)
