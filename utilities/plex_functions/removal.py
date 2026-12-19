@@ -4,7 +4,40 @@ from utilities.settings import get_setting
 import time
 import plexapi.server
 import os
+import re
 from ._common import logger
+
+# Plex's title search doesn't fold dashes: Clyde's "Star Wars: Episode I \u2013 The Phantom Menace" (en dash)
+# finds nothing when Plex calls the movie "Star Wars: Episode I - The Phantom Menace".
+_DASHES = str.maketrans({c: '-' for c in '\u2010\u2011\u2012\u2013\u2014\u2015\u2212'})
+_TITLE_SPLIT = re.compile(r'\s*[-:\u2010\u2011\u2012\u2013\u2014\u2015\u2212]\s*')
+
+
+def _fold_dashes(title):
+    return (title or '').translate(_DASHES)
+
+
+def _search_title(section, title, by_file=False):
+    """section.search(title=title), retried with plain hyphens when that finds nothing.
+
+    by_file: the caller keeps only results that hold a given file name, so a wrong hit is
+    harmless; then also try the longest dash/colon-free part of the title, which finds the
+    item when Plex has the en dash and Clyde a hyphen.
+    """
+    tried = []
+    candidates = [title, _fold_dashes(title)]
+    if by_file and title:
+        parts = [p for p in _TITLE_SPLIT.split(title) if len(p) >= 4]
+        if len(parts) > 1:
+            candidates.append(max(parts, key=len))
+    for candidate in candidates:
+        if not candidate or candidate in tried:
+            continue
+        tried.append(candidate)
+        results = section.search(title=candidate)
+        if results:
+            return results
+    return []
 
 def remove_show_from_plex(show_title: str, imdb_id: str = None, tmdb_id: str = None) -> dict:
     """
@@ -59,7 +92,7 @@ def remove_show_from_plex(show_title: str, imdb_id: str = None, tmdb_id: str = N
                 continue
 
             try:
-                shows = section.search(title=show_title)
+                shows = _search_title(section, show_title)
 
                 for show in shows:
                     # Try to match by ID if provided
@@ -79,7 +112,7 @@ def remove_show_from_plex(show_title: str, imdb_id: str = None, tmdb_id: str = N
 
                     # If no IDs provided or matched by ID, also check title match
                     if not (imdb_id or tmdb_id) or matched:
-                        if show.title.lower() == show_title.lower() or matched:
+                        if _fold_dashes(show.title).lower() == _fold_dashes(show_title).lower() or matched:
                             logger.info(f"[PLEX_SHOW_DELETE] Found show '{show.title}' in section '{section.title}'. Deleting entire show.")
                             # Kept even when the delete fails (400): resent once the files are gone
                             result['rating_key'] = getattr(show, 'ratingKey', None)
@@ -167,7 +200,7 @@ def remove_season_from_plex(show_title: str, season_number: int, imdb_id: str = 
                 continue
 
             try:
-                shows = section.search(title=show_title)
+                shows = _search_title(section, show_title)
 
                 for show in shows:
                     # Try to match by ID if provided
@@ -187,7 +220,7 @@ def remove_season_from_plex(show_title: str, season_number: int, imdb_id: str = 
 
                     # If no IDs provided or matched by ID, also check title match
                     if not (imdb_id or tmdb_id) or matched:
-                        if show.title.lower() == show_title.lower() or matched:
+                        if _fold_dashes(show.title).lower() == _fold_dashes(show_title).lower() or matched:
                             # Find the season
                             for season in show.seasons():
                                 if season.seasonNumber == season_number:
@@ -279,7 +312,7 @@ def remove_movie_from_plex(movie_title: str, imdb_id: str = None, tmdb_id: str =
                 continue
 
             try:
-                movies = section.search(title=movie_title)
+                movies = _search_title(section, movie_title)
 
                 for movie in movies:
                     # Try to match by ID if provided
@@ -299,7 +332,7 @@ def remove_movie_from_plex(movie_title: str, imdb_id: str = None, tmdb_id: str =
 
                     # If no IDs provided or matched by ID, also check title match
                     if not (imdb_id or tmdb_id) or matched:
-                        if movie.title.lower() == movie_title.lower() or matched:
+                        if _fold_dashes(movie.title).lower() == _fold_dashes(movie_title).lower() or matched:
                             logger.info(f"[PLEX_MOVIE_DELETE] Found movie '{movie.title}' in section '{section.title}'. Deleting.")
                             # Kept even when the delete fails (400): resent once the files are gone
                             result['rating_key'] = getattr(movie, 'ratingKey', None)
@@ -441,7 +474,7 @@ def remove_file_from_plex(item_title, item_path, episode_title=None):
                 for section in sections:
                     try:
                         if section.type == 'show':
-                            shows = section.search(title=item_title)
+                            shows = _search_title(section, item_title, by_file=True)
 
                             for show in shows:
                                 # If episode_title is known, filter to matching episodes only
@@ -469,7 +502,7 @@ def remove_file_from_plex(item_title, item_path, episode_title=None):
                                                     return True
 
                         elif section.type == 'movie':
-                            movies = section.search(title=item_title)
+                            movies = _search_title(section, item_title, by_file=True)
                             for movie in movies:
                                 if hasattr(movie, 'media'):
                                     for media in movie.media:
@@ -522,10 +555,10 @@ def _find_plex_owner_of_file(plex, item_title, item_path, episode_title=None):
     target = os.path.basename(item_path)
     for section in plex.library.sections():
         if section.type == 'movie':
-            owners = section.search(title=item_title)
+            owners = _search_title(section, item_title, by_file=True)
         elif section.type == 'show':
             owners = []
-            for show in section.search(title=item_title):
+            for show in _search_title(section, item_title, by_file=True):
                 try:
                     episodes = show.episodes(title=episode_title) if episode_title else []
                     owners.extend(episodes or show.episodes())
