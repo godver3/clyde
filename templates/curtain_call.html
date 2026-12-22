@@ -77,6 +77,8 @@
       <label>Grace period <input type="number" min="1" id="grace_days"> days</label>
       <label>Delete at most <input type="number" min="0" id="max_deletes_per_run"> titles per run</label>
     </div>
+    <label class="d" style="display:block;margin-top:10px"><input type="checkbox" id="protect_plex_watchlist"> Keep titles that are on a <b>Plex watchlist</b></label>
+    <p class="muted" style="margin:4px 0 0">Off by default. Anything still on an enabled Plex watchlist source (yours, Other Plex Watchlist, Plex Friends Watchlist or the RSS feeds) is never flagged. Watchlists set to "Remove when collected" drop titles once they're collected, so those titles aren't kept. The RSS feeds only list the newest 25 titles. Other sources (Seerr, Trakt, lists) still don't protect anything.</p>
   </div>
 
   <div class="card">
@@ -144,7 +146,7 @@
   const $ = s => document.querySelector(s);
   const esc = s => String(s == null ? '' : s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
   const RULES = ['movie_watched_long_ago','movie_never_watched','show_watched_long_ago','show_never_watched','show_fully_watched'];
-  const FIELDS = ['enabled','viewer_mode','grace_days','max_deletes_per_run'].concat(RULES.flatMap(r => [r + '_enabled', r + '_days']));
+  const FIELDS = ['enabled','viewer_mode','grace_days','max_deletes_per_run','protect_plex_watchlist'].concat(RULES.flatMap(r => [r + '_enabled', r + '_days']));
   const api = (url, body) => fetch(url, body === undefined ? {} : {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)}).then(r => r.json());
   const say = (t, cls) => { const m = $('#msg'); m.className = cls || 'muted'; m.textContent = t || ''; };
   let exData = [];
@@ -214,7 +216,10 @@
     lists.p = r.flagged || [];
     let w = r.message ? `<span class="muted">${esc(r.message)}</span>` : '';
     const sk = r.skipped || {};
-    w += `<div class="muted">Skipped: ${sk.excluded || 0} excluded.</div>`;
+    w += `<div class="muted">Skipped: ${sk.excluded || 0} excluded` + (r.watchlist_protection ? `, ${sk.watchlist || 0} on a Plex watchlist` : '') + '.</div>';
+    (r.warnings || []).forEach(t => { w += `<div class="warn">${esc(t)}</div>`; });
+    if ((r.on_watchlist || []).length) w += '<details><summary class="muted">Kept because they are on a Plex watchlist</summary>' +
+      r.on_watchlist.map(i => `<div>${esc(i.title)}${i.year ? ' (' + esc(i.year) + ')' : ''} <span class="muted">${i.type === 'show' ? 'show' : 'movie'} · ${(i.sources || []).map(esc).join(', ')}</span></div>`).join('') + '</details>';
     $('#previewWarn').innerHTML = w; $('#previewList').innerHTML = itemRows(lists.p, true); }); };
   $('#run').onclick = () => { const unsaved = JSON.stringify(collect()) !== savedJSON ? 'You have unsaved changes: Run now uses the SAVED settings. ' : '';
     if (!confirm(unsaved + 'Run now? Titles past their grace period that still match will be deleted.')) return;
