@@ -61,15 +61,18 @@ def parse_rules(text) -> List[dict]:
     return rules
 
 
-def match_rule(rules: List[dict], media_type: str, language: Optional[str], country: Optional[str],
+def match_rule(rules: List[dict], media_type: str, language: Optional[str], countries,
                is_anime: bool) -> Optional[dict]:
-    """First rule that matches and has a folder for this media type, as {'folder', 'rule'}."""
+    """First rule that matches and has a folder for this media type, as {'folder', 'rule'}.
+    countries: one code or a list of codes."""
     language = (language or '').strip().lower()
-    country = (country or '').strip().lower()
+    if isinstance(countries, str) or countries is None:
+        countries = [countries] if countries else []
+    countries = {str(c).strip().lower() for c in countries if c}
     for rule in rules:
         if rule['anime'] is not None and rule['anime'] != bool(is_anime):
             continue
-        if not ((language and language in rule['languages']) or (country and country in rule['countries'])):
+        if not ((language and language in rule['languages']) or (countries & set(rule['countries']))):
             continue
         folder = rule['movies_folder'] if media_type == 'movie' else rule['shows_folder']
         if folder:
@@ -81,6 +84,50 @@ def enabled_rules() -> List[dict]:
     if not get_setting('File Management', 'enable_language_folder_rules', False):
         return []
     return parse_rules(get_setting('File Management', 'language_folder_rules', ''))
+
+
+def rule_folders(config: Optional[dict] = None) -> List[tuple]:
+    """(folder, 'movie'|'show') for every folder the enabled rules can use.
+    config: a full settings dict to read instead of the live settings."""
+    if config is not None:
+        fm = config.get('File Management', {}) or {}
+        rules = parse_rules(fm.get('language_folder_rules', '')) if fm.get('enable_language_folder_rules') else []
+    else:
+        rules = enabled_rules()
+    out = []
+    for r in rules:
+        for folder, kind in ((r['movies_folder'], 'movie'), (r['shows_folder'], 'show')):
+            if folder and (folder, kind) not in out:
+                out.append((folder, kind))
+    return out
+
+
+_COUNTRY_CACHE = {}
+
+
+def origin_countries(item: dict) -> List[str]:
+    """The item's stored country plus TMDB's origin/production countries (lowercase).
+    Most rows have no stored country, so TMDB's is what makes the country column useful."""
+    out = []
+    stored = (item.get('country') or '').strip().lower()
+    if stored:
+        out.append(stored)
+    tmdb_id = item.get('tmdb_id')
+    if tmdb_id:
+        media_type = 'movie' if item.get('type') == 'movie' else 'tv'
+        key = (str(tmdb_id), media_type)
+        if key not in _COUNTRY_CACHE:
+            try:
+                from metadata.metadata import get_tmdb_metadata
+                meta = get_tmdb_metadata(str(tmdb_id), media_type)
+            except Exception as e:
+                logging.debug(f"[LanguageFolders] Could not get countries for TMDB {media_type} {tmdb_id}: {e}")
+                meta = None
+            if meta is None:
+                return out   # failures aren't cached
+            _COUNTRY_CACHE[key] = list(meta.get('origin_countries') or [])
+        out += [c for c in _COUNTRY_CACHE[key] if c not in out]
+    return out
 
 
 def linked_paths(item: dict) -> List[str]:
@@ -126,10 +173,14 @@ def folder_for(item: dict, is_anime: bool, rules: Optional[List[dict]] = None) -
     if any(r['languages'] for r in rules):
         from utilities.anime_detection import original_language
         language = original_language(item.get('tmdb_id'), item.get('type'))
-    hit = match_rule(rules, media_type, language, item.get('country'), is_anime)
+    hit = match_rule(rules, media_type, language, None, is_anime)
+    countries = None
+    if not hit and any(r['countries'] for r in rules):
+        countries = origin_countries(item)
+        hit = match_rule(rules, media_type, language, countries, is_anime)
     if not hit:
         logging.debug(f"[LanguageFolders] No rule for '{item.get('title')}' (language={language}, "
-                      f"country={item.get('country')})")
+                      f"countries={countries})")
         return None
     from utilities.local_library_scan import sanitize_filename
     folder = sanitize_filename(hit['folder'])
@@ -140,5 +191,5 @@ def folder_for(item: dict, is_anime: bool, rules: Optional[List[dict]] = None) -
                      f"keeping it there")
         return None
     logging.info(f"[LanguageFolders] '{item.get('title')}' -> '{folder}' (rule line {hit['rule']['line']}, "
-                 f"language={language}, country={item.get('country')})")
+                 f"language={language}, countries={countries})")
     return folder

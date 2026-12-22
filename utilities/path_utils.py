@@ -51,6 +51,13 @@ def get_content_folder_path(full_path, media_type='movie'):
         content_folders.add(doc_movies.lower())
         content_folders.add(doc_tv.lower())
 
+    # Language folder rules' folders take the place of Movies / TV Shows
+    try:
+        from utilities.language_folders import rule_folders
+        content_folders.update(folder.lower() for folder, _ in rule_folders())
+    except Exception as e:
+        logging.debug(f"[PathUtils] Could not read language folder rules: {e}")
+
     # Add common variations for robustness
     content_folders.update(['movies', 'tv shows', 'shows', 'tv', 'series', 'television'])
 

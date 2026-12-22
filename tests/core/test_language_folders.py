@@ -97,3 +97,51 @@ def test_already_linked_in_rule_folder_keeps_using_it(app_db, app_settings, tmp_
                         location_on_disk=os.path.join(str(tmp_path), 'Bollywood_Movies', 'RRR (2022)', 'RRR.mkv')))
     item = _add(app_db, **RRR)
     assert os.path.relpath(_path(item), str(tmp_path)).split(os.sep)[0] == 'Bollywood_Movies'
+
+
+def test_country_fallback_uses_tmdb_origin_countries(app_settings):
+    rules = lf.parse_rules(RULES)
+    item = {'title': 'Parasite', 'type': 'movie', 'tmdb_id': '496243', 'country': ''}
+    lf._COUNTRY_CACHE.clear()
+    with mock.patch('utilities.anime_detection.original_language', return_value='en'), \
+            mock.patch('metadata.metadata.get_tmdb_metadata', return_value={'origin_countries': ['kr']}) as meta, \
+            mock.patch.object(lf, 'linked_paths', return_value=[]):
+        assert lf.folder_for(item, False, rules) == 'Korean_Movies'
+        assert lf.folder_for(item, False, rules) == 'Korean_Movies'
+    meta.assert_called_once()   # cached
+    # a TMDB failure isn't cached and leaves the normal folders
+    lf._COUNTRY_CACHE.clear()
+    with mock.patch('utilities.anime_detection.original_language', return_value=None), \
+            mock.patch('metadata.metadata.get_tmdb_metadata', return_value=None):
+        assert lf.folder_for(item, False, rules) is None
+    assert lf._COUNTRY_CACHE == {}
+
+
+def test_rule_folders_and_type_folder_names(app_settings):
+    config = {'File Management': {'enable_language_folder_rules': True, 'language_folder_rules': RULES}}
+    assert lf.rule_folders(config) == [('Korean_Movies', 'movie'), ('Korean_TV_Shows', 'show'),
+                                       ('Bollywood_Movies', 'movie'), ('Anime JP', 'movie')]
+    assert lf.rule_folders({'File Management': {'language_folder_rules': RULES}}) == []
+    from utilities.path_checks import type_folder_names
+    assert {'Movies', 'Korean_TV_Shows', 'Bollywood_Movies'} <= type_folder_names(config)
+
+
+def test_content_folder_path_knows_rule_folders(app_settings):
+    app_settings['File Management'] = {'enable_language_folder_rules': True, 'language_folder_rules': RULES}
+    from utilities.path_utils import get_content_folder_path
+    assert get_content_folder_path('/mnt/symlinked/Korean_TV_Shows/Show (2020)/Season 01/e.mkv',
+                                   media_type='show') == '/mnt/symlinked/Korean_TV_Shows'
+
+
+def test_folder_dropdown_lists_rule_folders_as_type_folders(app_settings, tmp_path):
+    app_settings['File Management'] = {'enable_language_folder_rules': True, 'language_folder_rules': RULES,
+                                       'file_collection_management': 'Symlinked/Local',
+                                       'symlinked_files_path': str(tmp_path)}
+    from flask import Flask
+    from routes.scraper_routes import files
+    fn = getattr(files.get_symlink_folders, '__wrapped__', files.get_symlink_folders)
+    with Flask(__name__).app_context():
+        folders = {f['name']: f for f in fn().get_json()['folders']}
+    assert folders['Bollywood_Movies']['is_custom'] is False
+    assert folders['Bollywood_Movies']['allowed_for_movies'] and not folders['Bollywood_Movies']['allowed_for_tv_shows']
+    assert folders['Korean_TV_Shows']['allowed_for_tv_shows'] and not folders['Korean_TV_Shows']['allowed_for_movies']
