@@ -130,6 +130,20 @@
         </div>
 
         <div class="settings-form-group">
+            <label for="additional-enable_language_folder_rules" class="settings-title">Language Folder Rules:</label>
+            <input type="checkbox" id="additional-enable_language_folder_rules" name="File Management.enable_language_folder_rules"
+                   data-section="File Management" data-key="enable_language_folder_rules"
+                   {% if settings.get('File Management', {}).get('enable_language_folder_rules') %}checked{% endif %}>
+            <p class="settings-description">Off by default. Send titles to their own folder by original language or country, whatever added them (Seerr, requests, scraper adds, Upgrade Hub). The rule's folder takes the place of Movies / TV Shows, so it needs Organize by type. A folder picked on the request or a content source's custom subfolder still wins. A title that's already linked stays where it is, so a running show never splits across two folders.</p>
+            <textarea id="additional-language_folder_rules" name="File Management.language_folder_rules"
+                      class="settings-input" rows="4" spellcheck="false" style="font-family:monospace;width:100%"
+                      data-section="File Management" data-key="language_folder_rules"
+                      placeholder="ko | kr | any | Korean_Movies | Korean_TV_Shows&#10;hi, pa, te, ta | in | no | Bollywood_Movies |">{{ settings.get('File Management', {}).get('language_folder_rules', '') }}</textarea>
+            <p class="settings-description">One rule per line: <code>languages | countries | anime | movies folder | shows folder</code>.
+                Languages are TMDB original-language codes (ko, hi, ja...; needs a TMDB API key). Countries (kr, in...) are checked when the language doesn't match, since TMDB's language can be wrong or missing. Anime is yes, no or any, so <code>ja | | yes</code> and <code>ja | | no</code> can split anime from live action. Leave a folder blank to let that type fall through to the normal folders. The first match wins; lines starting with # are ignored.</p>
+        </div>
+
+        <div class="settings-form-group">
             <label for="additional-movies_folder_name" class="settings-title">Movies Folder Name:</label>
             <input type="text" id="additional-movies_folder_name" name="Debug.movies_folder_name"
                    value="{{ settings.get('Debug', {}).get('movies_folder_name', 'Movies') }}" 
