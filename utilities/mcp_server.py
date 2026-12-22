@@ -144,6 +144,9 @@ EXTRA_SECTION_KEYS = {
                            'any and all both mean nobody has played it.',
             'grace_days': 'Days a title stays in Leaving Soon before it can be deleted (default 14).',
             'max_deletes_per_run': 'Most titles deleted per run (default 25); the rest wait for the next run.',
+            'protect_plex_watchlist': 'Keep titles still on an enabled Plex watchlist source (My/Other/Friends '
+                                      'Plex Watchlist and the Plex RSS feeds) out of Leaving Soon (default off). '
+                                      'Other content sources never protect a title.',
         },
         **{f'{r}_enabled': f'Rule "{label}" on/off (default off): {what}.' for r, (label, what, _) in _CC_RULES.items()},
         **{f'{r}_days': f'N for rule "{label}" (default {d}).' for r, (label, _, d) in _CC_RULES.items()},

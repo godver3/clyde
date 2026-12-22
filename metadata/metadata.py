@@ -62,6 +62,9 @@ def get_tmdb_metadata(tmdb_id: str, media_type: str) -> Optional[Dict[str, Any]]
             'release_date': data.get('release_date') or data.get('first_air_date'),
             'overview': data.get('overview'),
             'original_language': data.get('original_language'),
+            'origin_countries': sorted({str(c).lower() for c in (data.get('origin_country') or []) if c} |
+                                       {str(c.get('iso_3166_1')).lower() for c in (data.get('production_countries') or [])
+                                        if isinstance(c, dict) and c.get('iso_3166_1')}),
             'vote_average': data.get('vote_average'),
             'tmdb_id': tmdb_id
         }

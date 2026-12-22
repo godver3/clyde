@@ -607,6 +607,8 @@ def get_symlink_path(item: Dict[str, Any], original_file: str, skip_jikan_lookup
         # Check for content source specific custom subfolder
         final_symlinked_path_root = symlinked_path_base # Start with the base path
         item_content_source_id = item.get('content_source')
+        # A source's custom subfolder or a folder picked on the request beats language folder rules
+        folder_chosen_elsewhere = False
 
         if item_content_source_id:
             from utilities.settings import get_all_settings # Moved import here to avoid circular dependency if called at top level
@@ -619,6 +621,7 @@ def get_symlink_path(item: Dict[str, Any], original_file: str, skip_jikan_lookup
                     sanitized_custom_folder = sanitize_filename(custom_subfolder_name) # Sanitize to be safe
                     if sanitized_custom_folder: # Ensure not empty after sanitization
                         final_symlinked_path_root = os.path.join(symlinked_path_base, sanitized_custom_folder)
+                        folder_chosen_elsewhere = True
                         logging.info(f"[SymlinkPath] Using custom subfolder '{sanitized_custom_folder}' for content source '{item_content_source_id}'. New root: '{final_symlinked_path_root}'")
                     else:
                         logging.warning(f"[SymlinkPath] Custom subfolder for source '{item_content_source_id}' ('{custom_subfolder_name}') sanitized to empty. Using default base path.")
@@ -641,6 +644,7 @@ def get_symlink_path(item: Dict[str, Any], original_file: str, skip_jikan_lookup
                 logging.warning(f"[SymlinkPath] Ignoring user-selected custom folder {selected_folder!r}: not a single folder name. Using current root.")
             elif sanitized_selected_folder:
                 final_symlinked_path_root = os.path.join(symlinked_path_base, sanitized_selected_folder)
+                folder_chosen_elsewhere = True
                 logging.info(f"[SymlinkPath] User selected custom folder '{sanitized_selected_folder}'. New root: '{final_symlinked_path_root}'")
             else:
                 logging.warning(f"[SymlinkPath] User-selected custom folder '{selected_folder}' sanitized to empty. Using current root.")
@@ -852,7 +856,22 @@ def get_symlink_path(item: Dict[str, Any], original_file: str, skip_jikan_lookup
                     is_documentary = any('documentary' in genre.lower() for genre in parsed_genres_list)
 
                     folder_name_for_type = ""
-                    if is_anime and enable_separate_anime_folders:
+                    language_folder = None
+                    if not folder_chosen_elsewhere:
+                        try:
+                            from utilities.language_folders import folder_for
+                            language_folder = folder_for(item, is_anime)
+                        except Exception as e:
+                            logging.warning(f"[SymlinkPath] Language folder rules skipped: {e}")
+                        if language_folder:
+                            language_folder = sanitize_filename(language_folder)
+                            if not is_single_folder_name(language_folder):
+                                logging.warning(f"[SymlinkPath] Ignoring language rule folder {language_folder!r}: not a single folder name.")
+                                language_folder = None
+                    if language_folder:
+                        folder_name_for_type = language_folder
+                        logging.info(f"[SymlinkPath] Language folder rule matched. Folder type: '{folder_name_for_type}'")
+                    elif is_anime and enable_separate_anime_folders:
                         folder_name_for_type = anime_movies_folder_name_setting if media_type == 'movie' else anime_tv_shows_folder_name_setting
                         logging.debug(f"[SymlinkPath] Item classified as Anime. Folder type: '{folder_name_for_type}'")
                     elif is_documentary and enable_separate_documentary_folders:

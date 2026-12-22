@@ -219,6 +219,16 @@ SECTIONS = {
             "description": "Defines the customizable order of organizational folders for symlinks. Use a comma-separated list containing 'type', 'version', and 'resolution' in your desired order (e.g., 'version,type,resolution'). The individual 'Organize by X' toggles still control if a specific folder component is included in the path.",
             "default": "type,version,resolution"
         },
+        "enable_language_folder_rules": {
+            "type": "boolean",
+            "description": "Symlinked/Local mode: send titles to their own type folder by original language and/or country (Language Folder Rules below), whatever added them. Needs Organize by type. A folder picked on the request or a content source's custom subfolder still wins.",
+            "default": False
+        },
+        "language_folder_rules": {
+            "type": "string",
+            "description": "One rule per line: languages | countries | anime (yes/no/any) | movies folder | shows folder. Example: 'ko | kr | any | Korean_Movies | Korean_TV_Shows'. Languages are TMDB original-language codes (needs a TMDB API key); countries are used when the language doesn't match. A blank folder falls through to the normal folders. First match wins; lines starting with # are ignored.",
+            "default": ""
+        },
         "separate_versions_as_editions": {
             "type": "boolean",
             "description": "Symlink mode, movies only: when a second version of a movie you already have is collected (e.g. 4K next to 1080p), name its file with a Plex edition tag like {edition-4k} so Plex lists it as its own movie instead of stacking it under the first copy. Overlays then badge each one by its own quality. The version collected first keeps its name. Plex editions need Plex Pass.",

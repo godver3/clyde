@@ -10,9 +10,11 @@ matching (watched again, excluded) leaves the list and its timer resets.
 Candidates come from Clyde's own database (Collected movies and episodes grouped
 into movies and shows), so the flow is the same whichever media server is used.
 Watch data comes from utilities/viewer_history (Plex, Jellyfin/Emby and Silo).
-Content sources don't protect a title (Seerr keeps fulfilled requests "approved"
-forever); a deleted title goes on the manual blacklist instead, so no source adds
-it back, and a Seerr request made after the deletion lifts that entry. Whenever
+Content sources don't protect a title by default (Seerr keeps fulfilled requests
+"approved" forever, lists rarely drop titles); a deleted title goes on the manual
+blacklist instead, so no source adds it back, and a Seerr request made after the
+deletion lifts that entry. The opt-in ``protect_plex_watchlist`` setting keeps any
+title still on an enabled Plex watchlist source (yours or a friend's). Whenever
 Clyde cannot tell (no watch data), it does not delete.
 
 Settings: config.json "Library Cleanup". State (flag timestamps, exclusions,
@@ -23,6 +25,7 @@ import json
 import logging
 import math
 import os
+import re
 import threading
 from contextlib import contextmanager
 from datetime import datetime, timedelta
@@ -37,6 +40,11 @@ COLLECTION_NAME = 'Leaving Soon'
 DEFAULT_GRACE_DAYS = 14
 DEFAULT_MAX_DELETES = 25
 HISTORY_FRESH_DAYS = 2          # viewer_history syncs every 6h; older means the sync stopped
+# Source caches re-stamp a listed title every 6-18h, so an entry older than this
+# means the title left the list (or, for the newest entry, the source stopped polling).
+SOURCE_FRESH_DAYS = 3
+PLEX_WATCHLIST_SOURCE_TYPES = ('My Plex Watchlist', 'Other Plex Watchlist', 'Plex Friends Watchlist',
+                               'My Plex RSS Watchlist', 'My Friends Plex RSS Watchlist')
 VIEWER_MODES = ('owner', 'any', 'all')
 
 RULES = {
@@ -84,6 +92,7 @@ def load_config(overrides: Optional[dict] = None) -> dict:
         'max_deletes_per_run': _int(_get('max_deletes_per_run', DEFAULT_MAX_DELETES),
                                     DEFAULT_MAX_DELETES, minimum=0),
         'rules': rules,
+        'protect_plex_watchlist': bool(_get('protect_plex_watchlist', False)),
     }
 
 
@@ -468,6 +477,108 @@ def evaluate_item(item: dict, cfg: dict, index: PlayIndex, now: datetime) -> Lis
     return out
 
 
+# ── Plex watchlist protection (opt-in) ──────────────────────────────────────
+
+class WatchlistIndex:
+    """Titles on an enabled Plex watchlist source, from the per-source caches."""
+
+    def __init__(self):
+        self.ids: Dict[tuple, set] = {}   # (media type or None, 'imdb'/'tmdb', id) -> source names
+        self.warnings: List[str] = []
+
+    def add(self, media_type, imdb, tmdb, source: str):
+        if imdb:
+            self.ids.setdefault((media_type, 'imdb', str(imdb)), set()).add(source)
+        if tmdb:
+            self.ids.setdefault((media_type, 'tmdb', str(tmdb)), set()).add(source)
+
+    def sources_for(self, item: dict) -> List[str]:
+        found = set()
+        for kind in ('imdb', 'tmdb'):
+            val = item.get(kind)
+            if val:
+                for mt in (item['type'], None):
+                    found |= self.ids.get((mt, kind, str(val)), set())
+        return sorted(found)
+
+
+_CACHE_KEY_RE = re.compile(r'^(imdb|tmdb)_(.+?)_(movie|tv)_')
+
+
+def _entry_ids(key, entry):
+    """(media type 'movie'/'show'/None, imdb, tmdb) of a content-source cache entry."""
+    data = entry.get('data') if isinstance(entry, dict) else None
+    data = data if isinstance(data, dict) else {}
+    imdb, tmdb = data.get('imdb_id'), data.get('tmdb_id')
+    mt = data.get('media_type') or data.get('type')
+    m = _CACHE_KEY_RE.match(str(key))
+    if m:
+        if m.group(1) == 'imdb' and not imdb:
+            imdb = m.group(2)
+        if m.group(1) == 'tmdb' and not tmdb:
+            tmdb = m.group(2)
+        mt = mt or m.group(3)
+    if mt == 'movie':
+        mt = 'movie'
+    elif mt in ('tv', 'show', 'episode', 'series'):
+        mt = 'show'
+    else:
+        mt = None
+    return mt, imdb, tmdb
+
+
+def _is_plex_watchlist_source(source_id: str) -> bool:
+    return str(source_id).rsplit('_', 1)[0] in PLEX_WATCHLIST_SOURCE_TYPES
+
+
+def build_watchlist_index(sources: dict, caches: dict, now: datetime,
+                          fresh_days: int = SOURCE_FRESH_DAYS) -> WatchlistIndex:
+    """sources: {source_id: config}; caches: {source_id: cache dict, or None when there is no cache file}.
+
+    A title whose cache entry was stamped within fresh_days is still on the watchlist.
+    A source whose newest entry is older than that has stopped polling (token expired,
+    offline), so every title it ever listed is kept: that protects only those titles and
+    never holds back any other deletion. A source with no cache yet protects nothing.
+    """
+    idx = WatchlistIndex()
+    cutoff = now - timedelta(days=fresh_days)
+    for sid, conf in (sources or {}).items():
+        if not isinstance(conf, dict) or not _is_plex_watchlist_source(sid):
+            continue
+        enabled = conf.get('enabled', False)
+        if isinstance(enabled, str):
+            enabled = enabled.strip().lower() == 'true'
+        if not enabled:
+            continue
+        name = str(conf.get('display_name') or sid)
+        cache = caches.get(sid)
+        if not cache:
+            if cache is None:
+                idx.warnings.append(f"Plex watchlist source '{name}' hasn't been checked yet, so it protects nothing")
+            continue
+        stamps = {k: _parse_dt(e.get('timestamp')) if isinstance(e, dict) else None for k, e in cache.items()}
+        newest = max((t for t in stamps.values() if t), default=None)
+        stale = newest is None or newest < cutoff
+        if stale:
+            idx.warnings.append(f"Plex watchlist source '{name}' hasn't refreshed since "
+                                f"{newest.strftime('%Y-%m-%d') if newest else 'ever'}; "
+                                f"keeping every title it has listed")
+        for key, entry in cache.items():
+            if stale or (stamps.get(key) and stamps[key] >= cutoff):
+                idx.add(*_entry_ids(key, entry), source=name)
+    return idx
+
+
+def _load_watchlist_index(now: datetime) -> WatchlistIndex:
+    from content_checkers.content_cache_management import load_source_cache, get_cache_file_path
+    from utilities.settings import get_all_settings
+    sources = (get_all_settings() or {}).get('Content Sources', {}) or {}
+    sources = {k: v for k, v in sources.items() if isinstance(v, dict) and _is_plex_watchlist_source(k)}
+    caches = {sid: load_source_cache(sid) if os.path.exists(get_cache_file_path(sid)) else None
+              for sid in sources}
+    return build_watchlist_index(sources, caches, now)
+
+
 # ── Grace timer (pure) ────────────────────────────────────────────────────────
 
 def plan_grace(matches: Dict[str, dict], flagged: dict, now: datetime, grace_days: int,
@@ -849,20 +960,31 @@ def _run(dry_run: bool, now: datetime = None, overrides: Optional[dict] = None) 
         logger.warning(f"[LibraryCleanup] {msg}")
         return {'success': False, 'message': msg, 'dry_run': dry_run}
 
-    # Content sources don't protect a title (Seerr keeps fulfilled requests "approved"
-    # forever, lists rarely drop titles): the grace period, watching it or an exclusion
-    # do. A deleted title is blacklisted so no source can add it back.
+    # Content sources don't protect a title by default (Seerr keeps fulfilled requests
+    # "approved" forever, lists rarely drop titles): the grace period, watching it or an
+    # exclusion do. A deleted title is blacklisted so no source can add it back. Plex
+    # watchlists can be opted in, since a watchlisted title is one someone still wants.
     exclusions = state.get('exclusions') or []
     candidates = _load_candidates()
+    watchlist = _load_watchlist_index(now) if cfg.get('protect_plex_watchlist') else None
+    for w in (watchlist.warnings if watchlist else []):
+        logger.warning(f"[LibraryCleanup] {w}")
 
     matches: Dict[str, dict] = {}
-    skipped = {'excluded': 0}
+    skipped = {'excluded': 0, 'watchlist': 0}
+    on_watchlist = []   # matched a rule but kept because a Plex watchlist still lists it
     for c in candidates:
         reasons = evaluate_item(c, cfg, index, now)
         if not reasons:
             continue
         if is_excluded(c, exclusions):
             skipped['excluded'] += 1
+            continue
+        kept_by = watchlist.sources_for(c) if watchlist else []
+        if kept_by:
+            skipped['watchlist'] += 1
+            on_watchlist.append({'title': c['title'], 'year': c.get('year'), 'type': c['type'],
+                                 'sources': kept_by})
             continue
         matches[c['key']] = {'item': c, 'reasons': reasons}
 
@@ -890,6 +1012,9 @@ def _run(dry_run: bool, now: datetime = None, overrides: Optional[dict] = None) 
     summary = {
         'success': True, 'dry_run': dry_run, 'server': server, 'run_at': now.strftime('%Y-%m-%dT%H:%M:%S'),
         'flagged': listing, 'released': len(released), 'skipped': skipped,
+        'on_watchlist': sorted(on_watchlist, key=lambda i: str(i['title']).lower()),
+        'watchlist_protection': watchlist is not None,
+        'warnings': list(watchlist.warnings) if watchlist else [],
         'deleted': [], 'errors': [],
     }
     if dry_run:
@@ -964,7 +1089,7 @@ def _run(dry_run: bool, now: datetime = None, overrides: Optional[dict] = None) 
 
     state['last_run'] = summary['run_at']
     state['last_summary'] = {k: summary[k] for k in
-                             ('run_at', 'server', 'released', 'skipped', 'errors')}
+                             ('run_at', 'server', 'released', 'skipped', 'warnings', 'errors')}
     state['last_summary'].update({'flagged': len(remaining), 'deleted': len(summary['deleted'])})
     _commit(state, new_deleted)
     logger.info(f"[LibraryCleanup] Done: {len(remaining)} leaving soon, {len(summary['deleted'])} deleted, "
