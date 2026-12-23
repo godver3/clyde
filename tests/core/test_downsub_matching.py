@@ -167,7 +167,15 @@ def test_oscom_gets_credentials(monkeypatch):
     monkeypatch.setattr(downsub.config, 'OPENSUBTITLES_USERNAME', 'u')
     monkeypatch.setattr(downsub.config, 'OPENSUBTITLES_PASSWORD', 'p')
     pc = downsub.build_provider_configs()
-    assert pc['opensubtitlescom'] == {'username': 'u', 'password': 'p'}
+    assert pc['opensubtitlescom'] == {'username': 'u', 'password': 'p',
+                                      'max_result_pages': downsub.OPENSUBTITLESCOM_MAX_PAGES}
+
+
+def test_oscom_pages_capped_without_login(monkeypatch):
+    monkeypatch.setattr(downsub.config, 'OPENSUBTITLES_USERNAME', '')
+    monkeypatch.setattr(downsub.config, 'OPENSUBTITLES_PASSWORD', '')
+    pc = downsub.build_provider_configs()
+    assert pc['opensubtitlescom'] == {'max_result_pages': downsub.OPENSUBTITLESCOM_MAX_PAGES}
 
 
 class _FakeSub:
