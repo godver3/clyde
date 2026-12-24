@@ -228,6 +228,33 @@ def _drops_title_number(parsed_title, target_title):
     return _title_numbers(parsed_title) != _title_numbers(target_title)
 
 
+def _filler_gaps(normalized):
+    """Split a title into its main words and the filler words between them.
+    '&' and 'amp' count as 'and'."""
+    words = ['and' if w in ('&', 'amp') else w for w in re.findall(r'[a-z0-9]+|&', normalized or '')]
+    core, gaps = [], [[]]
+    for w in words:
+        if w in _TITLE_FILLER_WORDS:
+            gaps[-1].append(w)
+        else:
+            core.append(w)
+            gaps.append([])
+    return core, gaps
+
+
+def _swaps_a_filler_word(parsed_title, target_title):
+    """True when both titles have the same main words but one filler word is
+    traded for a different one: 'above.&.below' against 'above.the.below'.
+    Filler words are left out of the word checks, so these looked identical.
+    Dropping or adding a filler word ('the.office' / 'office',
+    'beauty.and.beast') is not a swap."""
+    parsed_core, parsed_gaps = _filler_gaps(parsed_title)
+    target_core, target_gaps = _filler_gaps(target_title)
+    if not parsed_core or parsed_core != target_core:
+        return False
+    return any(not (set(p) <= set(t) or set(t) <= set(p)) for p, t in zip(parsed_gaps, target_gaps))
+
+
 def _swaps_a_title_word(parsed_title, target_title):
     """True when parsed_title trades one of target_title's words for a different
     word: 'american.woman' against 'american.dad'. A shared opening word carries
@@ -236,6 +263,8 @@ def _swaps_a_title_word(parsed_title, target_title):
     parsed_words, target_words = _title_words(parsed_title), _title_words(target_title)
     if not parsed_words or not target_words:
         return False
+    if _swaps_a_filler_word(parsed_title, target_title):
+        return True
     # Same letters split differently: 'spider.man' / 'spiderman', 'vhs.94' / 'v.h.s.94'
     if ''.join(sorted(parsed_words)) == ''.join(sorted(target_words)) or \
             re.sub(r'[^a-z]', '', parsed_title) == re.sub(r'[^a-z]', '', target_title):
