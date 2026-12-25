@@ -163,11 +163,12 @@ def verify_media_file(file_data: Dict[str, Any], media_library: Dict[str, List[D
         return False
 
 def _full_scan_for(path: str) -> bool:
-    """A full scan of the Plex library that holds path (utilities.plex_functions.scan_whole_section)."""
+    """A full scan of the Plex library that holds path, once per file
+    (utilities.plex_functions.scan_whole_section_once_for_file)."""
     try:
-        from utilities.plex_functions.scan_cleanup import _file_management_plex, scan_whole_section
+        from utilities.plex_functions.scan_cleanup import _file_management_plex, scan_whole_section_once_for_file
         plex = _file_management_plex()
-        return bool(plex and scan_whole_section(plex, os.path.dirname(path)))
+        return bool(plex and scan_whole_section_once_for_file(plex, path))
     except Exception as e:
         logger.warning(f"Full Plex library scan for {os.path.basename(path)} failed: {e}")
         return False
@@ -553,8 +554,11 @@ def _run_plex_verification_scan(max_files: int, recent_only: bool, max_attempts:
                 item_for_update = {'full_path': file_data['full_path'], 'title': file_data['title']}
 
                 # From the 2nd failure the folder scan has been ignored once already: Plex then gets a full scan of
-                # the library (Symlinked/Local only, at most hourly per library), which finds what the folder scans don't.
-                update_result = current_attempts >= 2 and _full_scan_for(file_data['full_path'])
+                # the library (Symlinked/Local only, once per file, at most hourly per library), which finds what the
+                # folder scans don't. Not from the recent run: it checks against Plex's ~100 recently added items
+                # per library, so a file Plex has can look missing there (bugas: every full scan came from it).
+                update_result = (not recent_only and current_attempts >= 2
+                                 and _full_scan_for(file_data['full_path']))
                 if not update_result:
                     update_result = plex_update_item(item_for_update)
                 if update_result:
