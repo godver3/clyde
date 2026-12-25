@@ -133,6 +133,14 @@ def plex_update_item(item: Dict[str, Any]) -> bool:
                     future = _executor.submit(sec.update, path=dir_path)
                     future.result(timeout=plex_update_timeout)
                 logger.debug(f"Completed Plex section.update for '{section_name}' on '{dir_path}'")
+                if not item.get('_scan_recheck'):
+                    # Symlink mode: check later that Plex really added it (it can
+                    # accept a scan request and not run it).
+                    try:
+                        from .scan_recheck import schedule_recheck
+                        schedule_recheck(directory, item_type)
+                    except Exception as _recheck_err:
+                        logger.debug(f"Scan recheck not scheduled for '{directory}': {_recheck_err}")
                 return True
             except TimeoutError:
                 logger.error(f"Plex section.update timed out after {plex_update_timeout}s for section '{section_name}' on '{dir_path}'")
