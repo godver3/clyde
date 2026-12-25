@@ -74,6 +74,7 @@ from .scan_cleanup import (
     remove_dead_plex_versions_after_scan,
     remove_replaced_plex_media_after_scan,
     scan_whole_section,
+    scan_whole_section_once_for_file,
     scan_and_empty_plex_trash,
     start_dead_plex_version_cleanup,
 )
@@ -212,6 +213,7 @@ __all__ = [
     'remove_movie_from_plex',
     'remove_replaced_plex_media_after_scan',
     'scan_whole_section',
+    'scan_whole_section_once_for_file',
     'remove_season_from_plex',
     'remove_show_from_plex',
     'requests',

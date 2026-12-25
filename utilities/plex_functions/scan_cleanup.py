@@ -1,6 +1,7 @@
 """Post-scan cleanup of replaced/dead Plex versions and Plex trash."""
 
 from utilities.settings import get_setting
+import json
 import threading
 import time
 import plexapi.server
@@ -31,7 +32,77 @@ def _file_management_plex():
     return plexapi.server.PlexServer(plex_url, plex_token, timeout=30)
 
 WHOLE_SCAN_EVERY = 3600  # a full library scan at most once an hour per library
+FILE_SCAN_MEMORY = 30 * 86400  # how long a file that already had its full scan is remembered
 _whole_scans = {}  # section key -> when Clyde last asked for a full scan of it
+_scanned_files = {}  # file path -> when a full scan was asked for because of it
+_scan_state_lock = threading.Lock()
+_scan_state_loaded = False
+
+
+def _scan_state_path():
+    return os.path.join(os.environ.get('USER_DB_CONTENT', '/user/db_content'), 'plex_full_scans.json')
+
+
+def _load_scan_state():
+    """Read the saved limits once. bugas: the limits lived only in memory, so every restart let the first
+    verification run ask for full scans of Movies and Shows again a few minutes later."""
+    global _scan_state_loaded
+    if _scan_state_loaded:
+        return
+    _scan_state_loaded = True
+    try:
+        with open(_scan_state_path()) as f:
+            data = json.load(f)
+        now = time.time()
+        for key, at in (data.get('sections') or {}).items():
+            _whole_scans.setdefault(str(key), float(at))
+        for path, at in (data.get('files') or {}).items():
+            if now - float(at) < FILE_SCAN_MEMORY:
+                _scanned_files.setdefault(path, float(at))
+    except FileNotFoundError:
+        pass
+    except Exception as e:
+        logger.debug(f"[PLEX_FULL_SCAN] Could not read {_scan_state_path()}: {e}")
+
+
+def _save_scan_state():
+    now = time.time()
+    for path in [p for p, at in _scanned_files.items() if now - at >= FILE_SCAN_MEMORY]:
+        del _scanned_files[path]
+    path = _scan_state_path()
+    try:
+        tmp = path + '.tmp'
+        with open(tmp, 'w') as f:
+            json.dump({'sections': _whole_scans, 'files': _scanned_files}, f)
+        os.replace(tmp, path)
+    except Exception as e:
+        logger.debug(f"[PLEX_FULL_SCAN] Could not save {path}: {e}")
+
+
+def _scan_whole_section(plex, path):
+    """(library title, whether a full scan was sent). Title '' when no library holds path, or not Symlinked/Local."""
+    if get_setting('File Management', 'file_collection_management') != 'Symlinked/Local':
+        return '', False
+    path = os.path.abspath(os.path.normpath(path))
+    for section in plex.library.sections():
+        locations = [os.path.abspath(os.path.normpath(loc)) for loc in (getattr(section, 'locations', None) or [])]
+        if not any((path + '/').startswith(loc.rstrip('/') + '/') for loc in locations):
+            continue
+        key = str(section.key)
+        with _scan_state_lock:
+            _load_scan_state()
+            if time.time() - _whole_scans.get(key, float('-inf')) < WHOLE_SCAN_EVERY:
+                logger.info(f"[PLEX_FULL_SCAN] {section.title} was fully scanned under an hour ago; not again for {path}")
+                return section.title, False
+            _whole_scans[key] = time.time()
+            _save_scan_state()
+        try:
+            section.update()  # no path: the whole library
+            logger.info(f"[PLEX_FULL_SCAN] Plex ignored the folder scan of {path}; asked for a full scan of {section.title}")
+        except Exception as e:
+            logger.warning(f"[PLEX_FULL_SCAN] Full scan of {section.title} failed: {e}")
+        return section.title, True
+    return '', False
 
 
 def scan_whole_section(plex, path):
@@ -40,27 +111,29 @@ def scan_whole_section(plex, path):
 
     Plex sometimes ignores a folder scan: a Replace of Clayface (Symlinked/Local) got 11 folder scans over 16 hours
     and stayed missing, while "Scan Library Files" found it at once. Only in Symlinked/Local mode: there a library
-    holds links, and a full scan is cheap. In Plex (Direct Mount) mode it would walk the whole mount.
+    holds links. In Plex (Direct Mount) mode it would walk the whole mount. At most once an hour per library, and
+    that limit is kept across restarts.
     """
-    if get_setting('File Management', 'file_collection_management') != 'Symlinked/Local':
-        return ''
-    path = os.path.abspath(os.path.normpath(path))
-    for section in plex.library.sections():
-        locations = [os.path.abspath(os.path.normpath(loc)) for loc in (getattr(section, 'locations', None) or [])]
-        if not any((path + '/').startswith(loc.rstrip('/') + '/') for loc in locations):
-            continue
-        key = str(section.key)
-        if time.time() - _whole_scans.get(key, float('-inf')) < WHOLE_SCAN_EVERY:
-            logger.info(f"[PLEX_FULL_SCAN] {section.title} was fully scanned under an hour ago; not again for {path}")
-            return section.title
-        _whole_scans[key] = time.time()
-        try:
-            section.update()  # no path: the whole library
-            logger.info(f"[PLEX_FULL_SCAN] Plex ignored the folder scan of {path}; asked for a full scan of {section.title}")
-        except Exception as e:
-            logger.warning(f"[PLEX_FULL_SCAN] Full scan of {section.title} failed: {e}")
-        return section.title
-    return ''
+    return _scan_whole_section(plex, path)[0]
+
+
+def scan_whole_section_once_for_file(plex, file_path):
+    """scan_whole_section for a file Plex verification keeps missing, but only once per file. A file Plex never
+    takes (a wrong match, a bad file) otherwise asked for a full scan on each of its 10 checks (bugas: "Netflix
+    Volume 3", Ren Faire). Returns the library's title when a full scan covers the file (sent now, or one under an
+    hour old), so the caller skips the folder scan; '' when the file already had its full scan, or no library
+    holds it, or not Symlinked/Local: the caller then sends the usual folder scan."""
+    file_path = os.path.abspath(os.path.normpath(file_path))
+    with _scan_state_lock:
+        _load_scan_state()
+        if file_path in _scanned_files:
+            return ''
+    title, scanned = _scan_whole_section(plex, os.path.dirname(file_path))
+    if scanned:
+        with _scan_state_lock:
+            _scanned_files[file_path] = time.time()
+            _save_scan_state()
+    return title
 
 
 def _wait_for_plex_file(plex, item_title, item_path, episode_title, timeout, interval):
