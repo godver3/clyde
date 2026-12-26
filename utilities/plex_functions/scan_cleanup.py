@@ -80,7 +80,7 @@ def _save_scan_state():
         logger.debug(f"[PLEX_FULL_SCAN] Could not save {path}: {e}")
 
 
-def _plex_still_on_it(directory):
+def _plex_still_on_it(directory, check_busy=True):
     """Why a missing file doesn't mean Plex ignored its folder scan, or '' when it does.
 
     bugas: a folder held while Plex scanned for half an hour was followed by a full scan, and most of the files
@@ -89,6 +89,8 @@ def _plex_still_on_it(directory):
     from . import scan_recheck
     if scan_recheck.is_following(directory):
         return 'its folder scan is still waiting on Plex'
+    if not check_busy:
+        return ''
     busy = scan_recheck.plex_busy()
     if busy is None:
         return "Plex didn't answer /activities"
@@ -97,8 +99,20 @@ def _plex_still_on_it(directory):
     return ''
 
 
-def _scan_whole_section(plex, path):
-    """(library title, whether a full scan was sent). Title '' when no library holds path, or not Symlinked/Local."""
+def _wait_until_plex_done(directory, timeout, interval=10):
+    """Wait until Plex is idle and directory's folder scan is no longer followed. True if it got there in time."""
+    deadline = time.time() + timeout
+    while _plex_still_on_it(directory):
+        if time.time() >= deadline:
+            return False
+        time.sleep(interval)
+    return True
+
+
+def _scan_whole_section(plex, path, check_busy=True):
+    """(library title, whether a full scan was sent). Title '' when no library holds path, or not Symlinked/Local.
+    check_busy=False: the caller already found Plex idle (verification looks once, before its own folder scans
+    make Plex busy)."""
     if get_setting('File Management', 'file_collection_management') != 'Symlinked/Local':
         return '', False
     path = os.path.abspath(os.path.normpath(path))
@@ -113,11 +127,13 @@ def _scan_whole_section(plex, path):
         if recent:
             logger.info(f"[PLEX_FULL_SCAN] {section.title} was fully scanned under an hour ago; not again for {path}")
             return section.title, False
-        waiting = _plex_still_on_it(path)
+        waiting = _plex_still_on_it(path, check_busy)
         if waiting:
             logger.info(f"[PLEX_FULL_SCAN] No full scan of {section.title} for {path}: {waiting}")
             return '', False
         with _scan_state_lock:
+            if time.time() - _whole_scans.get(key, float('-inf')) < WHOLE_SCAN_EVERY:
+                return section.title, False  # another caller took the slot meanwhile
             _whole_scans[key] = time.time()
             _save_scan_state()
         try:
@@ -141,7 +157,7 @@ def scan_whole_section(plex, path):
     return _scan_whole_section(plex, path)[0]
 
 
-def scan_whole_section_once_for_file(plex, file_path):
+def scan_whole_section_once_for_file(plex, file_path, check_busy=True):
     """scan_whole_section for a file Plex verification keeps missing, but only once per file. A file Plex never
     takes (a wrong match, a bad file) otherwise asked for a full scan on each of its 10 checks (bugas: "Netflix
     Volume 3", Ren Faire). Returns the library's title when a full scan covers the file (sent now, or one under an
@@ -159,7 +175,7 @@ def scan_whole_section_once_for_file(plex, file_path):
         age = FILE_MIN_AGE
     if age < FILE_MIN_AGE:
         return ''  # still new: folder scans (followed by scan_recheck) get their chance first
-    title, scanned = _scan_whole_section(plex, os.path.dirname(file_path))
+    title, scanned = _scan_whole_section(plex, os.path.dirname(file_path), check_busy)
     if scanned:
         with _scan_state_lock:
             _scanned_files[file_path] = time.time()
@@ -205,7 +221,14 @@ def remove_replaced_plex_media_after_scan(item_title, new_path, old_paths, episo
             return False
 
         owner, _ = _wait_for_plex_file(plex, item_title, new_path, episode_title, timeout, interval)
-        if owner is None and scan_whole_section(plex, os.path.dirname(new_path)):
+        folder = os.path.dirname(new_path)
+        if owner is None and _plex_still_on_it(folder):
+            # Plex is busy or its folder scan is still held: it queues that scan, so wait for it, then look again.
+            from .scan_recheck import MAX_AGE
+            logger.info(f"[REPLACE_PLEX] Waiting for Plex to finish before looking for {os.path.basename(new_path)} again")
+            if _wait_until_plex_done(folder, MAX_AGE, interval):
+                owner, _ = _wait_for_plex_file(plex, item_title, new_path, episode_title, timeout, interval)
+        if owner is None and scan_whole_section(plex, folder):
             # The folder scan was ignored: a full scan of the library, then one more wait.
             owner, _ = _wait_for_plex_file(plex, item_title, new_path, episode_title, timeout, interval)
         if owner is None:
