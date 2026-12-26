@@ -162,13 +162,56 @@ def verify_media_file(file_data: Dict[str, Any], media_library: Dict[str, List[D
         logger.error(f"Error verifying file in media server: {str(e)}", exc_info=True)
         return False
 
+_VIDEO_EXTENSIONS = ('.mkv', '.mp4', '.avi', '.mov', '.m4v', '.ts', '.mpg', '.mpeg', '.wmv', '.flv', '.webm')
+
+
+def _link_target(path: str) -> Optional[str]:
+    try:
+        return os.path.normpath(os.path.join(os.path.dirname(path), os.readlink(path)))
+    except OSError:
+        return None
+
+
+def _same_file_in_plex(path: str, file_type: str, media_library: Dict[str, Any]) -> Optional[str]:
+    """Name of another link in path's folder to the same file that Plex has, or None.
+
+    bugas: two versions ("Other" and "2160p") picked the same release, so Ren Faire S01E01 had two links to one
+    file. Plex lists only one of them; the other failed all 10 checks, asking for scans each time.
+    """
+    target = _link_target(path)
+    index = media_library.get('movies_index' if file_type == 'movie' else 'episodes_index')
+    if not target or not index:
+        return None
+    name = os.path.basename(path)
+    try:
+        with os.scandir(os.path.dirname(path)) as entries:
+            siblings = [e.name for e in entries
+                        if e.name != name and e.name.lower().endswith(_VIDEO_EXTENSIONS) and e.is_symlink()]
+    except OSError:
+        return None
+    for sibling in siblings:
+        if os.path.splitext(sibling)[0].lower() in index and \
+                _link_target(os.path.join(os.path.dirname(path), sibling)) == target:
+            return sibling
+    return None
+
+
+def _plex_idle() -> bool:
+    """Plex answered /activities and isn't scanning a library."""
+    try:
+        from utilities.plex_functions.scan_recheck import plex_busy
+        return plex_busy() is False
+    except Exception:
+        return False
+
+
 def _full_scan_for(path: str) -> bool:
     """A full scan of the Plex library that holds path, once per file
-    (utilities.plex_functions.scan_whole_section_once_for_file)."""
+    (utilities.plex_functions.scan_whole_section_once_for_file). The caller has found Plex idle."""
     try:
         from utilities.plex_functions.scan_cleanup import _file_management_plex, scan_whole_section_once_for_file
         plex = _file_management_plex()
-        return bool(plex and scan_whole_section_once_for_file(plex, path))
+        return bool(plex and scan_whole_section_once_for_file(plex, path, check_busy=False))
     except Exception as e:
         logger.warning(f"Full Plex library scan for {os.path.basename(path)} failed: {e}")
         return False
@@ -466,6 +509,9 @@ def _run_plex_verification_scan(max_files: int, recent_only: bool, max_attempts:
     verified_count = 0
     total_processed = 0
     verified_shows = set()  # imdb ids of episodes Plex just added
+    # Looked at once, before this run's own folder scans keep Plex busy for the rest of it (Plex queues
+    # scans, so a missing file while Plex is scanning may just be waiting its turn).
+    plex_idle = not recent_only and _plex_idle()
 
     for file_data in unverified_files:
         total_processed += 1
@@ -518,6 +564,13 @@ def _run_plex_verification_scan(max_files: int, recent_only: bool, max_attempts:
 
         # Verify the file in Plex
         is_verified = verify_media_file(file_data, plex_library)
+        if not is_verified:
+            twin = _same_file_in_plex(file_data['full_path'], file_data.get('type') or media_item.get('type'),
+                                      plex_library)
+            if twin:
+                logger.info(f"Verified '{os.path.basename(file_data['full_path'])}': it links to the same file as "
+                            f"'{twin}', which Plex has (Plex lists one link per file)")
+                is_verified = True
 
         if is_verified:
             # Mark as verified
@@ -557,7 +610,7 @@ def _run_plex_verification_scan(max_files: int, recent_only: bool, max_attempts:
                 # the library (Symlinked/Local only, once per file, at most hourly per library), which finds what the
                 # folder scans don't. Not from the recent run: it checks against Plex's ~100 recently added items
                 # per library, so a file Plex has can look missing there (bugas: every full scan came from it).
-                update_result = (not recent_only and current_attempts >= 2
+                update_result = (plex_idle and current_attempts >= 2
                                  and _full_scan_for(file_data['full_path']))
                 if not update_result:
                     update_result = plex_update_item(item_for_update)

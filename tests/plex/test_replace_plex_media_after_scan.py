@@ -62,6 +62,9 @@ class _FreshScanState(unittest.TestCase):
         env = mock.patch.dict(os.environ, {'USER_DB_CONTENT': self._tmp.name})
         env.start()
         self.addCleanup(env.stop)
+        self.busy = mock.patch.object(_plex_functions().scan_recheck, 'plex_busy', return_value=False)
+        self.busy.start()
+        self.addCleanup(self.busy.stop)
         self._forget()
 
     def _forget(self):
@@ -124,6 +127,34 @@ class RemoveReplacedPlexMediaTests(_FreshScanState):
             self.assertEqual(pf.scan_whole_section(plex, '/sym/Movies/X (2020)'), 'Movies')  # within the hour: no scan
         self.assertEqual(section.full_scans, 1)
 
+    def test_replace_waiting_on_its_folder_scan_gets_no_full_scan(self):
+        # bugas: The Test S03's Replace asked for a full scan while its folder scan was still queued.
+        pf = _plex_functions()
+        section = _FakeSection([_movie(OLD)], locations=['/sym/Movies'])
+        with mock.patch.object(pf.scan_recheck, 'is_following', return_value=True):
+            ok, remove, _ = self._run(section, timeout=30)
+        self.assertFalse(ok)
+        self.assertEqual(section.full_scans, 0)
+        remove.assert_not_called()
+
+    def test_replace_waits_for_plex_then_finds_the_file(self):
+        # Plex queues a folder scan it gets while busy: wait for it rather than give up or scan everything.
+        pf = _plex_functions()
+        section = _FakeSection([_movie(OLD)], locations=['/sym/Movies'])
+        looks = {'n': 0}
+
+        def still_on_it(folder, check_busy=True):
+            looks['n'] += 1
+            if looks['n'] >= 3:
+                section.scans = [_movie(OLD, NEW)]  # Plex got to the queued scan
+                return ''
+            return 'Plex is scanning a library right now'
+        with mock.patch.object(pf.scan_cleanup, '_plex_still_on_it', side_effect=still_on_it):
+            ok, remove, _ = self._run(section, timeout=30)
+        self.assertTrue(ok)
+        self.assertEqual(section.full_scans, 0)
+        remove.assert_called_once_with('Spider-Man', OLD, None)
+
     def test_no_full_scan_in_direct_mount_mode(self):
         pf = _plex_functions()
         section = _FakeSection([_movie(OLD)], locations=['/sym/Movies'])
@@ -168,6 +199,47 @@ class FullScanLimitTests(_FreshScanState):
             self.assertEqual(pf.scan_whole_section_once_for_file(self._plex(section), NEW), 'Movies')  # another file
         self.assertEqual(section.full_scans, 2)
 
+    def test_no_full_scan_while_plex_is_busy_or_silent_or_on_the_folder(self):
+        # bugas: Kojima's folder waited on a busy Plex for half an hour, then got a full scan; most "missing"
+        # files of that check turned up on their own.
+        pf = _plex_functions()
+        section = _FakeSection([_movie(OLD)], locations=['/sym/Movies'])
+        with self._symlinked(pf):
+            for busy, following in ((True, False), (None, False), (False, True)):
+                with mock.patch.object(pf.scan_recheck, 'plex_busy', return_value=busy), \
+                     mock.patch.object(pf.scan_recheck, 'is_following', return_value=following):
+                    self.assertEqual(pf.scan_whole_section(self._plex(section), '/sym/Movies/X (2020)'), '')
+            self.assertEqual(section.full_scans, 0)
+            self.assertEqual(pf.scan_whole_section(self._plex(section), '/sym/Movies/X (2020)'), 'Movies')
+        self.assertEqual(section.full_scans, 1)  # the hourly slot wasn't used up while waiting
+
+    def test_slot_taken_meanwhile_means_no_second_full_scan(self):
+        pf = _plex_functions()
+        section = _FakeSection([_movie(OLD)], locations=['/sym/Movies'])
+
+        def other_caller_scans(folder, check_busy=True):
+            pf.scan_cleanup._whole_scans[str(section.key)] = pf.time.time()
+            return ''
+        with self._symlinked(pf), \
+             mock.patch.object(pf.scan_cleanup, '_plex_still_on_it', side_effect=other_caller_scans):
+            self.assertEqual(pf.scan_whole_section(self._plex(section), '/sym/Movies/X (2020)'), 'Movies')
+        self.assertEqual(section.full_scans, 0)
+
+    def test_new_file_gets_folder_scans_first(self):
+        pf = _plex_functions()
+        folder = os.path.join(self._tmp.name, 'Movies', 'X (2020)')
+        os.makedirs(folder)
+        link = os.path.join(folder, 'X.mkv')
+        os.symlink('/mnt/X.mkv', link)
+        section = _FakeSection([_movie(OLD)], locations=[os.path.join(self._tmp.name, 'Movies')])
+        linked = os.lstat(link).st_mtime
+        with self._symlinked(pf):
+            with mock.patch.object(pf.time, 'time', lambda: linked + 3600):
+                self.assertEqual(pf.scan_whole_section_once_for_file(self._plex(section), link), '')
+            with mock.patch.object(pf.time, 'time', lambda: linked + 6 * 3600 + 1):
+                self.assertEqual(pf.scan_whole_section_once_for_file(self._plex(section), link), 'Movies')
+        self.assertEqual(section.full_scans, 1)
+
     def test_file_inside_the_hour_is_not_marked_done(self):
         # The library's full scan under an hour old may predate the file: it can still get its own later.
         pf = _plex_functions()
@@ -193,11 +265,13 @@ class VerificationFullScanTests(unittest.TestCase):
         seen = []
         with mock.patch('utilities.plex_functions.scan_cleanup._file_management_plex', return_value='plex'), \
              mock.patch('utilities.plex_functions.scan_cleanup.scan_whole_section_once_for_file',
-                        side_effect=lambda plex, path: seen.append((plex, path)) or 'Movies'):
+                        side_effect=lambda plex, path, check_busy=True: seen.append((plex, path, check_busy)) or 'Movies'):
             self.assertTrue(pv._full_scan_for('/sym/Movies/X (2020)/X.mkv'))
-        self.assertEqual(seen, [('plex', '/sym/Movies/X (2020)/X.mkv')])
+        self.assertEqual(seen, [('plex', '/sym/Movies/X (2020)/X.mkv', False)])  # busy already checked by the run
         with mock.patch('utilities.plex_functions.scan_cleanup._file_management_plex', return_value=None):
             self.assertFalse(pv._full_scan_for('/sym/Movies/X (2020)/X.mkv'))  # no Plex: the folder scan as before
+
+    idle = True
 
     def _run_scan(self, recent_only, attempts=3):
         """One verification run where the file is missing from Plex; returns (full scans, folder scans)."""
@@ -217,10 +291,37 @@ class VerificationFullScanTests(unittest.TestCase):
              mock.patch.object(pv.os.path, 'exists', return_value=True), \
              mock.patch.object(pv, 'update_verification_attempt', return_value=True), \
              mock.patch.object(pv, 'get_verification_stats', side_effect=Exception('not needed')), \
+             mock.patch.object(pv, '_plex_idle', return_value=self.idle), \
              mock.patch.object(pv, '_full_scan_for', return_value=True) as full, \
              mock.patch.object(pv, 'plex_update_item', return_value=True) as folder:
             pv._run_plex_verification_scan(10, recent_only, 10)
         return full.call_count, folder.call_count
+
+    def test_same_file_as_a_link_plex_has(self):
+        pv = _verification()
+        with tempfile.TemporaryDirectory() as tmp:
+            other = os.path.join(tmp, 'Ren Faire - S01E01 - Other - (DMCA).mkv')
+            uhd = os.path.join(tmp, 'Ren Faire - S01E01 - 2160p - (DMCA).mkv')
+            hd = os.path.join(tmp, 'Ren Faire - S01E01 - 1080p - (MeGusta).mkv')
+            os.symlink('/cli_mnt/__all__/DMCA/e1.mkv', other)
+            os.symlink('/cli_mnt/__all__/DMCA/e1.mkv', uhd)
+            os.symlink('/cli_mnt/__all__/MeGusta/e1.mkv', hd)
+            library = {'episodes_index': {os.path.splitext(os.path.basename(other))[0].lower(): ['x']}}
+            self.assertEqual(pv._same_file_in_plex(uhd, 'episode', library), os.path.basename(other))
+            self.assertIsNone(pv._same_file_in_plex(hd, 'episode', library))  # a different file
+            self.assertIsNone(pv._same_file_in_plex(uhd, 'movie', library))  # wrong library
+            self.assertIsNone(pv._same_file_in_plex(uhd, 'episode', {'episodes_index': {}}))
+
+    def test_twin_link_counts_as_verified(self):
+        pv = _verification()
+        with mock.patch.object(pv, '_same_file_in_plex', return_value='twin.mkv'), \
+             mock.patch.object(pv, 'mark_file_as_verified', return_value=True) as verified:
+            self.assertEqual(self._run_scan(recent_only=False), (0, 0))
+        verified.assert_called_once_with(1)
+
+    def test_busy_plex_at_the_start_of_a_run_means_folder_scans_only(self):
+        self.idle = False
+        self.assertEqual(self._run_scan(recent_only=False), (0, 1))
 
     def test_recent_run_sends_only_the_folder_scan(self):
         # bugas: the recent run compares against ~100 recently added items per library, so files Plex has looked

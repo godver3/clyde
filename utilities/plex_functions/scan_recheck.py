@@ -93,6 +93,12 @@ def sent(directory: str, item_type: Optional[str], now: Optional[float] = None) 
     _remember(directory, item_type, 'sent', time.time() if now is None else now)
 
 
+def is_following(directory: str) -> bool:
+    """A scan of this folder is held or sent and not yet confirmed: Plex hasn't had its chance at it."""
+    with _lock:
+        return _key(directory) in _pending
+
+
 def _newest_video(directory: str) -> Optional[str]:
     """Name of the most recently linked video file in ``directory``, or None."""
     newest, newest_at = None, -1.0
