@@ -32,6 +32,7 @@ def _file_management_plex():
     return plexapi.server.PlexServer(plex_url, plex_token, timeout=30)
 
 WHOLE_SCAN_EVERY = 3600  # a full library scan at most once an hour per library
+FILE_MIN_AGE = 6 * 3600  # verification: a file gets only folder scans for its first hours
 FILE_SCAN_MEMORY = 30 * 86400  # how long a file that already had its full scan is remembered
 _whole_scans = {}  # section key -> when Clyde last asked for a full scan of it
 _scanned_files = {}  # file path -> when a full scan was asked for because of it
@@ -79,6 +80,23 @@ def _save_scan_state():
         logger.debug(f"[PLEX_FULL_SCAN] Could not save {path}: {e}")
 
 
+def _plex_still_on_it(directory):
+    """Why a missing file doesn't mean Plex ignored its folder scan, or '' when it does.
+
+    bugas: a folder held while Plex scanned for half an hour was followed by a full scan, and most of the files
+    that "failed" then turned up on their own; a Replace asked for one while its folder scan was still queued.
+    """
+    from . import scan_recheck
+    if scan_recheck.is_following(directory):
+        return 'its folder scan is still waiting on Plex'
+    busy = scan_recheck.plex_busy()
+    if busy is None:
+        return "Plex didn't answer /activities"
+    if busy:
+        return 'Plex is scanning a library right now'
+    return ''
+
+
 def _scan_whole_section(plex, path):
     """(library title, whether a full scan was sent). Title '' when no library holds path, or not Symlinked/Local."""
     if get_setting('File Management', 'file_collection_management') != 'Symlinked/Local':
@@ -91,9 +109,15 @@ def _scan_whole_section(plex, path):
         key = str(section.key)
         with _scan_state_lock:
             _load_scan_state()
-            if time.time() - _whole_scans.get(key, float('-inf')) < WHOLE_SCAN_EVERY:
-                logger.info(f"[PLEX_FULL_SCAN] {section.title} was fully scanned under an hour ago; not again for {path}")
-                return section.title, False
+            recent = time.time() - _whole_scans.get(key, float('-inf')) < WHOLE_SCAN_EVERY
+        if recent:
+            logger.info(f"[PLEX_FULL_SCAN] {section.title} was fully scanned under an hour ago; not again for {path}")
+            return section.title, False
+        waiting = _plex_still_on_it(path)
+        if waiting:
+            logger.info(f"[PLEX_FULL_SCAN] No full scan of {section.title} for {path}: {waiting}")
+            return '', False
+        with _scan_state_lock:
             _whole_scans[key] = time.time()
             _save_scan_state()
         try:
@@ -121,13 +145,20 @@ def scan_whole_section_once_for_file(plex, file_path):
     """scan_whole_section for a file Plex verification keeps missing, but only once per file. A file Plex never
     takes (a wrong match, a bad file) otherwise asked for a full scan on each of its 10 checks (bugas: "Netflix
     Volume 3", Ren Faire). Returns the library's title when a full scan covers the file (sent now, or one under an
-    hour old), so the caller skips the folder scan; '' when the file already had its full scan, or no library
-    holds it, or not Symlinked/Local: the caller then sends the usual folder scan."""
+    hour old), so the caller skips the folder scan; '' when the file already had its full scan, was linked under
+    FILE_MIN_AGE ago, Plex is busy, no library holds it, or not Symlinked/Local: the caller then sends the usual
+    folder scan."""
     file_path = os.path.abspath(os.path.normpath(file_path))
     with _scan_state_lock:
         _load_scan_state()
         if file_path in _scanned_files:
             return ''
+    try:
+        age = time.time() - os.lstat(file_path).st_mtime
+    except OSError:
+        age = FILE_MIN_AGE
+    if age < FILE_MIN_AGE:
+        return ''  # still new: folder scans (followed by scan_recheck) get their chance first
     title, scanned = _scan_whole_section(plex, os.path.dirname(file_path))
     if scanned:
         with _scan_state_lock:

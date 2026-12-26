@@ -162,6 +162,40 @@ def verify_media_file(file_data: Dict[str, Any], media_library: Dict[str, List[D
         logger.error(f"Error verifying file in media server: {str(e)}", exc_info=True)
         return False
 
+_VIDEO_EXTENSIONS = ('.mkv', '.mp4', '.avi', '.mov', '.m4v', '.ts', '.mpg', '.mpeg', '.wmv', '.flv', '.webm')
+
+
+def _link_target(path: str) -> Optional[str]:
+    try:
+        return os.path.normpath(os.path.join(os.path.dirname(path), os.readlink(path)))
+    except OSError:
+        return None
+
+
+def _same_file_in_plex(path: str, file_type: str, media_library: Dict[str, Any]) -> Optional[str]:
+    """Name of another link in path's folder to the same file that Plex has, or None.
+
+    bugas: two versions ("Other" and "2160p") picked the same release, so Ren Faire S01E01 had two links to one
+    file. Plex lists only one of them; the other failed all 10 checks, asking for scans each time.
+    """
+    target = _link_target(path)
+    index = media_library.get('movies_index' if file_type == 'movie' else 'episodes_index')
+    if not target or not index:
+        return None
+    name = os.path.basename(path)
+    try:
+        with os.scandir(os.path.dirname(path)) as entries:
+            siblings = [e.name for e in entries
+                        if e.name != name and e.name.lower().endswith(_VIDEO_EXTENSIONS) and e.is_symlink()]
+    except OSError:
+        return None
+    for sibling in siblings:
+        if os.path.splitext(sibling)[0].lower() in index and \
+                _link_target(os.path.join(os.path.dirname(path), sibling)) == target:
+            return sibling
+    return None
+
+
 def _full_scan_for(path: str) -> bool:
     """A full scan of the Plex library that holds path, once per file
     (utilities.plex_functions.scan_whole_section_once_for_file)."""
@@ -518,6 +552,13 @@ def _run_plex_verification_scan(max_files: int, recent_only: bool, max_attempts:
 
         # Verify the file in Plex
         is_verified = verify_media_file(file_data, plex_library)
+        if not is_verified:
+            twin = _same_file_in_plex(file_data['full_path'], file_data.get('type') or media_item.get('type'),
+                                      plex_library)
+            if twin:
+                logger.info(f"Verified '{os.path.basename(file_data['full_path'])}': it links to the same file as "
+                            f"'{twin}', which Plex has (Plex lists one link per file)")
+                is_verified = True
 
         if is_verified:
             # Mark as verified
