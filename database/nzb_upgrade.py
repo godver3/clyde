@@ -236,6 +236,63 @@ def _norm(s: str) -> str:
     return _NORM_RE.sub('', (s or '').lower()).strip()
 
 
+def _year_or_none(value) -> Optional[int]:
+    try:
+        return int(value) if value else None
+    except (TypeError, ValueError):
+        return None
+
+
+class PoolIndex:
+    """The feed history, indexed so a library item isn't compared with every release.
+
+    A large library times a 90-day history is billions of comparisons, which kept
+    the whole app busy for hours. Releases are grouped by title, so each different
+    title is compared once, and the answer is kept: a show's episodes all ask for
+    the same title, year and IMDb id.
+    """
+
+    def __init__(self, pool: List[Dict]):
+        self.pool = pool
+        self._by_title: Dict[str, List[int]] = {}
+        self._by_imdb: Dict[str, List[int]] = {}
+        self._matches: Dict[tuple, List[Dict]] = {}
+        for i, r in enumerate(pool):
+            pi = r.get('parsed_info') or {}
+            self._by_title.setdefault(_norm(pi.get('title') or r.get('title', '')), []).append(i)
+            if pi.get('newznab_imdb'):
+                self._by_imdb.setdefault(pi['newznab_imdb'], []).append(i)
+        self._titles = list(self._by_title)
+
+    def __len__(self):
+        return len(self.pool)
+
+    def match(self, title: str, year, title_threshold: float, want_imdb: str, trust_imdb: bool) -> List[Dict]:
+        key = (_norm(title), _year_or_none(year), title_threshold, want_imdb, trust_imdb)
+        found = self._matches.get(key)
+        if found is None:
+            found = self._matches[key] = self._find(*key)
+        return list(found)
+
+    def _find(self, norm_query, year, title_threshold, want_imdb, trust_imdb) -> List[Dict]:
+        from rapidfuzz import fuzz as _fuzz, process as _process
+        hits = set(self._by_imdb.get(want_imdb, ())) if want_imdb else set()
+        for release_title, _score, _i in _process.extract(
+                norm_query, self._titles, scorer=_fuzz.token_sort_ratio, processor=None,
+                score_cutoff=title_threshold * 100, limit=None):
+            for i in self._by_title[release_title]:
+                pi = self.pool[i].get('parsed_info') or {}
+                release_imdb = pi.get('newznab_imdb') or ''
+                if trust_imdb and want_imdb and release_imdb and release_imdb != want_imdb:
+                    continue
+                # Year gate: reject if both have a year and they don't match
+                release_year = _year_or_none(pi.get('year'))
+                if year and release_year and abs(release_year - year) > 1:
+                    continue
+                hits.add(i)
+        return [self.pool[i] for i in sorted(hits)]
+
+
 def _filter_pool_for_item(pool: List[Dict], title: str, year: Optional[int],
                            title_threshold: float = 0.90, imdb_id: str = '',
                            trust_imdb: bool = True) -> List[Dict]:
@@ -255,32 +312,9 @@ def _filter_pool_for_item(pool: List[Dict], title: str, year: Optional[int],
     token_sort_ratio handles word-order differences and is strict enough at
     0.90 to reject unrelated titles that share only common words like "The".
     """
-    from rapidfuzz import fuzz as _fuzz
     from scraper.newznab import _normalize_imdb
-    norm_query = _norm(title)
-    want_imdb = _normalize_imdb(imdb_id or '')
-    candidates = []
-    for r in pool:
-        pi = r.get('parsed_info') or {}
-        release_imdb = pi.get('newznab_imdb') or ''
-        if release_imdb and want_imdb:
-            if release_imdb == want_imdb:
-                candidates.append(r)
-                continue
-            if trust_imdb:
-                continue
-        nzb_title = pi.get('title') or r.get('title', '')
-        nzb_year  = pi.get('year')
-
-        # Year gate: reject if both have a year and they don't match
-        if year and nzb_year and abs(int(nzb_year) - int(year)) > 1:
-            continue
-
-        sim = _fuzz.token_sort_ratio(_norm(nzb_title), norm_query) / 100.0
-        if sim >= title_threshold:
-            candidates.append(r)
-
-    return candidates
+    index = pool if isinstance(pool, PoolIndex) else PoolIndex(pool)
+    return index.match(title, year, title_threshold, _normalize_imdb(imdb_id or ''), trust_imdb)
 
 
 def _filter_pool_for_episode(pool: List[Dict], season: int, episode: int) -> List[Dict]:
@@ -595,6 +629,8 @@ def scan_nzb_upgrades(
     if not pool_movie and not pool_tv:
         logger.info('[NZB_UPGRADE] NZB feed history has nothing for the library yet — skipping NZB scan')
         return [], []
+
+    pool_movie, pool_tv = PoolIndex(pool_movie), PoolIndex(pool_tv)
 
     upgrade_candidates: List[Dict] = []
     pack_candidates:    List[Dict] = []
