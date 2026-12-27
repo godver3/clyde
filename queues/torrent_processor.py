@@ -694,7 +694,7 @@ class TorrentProcessor:
             return None
 
         import re as _re_sib
-        from debrid.common import is_likely_season_pack
+        from debrid.common import is_likely_season_pack, is_video_file
         _item_version = (item.get('version') or '').rstrip('*')
 
         _episode = item.get('episode_number')
@@ -733,12 +733,15 @@ class TorrentProcessor:
                     _matched_file = None
                     for f in _files:
                         _fpath = f.get('path') or f.get('filename') or ''
-                        if _ep_pattern.search(_fpath):
+                        # Only a video counts: the matcher skips everything else, so a
+                        # pack with just this episode's .srt (or its video without an
+                        # extension) sent the item back to Wanted every minute.
+                        if _ep_pattern.search(_fpath) and is_video_file(_fpath):
                             _matched_file = _fpath
                             break
                     if _matched_file is None:
                         logging.info(f"[{item.get('title', 'Unknown')}] Sibling pack {torrent_id} does not "
-                                     f"contain S{_season:02d}E{_episode:02d} — not reusing, trying next candidate")
+                                     f"contain a video for S{_season:02d}E{_episode:02d} — not reusing, trying next candidate")
                         return None
                     # Per-file, not per-torrent: a season pack can be a mix of playable
                     # and broken files, so only skip the specific file already proven
