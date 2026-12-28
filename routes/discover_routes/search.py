@@ -15,7 +15,9 @@ from .enrich import add_db_status_and_episode_info, enrich_with_digital_dates
 def index():
     """Main discover page"""
     from utilities.web_scraper import get_available_versions
+    from content_checkers.scrob import get_scrob_config
     from ..utils import is_user_system_enabled
+    from .trakt_lists import trakt_credentials
 
     tmdb_api_key = get_setting('TMDB', 'api_key', '')
     versions = get_available_versions()
@@ -28,6 +30,8 @@ def index():
 
     return render_template('discover.html',
                          tmdb_configured=bool(tmdb_api_key),
+                         trakt_connected=all(trakt_credentials()),
+                         scrob_connected=bool(get_scrob_config()),
                          versions=versions,
                          has_admin_permissions=has_admin_permissions)
 
