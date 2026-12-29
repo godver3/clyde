@@ -1126,11 +1126,22 @@ def add_media_item(item: dict, user_initiated: bool = False) -> int:
                         'filled_by_file', 'filled_by_title', 'filled_by_magnet',
                         'filled_by_torrent_id', 'location_on_disk',
                         'original_path_for_symlink', 'collected_at',
-                        'content_source',
+                        'content_source', 'content_source_detail',
+                        'original_scraped_torrent_title', 'real_debrid_original_title',
+                        'debrid_folder_name', 'resolution', 'current_score',
+                        'selected_folder', 'selected_folder_is_custom', 'tags',
                     ):
                         if _identity_field in item:
                             update_fields.append(f'{_identity_field} = ?')
                             update_values.append(item[_identity_field])
+
+                    # The row starts over: an upgrade it was in when it was removed
+                    # would send a failed add to Collected and remove the "old" file.
+                    update_fields.extend((
+                        'blacklisted_date = NULL', 'sleep_cycles = 0', 'wake_count = 0',
+                        'upgrading = 0', 'upgrading_from = NULL',
+                        'upgrading_from_torrent_id = NULL', 'upgrading_from_version = NULL',
+                    ))
 
                     # original_collected_at records when the item was FIRST
                     # collected, so it is filled in but never overwritten —

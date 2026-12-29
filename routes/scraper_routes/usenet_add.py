@@ -531,9 +531,8 @@ def _add_nzb_pack_to_usenet(episode_nzb_urls, fallback_nzb_urls, title, year, me
                         'selected_folder_is_custom': selected_folder_is_custom,
                         'tags': selected_tags,
                     }
-                    item_id = add_media_item(ep_item)
+                    item_id = add_media_item(ep_item, user_initiated=True)
                 if item_id:
-                    update_media_item_state(item_id, 'Adding')
                     _ep_seg_id = ''
                     if nzb_text:
                         try:
@@ -549,6 +548,8 @@ def _add_nzb_pack_to_usenet(episode_nzb_urls, fallback_nzb_urls, title, year, me
                         original_scraped_torrent_title=ep_label,
                         **_ep_seg_kwargs,
                     )
+                    # State last: a revived row still holds its old NZB id until here
+                    update_media_item_state(item_id, 'Adding')
                     _record_manual_grab(item_id, 'nzb', ep_label)
             except Exception as _qe:
                 logging.warning(f'[NZBPack] Queue tracking failed for {ep_label}: {_qe}')
@@ -749,7 +750,7 @@ def _add_nzb_to_usenet(nzb_url, title, year, media_type, season, episode, versio
                     ep_item = base_item.copy()
                     ep_item.update({'season_number': s_num, 'episode_number': e_num,
                                     'episode_title': ep_data.get('title', f'Episode {e_num}')})
-                    item_id = add_media_item(ep_item)
+                    item_id = add_media_item(ep_item, user_initiated=True)
                     if item_id:
                         _place_nzb_in_adding(item_id)
                 logging.info(f'[NZB] Pack tracked as {len(targets)} episode(s)')
@@ -758,7 +759,7 @@ def _add_nzb_to_usenet(nzb_url, title, year, media_type, season, episode, versio
         else:
             if item_type == 'episode':
                 base_item.update({'season_number': season, 'episode_number': episode})
-            item_id = add_media_item(base_item)
+            item_id = add_media_item(base_item, user_initiated=True)
             if item_id:
                 _place_nzb_in_adding(item_id)
     except Exception as _qe:
