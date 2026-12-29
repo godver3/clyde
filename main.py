@@ -1554,10 +1554,11 @@ def main():
 
     # --- MIGRATION: Remove spurious hyphenated filter keys and stale scraper keys from version configs ---
     from routes.settings_routes import (migrate_clean_version_filter_keys, migrate_clean_stale_scraper_keys_from_versions,
-                                        migrate_scraper_priorities)
+                                        migrate_scraper_priorities, migrate_three_d_filter)
     migrate_clean_version_filter_keys()
     migrate_clean_stale_scraper_keys_from_versions()
     migrate_scraper_priorities()  # drop the old global (Scrapers page) priority
+    migrate_three_d_filter()  # versions keep their own copy of the built-in pattern
     # --- End migration ---
 
     # Retired settings, dropped from config.json. Nothing has read the first block

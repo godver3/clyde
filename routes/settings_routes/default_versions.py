@@ -2,8 +2,13 @@
 
 # Blocks 3D releases (3D.FULL-SBS, HSBS, Half-OU, MVC, AI3D...) but not films with
 # "3D" in the title (Texas Chainsaw 3D, Step Up 3D) or groups like 3DMAGiC.
-# Checked against 26k real release names: only 3D releases matched.
-THREE_D_FILTER = r'\b(?:3D[ ._-]*(?:H?SBS|H?OU|TAB|FULL|HALF|BluRay|BDRip|WEB|MVC|\d{3,4}p)|H-?SBS|Half[ ._-]?(?:SBS|OU)|Full[ ._-]?(?:SBS|OU)|AI3D|MVC)\b'
+# A 3D right after the year is always a 3D release (Movie.2009.3D.GERMAN).
+THREE_D_FILTER = r'\b(?:3D[ ._-]*(?:H?-?SBS|H?-?OU|TAB|FULL|HALF|BluRay|BDRip|WEB|MVC|\d{3,4}p)|(?:19|20)\d\d[ ._()\[\]-]+3D|H-?SBS|H-OU|Half[ ._-]?(?:SBS|OU)|Full[ ._-]?(?:SBS|OU)|AI3D|MVC)\b'
+
+# Earlier built-in patterns. Versions still holding one get THREE_D_FILTER at startup.
+OLD_THREE_D_FILTERS = (
+    r'\b(?:3D[ ._-]*(?:H?SBS|H?OU|TAB|FULL|HALF|BluRay|BDRip|WEB|MVC|\d{3,4}p)|H-?SBS|Half[ ._-]?(?:SBS|OU)|Full[ ._-]?(?:SBS|OU)|AI3D|MVC)\b',
+)
 
 # --- BEGIN Hardcoded Default Versions ---
 HARDCODED_DEFAULT_VERSIONS = {

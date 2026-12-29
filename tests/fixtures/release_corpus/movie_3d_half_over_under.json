@@ -1,0 +1,52 @@
+{
+  "why": "The 3D filter missed H-OU written with a dash.",
+  "item": {
+    "imdb_id": "tt1144884",
+    "tmdb_id": "1",
+    "title": "The Final Destination",
+    "year": 2009,
+    "type": "movie",
+    "genres": [
+      "Fantasy"
+    ]
+  },
+  "metadata": {
+    "title": "The Final Destination",
+    "year": 2009,
+    "runtime": 130,
+    "aliases": {
+      "us": [
+        "The Final Destination 4"
+      ]
+    }
+  },
+  "version": {
+    "filter_out": [
+      {
+        "pattern": "\\b(?:3D[ ._-]*(?:H?-?SBS|H?-?OU|TAB|FULL|HALF|BluRay|BDRip|WEB|MVC|\\d{3,4}p)|(?:19|20)\\d\\d[ ._()\\[\\]-]+3D|H-?SBS|H-OU|Half[ ._-]?(?:SBS|OU)|Full[ ._-]?(?:SBS|OU)|AI3D|MVC)\\b",
+        "source": "both"
+      }
+    ]
+  },
+  "releases": [
+    {
+      "title": "The.Final.Destination.4.2009.3D.H-OU.H264.1080p.ENG.dts.GER.ac3.z-man.The3DTeam",
+      "size": 9,
+      "seeders": 50
+    },
+    {
+      "title": "The.Final.Destination.2009.1080p.BluRay.x264-GRP",
+      "size": 9,
+      "seeders": 50
+    }
+  ],
+  "expect": {
+    "accepted": [
+      "The.Final.Destination.2009.1080p.BluRay.x264-GRP"
+    ],
+    "rejected": {
+      "The.Final.Destination.4.2009.3D.H-OU.H264.1080p.ENG.dts.GER.ac3.z-man.The3DTeam": "filter_out"
+    },
+    "best": "The.Final.Destination.2009.1080p.BluRay.x264-GRP"
+  }
+}

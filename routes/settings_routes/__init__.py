@@ -22,6 +22,7 @@ from ._common import (
     _reload_components_after_settings_change,
     migrate_clean_stale_scraper_keys_from_versions,
     migrate_clean_version_filter_keys,
+    migrate_three_d_filter,
     migrate_scraper_priorities,
     settings_bp,
 )
@@ -205,6 +206,7 @@ __all__ = [
     'mark_support_modal_seen',
     'migrate_clean_stale_scraper_keys_from_versions',
     'migrate_clean_version_filter_keys',
+    'migrate_three_d_filter',
     'migrate_scraper_priorities',
     'notifications_content',
     'onboarding_required',

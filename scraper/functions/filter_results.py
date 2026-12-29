@@ -18,6 +18,25 @@ from datetime import datetime, timezone
 # flags "PreDVD" but reads "HD Pre" as HDTV. Word boundaries keep Prey,
 # Premiere, Presents and the like out.
 _EXTRA_TRASH_RE = re.compile(r'(?<![A-Za-z0-9])HD[ ._-]?Pre(?![A-Za-z0-9])', re.IGNORECASE)
+
+# Releases holding only a movie's bonus features: "Movie.2011.EXTRAS.1080p...",
+# "Movie 2017 Bonus BR...", a bonus disc, or the RMXTRAS group (extras only).
+# "Movie (2014) + EXTRAS" holds the movie too, so a joining word or sign after
+# the year must not match.
+_EXTRAS_AFTER_YEAR_RE = re.compile(
+    r'(?<!\d)(?:19|20)\d{2}[\s._)\]-]+(?:Digital[\s._-]+)?'
+    r'(?:Extras|Bonus|Featurettes?|Special[\s._-]+Features)(?![A-Za-z0-9])(?!\s*[+&])', re.IGNORECASE)
+_EXTRAS_ANYWHERE_RE = re.compile(
+    r'(?<![A-Za-z0-9])(?:(?<!\+)(?<!\+ )Bonus[\s._-]*Dis[ck]\d*|RMXTRAS)(?![A-Za-z0-9])', re.IGNORECASE)
+_EXTRAS_TITLE_RE = re.compile(r'\b(?:extras|bonus|featurettes?|special features)\b', re.IGNORECASE)
+
+
+def is_extras_only_release(release_title: str, movie_title: str) -> bool:
+    """True when a release names itself as a movie's bonus features, not the movie."""
+    if _EXTRAS_TITLE_RE.search(str(movie_title or '')):
+        return False
+    return bool(_EXTRAS_AFTER_YEAR_RE.search(release_title) or _EXTRAS_ANYWHERE_RE.search(release_title))
+
 # --- Import DirectAPI if type hinting is desired, ensure it's available in the execution path ---
 # from cli_battery.app.direct_api import DirectAPI # Or adjust path as needed
 
@@ -1476,6 +1495,11 @@ def filter_results(
                         logging.info(f"Rejected: Movie year {parsed_year} doesn't match {year} for '{original_title}' (Size: {result['size']:.2f}GB)")
                         continue
                 #logging.debug("✓ Passed year check")
+
+                if is_extras_only_release(original_title, title):
+                    result['filter_reason'] = "Bonus features only, not the movie"
+                    logging.info(f"Rejected: Bonus features only, not the movie, for '{original_title}' (Size: {result['size']:.2f}GB)")
+                    continue
 
                 # --- Log season_episode_info before the check ---
                 season_episode_info = parsed_info.get('season_episode_info', {})
