@@ -23,9 +23,9 @@ def cleanup_failed_upgrades():
        Reverses the action to fix blacklist bugs
 
     3. Keep Best Quality, Delete Rest (NEW - for multiple collected):
-       When multiple collected versions exist, keeps the one with the highest
-       current_score and deletes the rest. Uses resolution-based fallback if
-       scores are NULL (2160p > 1080p > 720p > 480p > SD).
+       When multiple collected versions exist, scores every file now with the
+       version's settings, keeps the highest and deletes the rest. The score
+       shown in the results is the one that decided (utilities/duplicate_ranking.py).
 
     Args:
         dry_run: If 'on', only preview what would be deleted
@@ -196,6 +196,10 @@ def cleanup_failed_upgrades():
             items_to_delete_database_only = []  # Blacklisted/other items needing only database deletion
             total_excluded = 0  # Count of items excluded by patterns
 
+            from utilities.duplicate_ranking import rank_best_first
+            scraping_versions = get_setting('Scraping', 'versions', {}) or {}
+            preferred_language = get_setting('Scraping', 'preferred_language', None)
+
             for movie_row in problem_movies:
                 unified_id = movie_row[0]
                 imdb_id = movie_row[1]
@@ -220,7 +224,8 @@ def cleanup_failed_upgrades():
                     cursor.execute(f"""
                         SELECT id, title, state, ghostlisted, content_source, version,
                                filled_by_file, location_basename, location_on_disk, filled_by_torrent_id,
-                               season_number, episode_number, current_score
+                               season_number, episode_number, current_score,
+                               type, resolution, original_scraped_torrent_title
                         FROM media_items
                         WHERE {id_where} AND {type_filter}
                               AND season_number = ? AND episode_number = ?
@@ -230,13 +235,14 @@ def cleanup_failed_upgrades():
 
                     versions = [dict(zip(['id', 'title', 'state', 'ghostlisted', 'content_source', 'version',
                                           'filled_by_file', 'location_basename', 'location_on_disk', 'filled_by_torrent_id',
-                                          'season_number', 'episode_number', 'current_score'], row))
+                                          'season_number', 'episode_number', 'current_score',
+                                          'type', 'resolution', 'original_scraped_torrent_title'], row))
                                for row in cursor.fetchall()]
                 else:
                     cursor.execute(f"""
                         SELECT id, title, state, ghostlisted, content_source, version,
                                filled_by_file, location_basename, location_on_disk, filled_by_torrent_id,
-                               current_score
+                               current_score, type, resolution, original_scraped_torrent_title
                         FROM media_items
                         WHERE {id_where} AND {type_filter}
                               AND state = 'Collected' AND ghostlisted = 0
@@ -245,7 +251,8 @@ def cleanup_failed_upgrades():
 
                     versions = [dict(zip(['id', 'title', 'state', 'ghostlisted', 'content_source', 'version',
                                           'filled_by_file', 'location_basename', 'location_on_disk', 'filled_by_torrent_id',
-                                          'current_score'], row))
+                                          'current_score', 'type', 'resolution',
+                                          'original_scraped_torrent_title'], row))
                                for row in cursor.fetchall()]
 
                 # Skip if we don't have multiple versions
@@ -255,123 +262,6 @@ def cleanup_failed_upgrades():
                 # Apply NAS filter
                 if _skip_for_nas_filter(versions):
                     continue
-
-                # Load user's configured version settings and helper function for quality scoring
-                from scraper.functions.rank_results import check_preferred
-
-                scraping_versions = get_setting('Scraping', 'versions', {})
-
-                # Helper function to calculate quality score by matching filename against filters
-                def get_version_quality_score(item):
-                    """Calculate quality score based on version settings and filename matching"""
-                    # Get the version name for this item
-                    version_str = item.get('version', '')
-                    if not version_str:
-                        return 0
-
-                    # Remove asterisks for version matching
-                    clean_version = version_str.rstrip('*').strip()
-
-                    # Get version config (try exact match, then case-insensitive)
-                    version_config = scraping_versions.get(clean_version)
-                    if not version_config:
-                        for ver_name, ver_config in scraping_versions.items():
-                            if ver_name.lower() == clean_version.lower():
-                                version_config = ver_config
-                                break
-
-                    if not version_config:
-                        return 0  # Unknown version
-
-                    # Calculate base quality score from weights and settings
-                    quality_score = 0
-
-                    # Add ALL weight fields
-                    quality_score += float(version_config.get('resolution_weight', 3.0))
-                    quality_score += float(version_config.get('hdr_weight', 3.0))
-                    quality_score += float(version_config.get('size_weight', 3.0))
-                    quality_score += float(version_config.get('bitrate_weight', 3.0))
-                    quality_score += float(version_config.get('similarity_weight', 3.0))
-                    quality_score += float(version_config.get('year_match_weight', 3.0))
-                    quality_score += float(version_config.get('country_weight', 3.0))
-                    quality_score += float(version_config.get('language_weight', 3.0))
-
-                    # Add resolution preference
-                    max_res = version_config.get('max_resolution', '1080p')
-                    if max_res == '2160p':
-                        quality_score += 50
-                    elif max_res == '1080p':
-                        quality_score += 30
-                    elif max_res == '720p':
-                        quality_score += 15
-                    elif max_res == 'SD':
-                        quality_score += 5
-
-                    # Add HDR preference
-                    if version_config.get('enable_hdr', False):
-                        quality_score += 20
-
-                    # Add quality thresholds
-                    min_size = float(version_config.get('min_size_gb', 0))
-                    if min_size > 0:
-                        quality_score += min_size * 0.5
-
-                    min_bitrate = float(version_config.get('min_bitrate_mbps', 0))
-                    if min_bitrate > 0:
-                        quality_score += min_bitrate * 0.2
-
-                    # Get filename from item (first non-null) - fallback to empty string
-                    filename = item.get('filled_by_file') or item.get('location_basename') or item.get('location_on_disk') or ''
-
-                    if filename:
-                        # Use the existing check_preferred function to match patterns
-                        # Match against preferred_filter_in (bonus)
-                        preferred_filter_in = version_config.get('preferred_filter_in', [])
-                        if preferred_filter_in:
-                            in_score, _ = check_preferred(preferred_filter_in, [filename], is_bonus=True)
-                            quality_score += in_score
-
-                        # Match against preferred_filter_out (penalty)
-                        preferred_filter_out = version_config.get('preferred_filter_out', [])
-                        if preferred_filter_out:
-                            out_score, _ = check_preferred(preferred_filter_out, [filename], is_bonus=False)
-                            quality_score += out_score  # out_score is already negative
-
-                    # Penalty for asterisks in version string (less confident match)
-                    asterisk_penalty = version_str.count('*') * 5
-                    quality_score -= asterisk_penalty
-
-                    return quality_score
-
-                # Calculate quality scores for all items and store in dict
-                for v in versions:
-                    v['calculated_quality_score'] = get_version_quality_score(v)
-
-                # Check if we have a mix of scored/unscored items
-                # If ANY item has score 0.0/NULL, ignore ALL scores and use version quality ranking
-                has_scored = any(v.get('current_score') and v.get('current_score') > 0 for v in versions)
-                has_unscored = any(not v.get('current_score') or v.get('current_score') <= 0 for v in versions)
-                use_version_quality_only = has_scored and has_unscored  # Mixed scoring
-
-                def get_sort_key(v):
-                    """Sort key: use scores if all have scores, otherwise use version quality for all"""
-                    if use_version_quality_only:
-                        # Mixed scoring detected - use version quality (already calculated)
-                        score = v.get('current_score')
-                        has_valid_score = 1 if score and score > 0 else 0
-                        return (
-                            v['calculated_quality_score'],  # Primary: version quality
-                            has_valid_score,  # Secondary: prefer items with actual scores
-                            score or 0,  # Tertiary: actual score value as tiebreaker
-                            v['id']  # Final: most recent
-                        )
-                    else:
-                        # All scored or all unscored - use appropriate method
-                        score = v.get('current_score')
-                        if score is None or score <= 0:
-                            return (0, v['calculated_quality_score'], v['id'])
-                        else:
-                            return (1, score, v['id'])
 
                 # When version_match == 'same', only compare versions with the same version field
                 if version_match == 'same':
@@ -390,8 +280,7 @@ def cleanup_failed_upgrades():
                         if len(ver_list) < 2:
                             continue  # Skip groups with only one version
 
-                        # Sort this version group
-                        ver_list.sort(key=get_sort_key, reverse=True)
+                        ver_list = rank_best_first(ver_list, scraping_versions, preferred_language)
 
                         # Keep the first, delete the rest
                         version_to_keep = ver_list[0]
@@ -412,7 +301,7 @@ def cleanup_failed_upgrades():
                             'content_source': version_to_keep['content_source'],
                             'location': location,
                             'torrent_id': version_to_keep['filled_by_torrent_id'] or 'N/A',
-                            'current_score': version_to_keep.get('calculated_quality_score', version_to_keep.get('current_score', 'N/A'))
+                            'current_score': version_to_keep['quality_score']
                         }
                         if media_type == 'show':
                             keep_data['season_number'] = version_to_keep.get('season_number', 'N/A')
@@ -440,7 +329,7 @@ def cleanup_failed_upgrades():
                                     'torrent_id': version['filled_by_torrent_id'] or 'N/A',
                                     'action': 'excluded',
                                     'excluded_pattern': matched_pattern,
-                                    'current_score': version.get('calculated_quality_score', version.get('current_score', 'N/A'))
+                                    'current_score': version['quality_score']
                                 }
                                 if media_type == 'show':
                                     delete_data['season_number'] = version.get('season_number', 'N/A')
@@ -465,7 +354,7 @@ def cleanup_failed_upgrades():
                                     'location': location,
                                     'torrent_id': version['filled_by_torrent_id'] or 'N/A',
                                     'action': 'deleted' if not dry_run else 'would_delete',
-                                    'current_score': version.get('calculated_quality_score', version.get('current_score', 'N/A'))
+                                    'current_score': version['quality_score']
                                 }
                                 if media_type == 'show':
                                     delete_data['season_number'] = version.get('season_number', 'N/A')
@@ -484,8 +373,7 @@ def cleanup_failed_upgrades():
                     continue
 
                 # version_match == 'all': Compare across all version fields
-                # Sort by: (has_valid_score, score_or_version_quality, id)
-                versions.sort(key=get_sort_key, reverse=True)
+                versions = rank_best_first(versions, scraping_versions, preferred_language)
 
                 # Keep the first (best) version, delete the rest
                 version_to_keep = versions[0]
@@ -506,7 +394,7 @@ def cleanup_failed_upgrades():
                     'content_source': version_to_keep['content_source'],
                     'location': location,
                     'torrent_id': version_to_keep['filled_by_torrent_id'] or 'N/A',
-                    'current_score': version_to_keep.get('calculated_quality_score', version_to_keep.get('current_score', 'N/A'))
+                    'current_score': version_to_keep['quality_score']
                 }
                 if media_type == 'show':
                     keep_data['season_number'] = version_to_keep.get('season_number', 'N/A')
@@ -534,7 +422,7 @@ def cleanup_failed_upgrades():
                             'torrent_id': version['filled_by_torrent_id'] or 'N/A',
                             'action': 'excluded',
                             'excluded_pattern': matched_pattern,
-                            'current_score': version.get('calculated_quality_score', version.get('current_score', 'N/A'))
+                            'current_score': version['quality_score']
                         }
                         if media_type == 'show':
                             delete_data['season_number'] = version.get('season_number', 'N/A')
@@ -559,7 +447,7 @@ def cleanup_failed_upgrades():
                             'location': location,
                             'torrent_id': version['filled_by_torrent_id'] or 'N/A',
                             'action': 'deleted' if not dry_run else 'would_delete',
-                            'current_score': version.get('calculated_quality_score', version.get('current_score', 'N/A'))
+                            'current_score': version['quality_score']
                         }
                         if media_type == 'show':
                             delete_data['season_number'] = version.get('season_number', 'N/A')

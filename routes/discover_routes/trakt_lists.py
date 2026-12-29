@@ -14,6 +14,15 @@ from .enrich import add_db_status_and_episode_info
 # FlixPatrol Integration API (No API Key Required)
 # =============================================================================
 
+TRAKT_NOT_CONNECTED = 'Trakt is not connected. Connect it in Settings > Tracking accounts.'
+
+def trakt_credentials():
+    """(access token, client id); either is '' when Trakt is not connected."""
+    from content_checkers.trakt import get_trakt_config
+    trakt_config = get_trakt_config()
+    return (trakt_config.get('OAUTH_TOKEN', '') or '',
+            trakt_config.get('CLIENT_ID', '') or get_setting('Trakt', 'client_id', '') or '')
+
 @discover_bp.route('/api/trakt/lists')
 @user_required
 def trakt_personal_lists():
@@ -24,12 +33,9 @@ def trakt_personal_lists():
             if entry and datetime.now() < entry['expires']:
                 return jsonify({'success': True, 'lists': entry['data'], 'cached': True})
 
-        from content_checkers.trakt import get_trakt_config
-        trakt_config = get_trakt_config()
-        access_token = trakt_config.get('OAUTH_TOKEN', '')
-        client_id = trakt_config.get('CLIENT_ID', '') or get_setting('Trakt', 'client_id', '')
+        access_token, client_id = trakt_credentials()
         if not access_token or not client_id:
-            return jsonify({'success': False, 'lists': [], 'error': 'Trakt not authenticated'})
+            return jsonify({'success': False, 'lists': [], 'error': TRAKT_NOT_CONNECTED})
         headers = {
             'Content-Type': 'application/json',
             'trakt-api-version': '2',
@@ -131,12 +137,9 @@ def trakt_special_list(list_type):
     the TTL instead of re-fetching. On any fetch failure we return stale cache.
     """
     try:
-        from content_checkers.trakt import get_trakt_config
-        trakt_config = get_trakt_config()
-        access_token = trakt_config.get('OAUTH_TOKEN', '')
-        client_id = trakt_config.get('CLIENT_ID', '') or get_setting('Trakt', 'client_id', '')
+        access_token, client_id = trakt_credentials()
         if not access_token or not client_id:
-            return jsonify({'success': False, 'results': [], 'error': 'Trakt not authenticated'})
+            return jsonify({'success': False, 'results': [], 'error': TRAKT_NOT_CONNECTED})
 
         headers = {
             'Content-Type': 'application/json',
@@ -235,12 +238,9 @@ def trakt_special_list(list_type):
 def trakt_mylist(slug):
     """Fetch items from a user's personal Trakt list by slug, with updated_at-based cache invalidation."""
     try:
-        from content_checkers.trakt import get_trakt_config
-        trakt_config = get_trakt_config()
-        access_token = trakt_config.get('OAUTH_TOKEN', '')
-        client_id = trakt_config.get('CLIENT_ID', '') or get_setting('Trakt', 'client_id', '')
+        access_token, client_id = trakt_credentials()
         if not access_token or not client_id:
-            return jsonify({'success': False, 'results': [], 'error': 'Trakt not authenticated'})
+            return jsonify({'success': False, 'results': [], 'error': TRAKT_NOT_CONNECTED})
 
         headers = {
             'Content-Type': 'application/json',
