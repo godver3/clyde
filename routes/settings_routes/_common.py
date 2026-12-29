@@ -97,36 +97,6 @@ def migrate_clean_stale_scraper_keys_from_versions():
     except Exception as e:
         logging.error(f"Error during stale scraper key cleanup migration: {e}", exc_info=True)
 
-def migrate_three_d_filter():
-    """Swap an earlier built-in 3D pattern for the current one in every version.
-
-    Versions keep their own copy of the pattern, so a fix to it would only reach
-    new installs. A pattern the user edited is left alone.
-    """
-    from .default_versions import OLD_THREE_D_FILTERS, THREE_D_FILTER
-    try:
-        config = load_config()
-        changed = False
-        for version_id, version_config in config.get('Scraping', {}).get('versions', {}).items():
-            if not isinstance(version_config, dict):
-                continue
-            filters = version_config.get('filter_out')
-            if not isinstance(filters, list):
-                continue
-            for i, entry in enumerate(filters):
-                if isinstance(entry, dict) and entry.get('pattern') in OLD_THREE_D_FILTERS:
-                    filters[i] = {**entry, 'pattern': THREE_D_FILTER}
-                elif isinstance(entry, str) and entry in OLD_THREE_D_FILTERS:
-                    filters[i] = THREE_D_FILTER
-                else:
-                    continue
-                logging.info(f"Updated the built-in 3D filter in version '{version_id}'")
-                changed = True
-        if changed:
-            save_config(config)
-    except Exception as e:
-        logging.error(f"Error updating the built-in 3D filter: {e}", exc_info=True)
-
 # Helper to reload components and restart if program was running
 def _reload_components_after_settings_change(change_type='full'):
     """
