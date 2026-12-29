@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/godver3/cli_debrid/engine/internal/archive"
 	"github.com/godver3/cli_debrid/engine/internal/archive/rartest"
 	"github.com/godver3/cli_debrid/engine/internal/engine"
 	"github.com/godver3/cli_debrid/engine/internal/nntp"
@@ -238,5 +239,96 @@ func TestMountSidecarWrites(t *testing.T) {
 	}
 	if got := strings.Join(names(t, folder), ","); got != "Movie.mkv" {
 		t.Fatalf("after delete %s", got)
+	}
+}
+
+// A volume fix moves a file's bytes and can correct its size: the next open
+// sees both, not the kernel's cached pages.
+func TestVolumeFixReachesTheMount(t *testing.T) {
+	fuseAvailable(t)
+	s := nntptest.Start(t)
+	host, port := s.Addr()
+	e, err := engine.New(engine.Config{
+		DataDir: t.TempDir(), MountPath: "unused",
+		Providers: []nntp.Provider{{Name: "t", Host: host, Port: port, MaxConns: 8, Timeout: 5 * time.Second}},
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+
+	// Three volumes joined 0, 2, 1 the way cli_mount did it: the start of
+	// volume 1 is used twice and its end is cut short.
+	const part = 4_000
+	movie := random(3, 55_000)
+	vols := rartest.Write(rartest.RAR5, []rartest.Member{{Name: "movie.mkv", Data: movie}}, 20_000)
+	var segs []engine.MappedSegment
+	var off int64
+	add := func(id string, n, at int64) {
+		segs = append(segs, engine.MappedSegment{ID: id, Start: off, End: off + n - 1, DataStart: at})
+		off += n
+	}
+	arts := make([][]nntptest.Article, len(vols))
+	for i, v := range vols {
+		arts[i] = nntptest.Post("v"+string(rune('0'+i)), "x", v, part)
+		s.Add(arts[i]...)
+	}
+	for _, i := range []int{0, 2, 1} {
+		in, err := archive.ParseVolume(bytes.NewReader(vols[i]), int64(len(vols[i])))
+		if err != nil {
+			t.Fatal(err)
+		}
+		from, to := in.Parts[0].Offset, in.Parts[0].Offset+in.Parts[0].Length
+		for k, a := range arts[i] {
+			lo, hi := max(from, int64(k)*part), min(to, int64(k+1)*part)
+			if hi <= lo {
+				continue
+			}
+			if i == 1 && hi == to {
+				hi -= 20
+			}
+			add(a.ID, hi-lo, lo-int64(k)*part)
+			if i == 2 && k == 0 {
+				add(arts[1][0].ID, 700, 0)
+			}
+		}
+	}
+	j, err := e.ImportMapped(engine.NewID(), "Movie", "", nil, []engine.MappedFileSpec{{Name: "Movie.mkv", Segments: segs}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	srv, err := Mount(e, dir, Options{UID: uint32(os.Getuid()), GID: uint32(os.Getgid())}, nil)
+	if err != nil {
+		t.Skipf("mount not permitted here: %v", err)
+	}
+	defer srv.Unmount()
+	path := filepath.Join(dir, "__all__", "Movie", "Movie.mkv")
+	if b, err := os.ReadFile(path); err != nil || bytes.Equal(b, movie) {
+		t.Fatalf("setup: %v", err)
+	}
+	e.StartVolumeCheck(false)
+	for end := time.Now().Add(5 * time.Second); e.VolumeCheckStatus(false).Run.Status != "completed"; time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatal("check never finished")
+		}
+	}
+	for end := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		err := e.FixVolumes(j.ID) // the kernel releases a closed file a moment later
+		if err == nil {
+			break
+		}
+		if err != engine.ErrVolumeBusy || time.Now().After(end) {
+			t.Fatalf("%v: %+v", err, e.VolumeCheckStatus(false).Files)
+		}
+	}
+	for end := time.Now().Add(5 * time.Second); ; time.Sleep(50 * time.Millisecond) {
+		b, err := os.ReadFile(path)
+		if err == nil && bytes.Equal(b, movie) {
+			return
+		}
+		if time.Now().After(end) {
+			t.Fatalf("the mount still serves the old bytes: %v, %d of %d", err, len(b), len(movie))
+		}
 	}
 }

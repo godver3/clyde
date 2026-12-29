@@ -1128,6 +1128,24 @@ class CliMountClient:
             raise Exception('cli_mount did not return a share URL')
         return url
 
+    # ---- volume order of old imports (capability VOLUME_ORDER) --------------
+    # cli_mount could join a RAR set's volumes in the wrong order until October
+    # 2026. Each call returns (status, body); the bodies are the same for
+    # cli_mount and the built-in mount.
+
+    def volume_order_status(self, estimate: bool = False):
+        return self._call('get', '/api/volume-order', timeout=60, params={'estimate': '1'} if estimate else None)
+
+    def volume_order_run(self, again: bool = False):
+        return self._call('post', '/api/volume-order/run', timeout=60, params={'again': '1'} if again else None)
+
+    def volume_order_stop(self):
+        return self._call('post', '/api/volume-order/stop')
+
+    def volume_order_action(self, action: str, job_id: str):
+        """action: fix, undo or replace (hand a file with missing data to repair)."""
+        return self._call('post', f'/api/volume-order/{action}/{urllib.parse.quote(job_id, safe="")}', timeout=60)
+
     # ---- stats (capability STATS) -----------------------------------------
 
     def get_debug_stats(self, timeout: int = 10) -> Optional[dict]:

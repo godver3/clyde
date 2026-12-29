@@ -105,7 +105,7 @@ class AddNzbEpisodeListTests(unittest.TestCase):
                 mock.patch('usenet.reset_usenet_client'), \
                 mock.patch('metadata.metadata.get_metadata', side_effect=_metadata), \
                 mock.patch.object(nwm, 'is_nzb_segment_not_wanted', return_value=False), \
-                mock.patch.object(dw, 'add_media_item', side_effect=lambda item: added.append(item) or len(added)), \
+                mock.patch.object(dw, 'add_media_item', side_effect=lambda item, **kw: added.append(item) or len(added)), \
                 mock.patch.object(dw, 'update_media_item'), \
                 mock.patch.object(dw, 'update_media_item_state') as state, \
                 mock.patch.object(ua, '_record_manual_grab'), \

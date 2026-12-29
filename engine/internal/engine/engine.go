@@ -320,6 +320,7 @@ type Engine struct {
 	runMu     sync.Mutex
 	run       *HealthRun
 	runCancel context.CancelFunc
+	volumes   volumeChecker // volume order check of migrated jobs
 }
 
 // Folder is one job's folder in the tree.
@@ -396,6 +397,7 @@ func New(cfg Config, log *slog.Logger) (*Engine, error) {
 		}
 	}
 	e.rebuildTree()
+	e.openVolumeState()
 	return e, nil
 }
 

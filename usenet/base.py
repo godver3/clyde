@@ -24,9 +24,10 @@ REPAIR_API = 'repair_api'        # list/delete/recheck health records, repair ru
 STATS = 'stats'                  # get_debug_stats (pool use, active streams, mount detail)
 SYNC_FEED = 'sync_feed'          # fetch_sync_changes_page (entry changes since a timestamp)
 LOGS = 'logs'                    # fetch_logs / share_logs (the backend's own logs)
+VOLUME_ORDER = 'volume_order'    # volume_order_* (old imports whose RAR volumes were joined in the wrong order)
 
 ALL_CAPABILITIES = frozenset({RENAME, TAGS, CLI_IDS, DEBRID_SYNC, EXACT_REMOVE, SIDECAR, QUEUE,
-                              REPAIR_API, STATS, SYNC_FEED, LOGS})
+                              REPAIR_API, STATS, SYNC_FEED, LOGS, VOLUME_ORDER})
 
 
 # One method per capability, for clients that don't declare CAPABILITIES
@@ -43,6 +44,7 @@ _PROBE_METHOD = {
     STATS: 'get_debug_stats',
     SYNC_FEED: 'fetch_sync_changes_page',
     LOGS: 'fetch_logs',
+    VOLUME_ORDER: 'volume_order_status',
 }
 
 
@@ -117,6 +119,10 @@ class UsenetBackend(Protocol):
     def fetch_sync_changes_page(self, page: int, limit: int, since_ts: int = 0, timeout: int = 60): ...
     def fetch_logs(self, lines: int = 1000, level: str = 'all') -> dict: ...
     def share_logs(self) -> str: ...
+    def volume_order_status(self, estimate: bool = False) -> Tuple[Optional[int], Any]: ...
+    def volume_order_run(self, again: bool = False) -> Tuple[Optional[int], Any]: ...
+    def volume_order_stop(self) -> Tuple[Optional[int], Any]: ...
+    def volume_order_action(self, action: str, job_id: str) -> Tuple[Optional[int], Any]: ...
 
 
 class UnsupportedFeaturesMixin:
@@ -217,3 +223,15 @@ class UnsupportedFeaturesMixin:
 
     def share_logs(self):
         raise NotImplementedError('this usenet backend has no log API')
+
+    def volume_order_status(self, estimate=False):
+        return None, None
+
+    def volume_order_run(self, again=False):
+        return None, None
+
+    def volume_order_stop(self):
+        return None, None
+
+    def volume_order_action(self, action, job_id):
+        return None, None

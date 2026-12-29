@@ -45,7 +45,10 @@ IDENTITY_FIELDS = (
     'filled_by_file', 'filled_by_title', 'filled_by_magnet',
     'filled_by_torrent_id', 'location_on_disk',
     'original_path_for_symlink', 'collected_at',
-    'content_source',
+    'content_source', 'content_source_detail',
+    'original_scraped_torrent_title', 'real_debrid_original_title',
+    'debrid_folder_name', 'resolution', 'current_score',
+    'selected_folder', 'selected_folder_is_custom', 'tags',
 )
 
 # Written via COALESCE rather than plain assignment: filled in when NULL,
@@ -67,6 +70,10 @@ def _make_conn():
             filled_by_torrent_id TEXT, location_on_disk TEXT,
             original_path_for_symlink TEXT, collected_at TIMESTAMP,
             original_collected_at TIMESTAMP, content_source TEXT,
+            content_source_detail TEXT, original_scraped_torrent_title TEXT,
+            real_debrid_original_title TEXT, debrid_folder_name TEXT,
+            resolution TEXT, current_score REAL, selected_folder TEXT,
+            selected_folder_is_custom BOOLEAN, tags TEXT,
             magnet_link TEXT, scrape_results TEXT, torrent_name TEXT,
             last_updated TIMESTAMP
         )

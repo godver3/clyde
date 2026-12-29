@@ -19,13 +19,14 @@ import os
 import re
 import time
 from typing import Any, Dict, Iterator, List, Optional, Tuple
+from urllib.parse import quote
 
 import requests
 
 from utilities.settings import get_setting
 from usenet.base import (
     UnsupportedFeaturesMixin, RENAME, TAGS, CLI_IDS, EXACT_REMOVE, QUEUE,
-    REPAIR_API, STATS, SYNC_FEED, LOGS,
+    REPAIR_API, STATS, SYNC_FEED, LOGS, VOLUME_ORDER,
 )
 
 _VIDEO_EXTS = {'.mkv', '.mp4', '.avi', '.mov', '.wmv', '.m4v', '.ts'}
@@ -99,7 +100,8 @@ def _folder(job: dict) -> str:
 
 class BuiltinClient(UnsupportedFeaturesMixin):
     PROVIDER_NAME = "Built-in mount (Usenet)"
-    CAPABILITIES = frozenset({RENAME, TAGS, CLI_IDS, EXACT_REMOVE, QUEUE, REPAIR_API, STATS, SYNC_FEED, LOGS})
+    CAPABILITIES = frozenset({RENAME, TAGS, CLI_IDS, EXACT_REMOVE, QUEUE, REPAIR_API, STATS, SYNC_FEED, LOGS,
+                              VOLUME_ORDER})
 
     def __init__(self):
         up = get_setting('Usenet Provider') or {}
@@ -727,6 +729,24 @@ class BuiltinClient(UnsupportedFeaturesMixin):
             return None
         code, body = self._call('GET', '/find', timeout=5, params={'name': names})
         return body if code == 200 and isinstance(body, dict) and body.get('job_id') else None
+
+    # ---- volume order of old imports (capability VOLUME_ORDER) --------------
+    # cli_mount could join a RAR set's volumes in the wrong order until October
+    # 2026. Each call returns (status, body); the bodies are the same for
+    # cli_mount and the built-in mount.
+
+    def volume_order_status(self, estimate: bool = False):
+        return self._call('GET', '/volume-order', timeout=60, params={'estimate': '1'} if estimate else None)
+
+    def volume_order_run(self, again: bool = False):
+        return self._call('POST', '/volume-order/run', timeout=60, params={'again': '1'} if again else None)
+
+    def volume_order_stop(self):
+        return self._call('POST', '/volume-order/stop')
+
+    def volume_order_action(self, action: str, job_id: str):
+        """action: fix, undo or replace (hand a file with missing data to repair)."""
+        return self._call('POST', f'/volume-order/{action}/{quote(job_id, safe="")}', timeout=60)
 
     # ---- logs (capability LOGS) -------------------------------------------
 
