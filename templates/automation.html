@@ -374,7 +374,7 @@
   }
 
   function volDialog(running) {
-    const left = vol.migrated - vol.checked, swapped = volOf('swapped'), unknown = volOf('unknown'), body = $('volBody');
+    const left = vol.migrated - vol.checked, swapped = volOf('swapped'), missing = volOf('incomplete'), unknown = volOf('unknown'), body = $('volBody');
     const top = $('volDialog').scrollTop, more = body.querySelector('details')?.open;
     let html = `<div class="g-name" id="volTitle">Old cli_mount imports: check for mixed-up parts</div>
       <p>Before October 2026, cli_mount could join the parts of a Usenet file in the wrong order. The video then freezes, jumps or
@@ -392,8 +392,9 @@
         : '<button class="btn" data-vol="again">Check again</button>'}`;
     }
     if (swapped.length > 1) html += `<button class="btn" data-vol="fixall" ${volBusy ? 'disabled' : ''}>Fix all (${swapped.length})</button>`;
+    if (missing.length > 1) html += `<button class="btn" data-vol="replaceall" ${volBusy ? 'disabled' : ''}>Replace all (${missing.length})</button>`;
     html += '<button class="btn" data-vol="close">Close</button></div>';
-    html += volRows([...swapped, ...volOf('incomplete', 'replacing', 'fixed')]);
+    html += volRows([...swapped, ...missing, ...volOf('replacing', 'fixed')]);
     if (unknown.length) html += `<details ${more ? 'open' : ''}><summary>${plural(unknown.length, 'file')} could not be checked</summary>${volRows(unknown)}</details>`;
     body.innerHTML = html;
     $('volDialog').scrollTop = top;
@@ -419,8 +420,10 @@
     if (act === 'close') { $('volDialog').close(); return; }
     if (act === 'again' && !confirm('Check every old import again? It downloads the same amount as the first time.')) return;
     if (act === 'replace' && !confirm('Send this file to repair? Clyde then looks for another release to replace it.')) return;
-    const ids = act === 'fixall' ? [...new Set(volOf('swapped').map(f => f.job_id))] : [b.dataset.id];
-    const verb = act === 'fixall' ? 'fix' : act;
+    const all = { fixall: ['fix', 'swapped'], replaceall: ['replace', 'incomplete'] }[act];
+    if (act === 'replaceall' && !confirm(`Send all ${volOf('incomplete').length} files with a part missing to repair? Clyde then looks for another release of each, and downloads them again.`)) return;
+    const ids = all ? [...new Set(volOf(all[1]).map(f => f.job_id))] : [b.dataset.id];
+    const verb = all ? all[0] : act;
     volBusy = true;
     b.disabled = true;
     const errors = [];
@@ -429,7 +432,7 @@
     else for (const id of ids) errors.push(await volPost(`${verb}/${encodeURIComponent(id)}`));
     volBusy = false;
     const bad = errors.filter(Boolean);
-    if (bad.length) toast(ids.length > 1 ? `${bad.length} of ${ids.length} not fixed: ${bad[0]}` : bad[0], true);
+    if (bad.length) toast(ids.length > 1 ? `${bad.length} of ${ids.length} failed: ${bad[0]}` : bad[0], true);
     await volLoad();
   });
   $('autoAdvanced').addEventListener('change', volRender);
