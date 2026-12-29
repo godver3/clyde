@@ -15,6 +15,7 @@ import (
 	"hash/fnv"
 	"log/slog"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -418,8 +419,30 @@ func (h *sidecarHandle) Release(ctx context.Context) syscall.Errno {
 type file struct {
 	node
 	jobID string
-	entry job.Entry
 	mod   time.Time
+	rev   atomic.Uint64 // content revision the kernel cache was filled from
+
+	mu       sync.Mutex
+	entry    job.Entry
+	entryRev uint64 // content revision entry is from
+}
+
+// current is the entry as it is now: a volume fix can correct its size.
+func (f *file) current() job.Entry {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if rev := f.e.ContentRevision(f.jobID); rev != f.entryRev {
+		if _, res, err := f.e.Store.Get(f.jobID); err == nil && res != nil {
+			f.entryRev = rev
+			for _, en := range res.Entries {
+				if en.Name == f.entry.Name || en.Name == f.entry.RealName {
+					f.entry.Size, f.entry.Pieces = en.Size, en.Pieces
+					break
+				}
+			}
+		}
+	}
+	return f.entry
 }
 
 var _ = (fs.NodeOpener)((*file)(nil))
@@ -428,7 +451,7 @@ var _ = (fs.NodeGetattrer)((*file)(nil))
 
 func (f *file) attr(out *fuse.Attr) {
 	out.Mode = syscall.S_IFREG | 0o444&^f.opt.Umask
-	out.Size = uint64(f.entry.Size)
+	out.Size = uint64(f.current().Size)
 	out.Blocks = (out.Size + 511) / 512
 	out.Blksize = 1 << 20
 	out.Owner = fuse.Owner{Uid: f.opt.UID, Gid: f.opt.GID}
@@ -444,11 +467,16 @@ func (f *file) Open(ctx context.Context, flags uint32) (fs.FileHandle, uint32, s
 	if flags&(syscall.O_WRONLY|syscall.O_RDWR) != 0 {
 		return nil, 0, syscall.EROFS
 	}
-	of, err := openEntry(f.e, f.log, f.jobID, f.entry)
+	of, err := openEntry(f.e, f.log, f.jobID, f.current())
 	if err != nil {
 		return nil, 0, syscall.EIO
 	}
-	// Keep the kernel page cache between opens: content never changes.
+	// Opening without KEEP_CACHE drops the kernel's pages: only needed once
+	// after a volume fix moved the file's bytes.
+	if rev := f.e.ContentRevision(f.jobID); f.rev.Swap(rev) != rev {
+		return &handle{of: of}, 0, 0
+	}
+	// Keep the kernel page cache between opens: content never changes otherwise.
 	return &handle{of: of}, fuse.FOPEN_KEEP_CACHE, 0
 }
 

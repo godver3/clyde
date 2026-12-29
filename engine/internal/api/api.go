@@ -75,6 +75,10 @@ func Handler(e *engine.Engine) http.Handler {
 	mux.HandleFunc("POST /health/run", a.healthRun)
 	mux.HandleFunc("GET /health/run", a.healthRunStatus)
 	mux.HandleFunc("POST /health/stop", a.healthStop)
+	mux.HandleFunc("GET /volume-order", a.volumeStatus)
+	mux.HandleFunc("POST /volume-order/run", a.volumeRun)
+	mux.HandleFunc("POST /volume-order/stop", a.volumeStop)
+	mux.HandleFunc("POST /volume-order/{action}/{id}", a.volumeAction)
 	mux.HandleFunc("GET /jobs/{id}/health", a.healthGet)
 	mux.HandleFunc("POST /jobs/{id}/health", a.healthCheck)
 	mux.HandleFunc("DELETE /jobs/{id}/health", a.healthClear)
@@ -657,6 +661,36 @@ func (a *api) healthRunStatus(w http.ResponseWriter, r *http.Request) {
 
 func (a *api) healthStop(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]bool{"stopped": a.e.StopHealthRun()})
+}
+
+// volumeStatus: ?estimate=1 also works out how much a check would download.
+func (a *api) volumeStatus(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, a.e.VolumeCheckStatus(truthy(r.URL.Query().Get("estimate"))))
+}
+
+func (a *api) volumeRun(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusAccepted, a.e.StartVolumeCheck(truthy(r.URL.Query().Get("again"))))
+}
+
+func (a *api) volumeStop(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]bool{"stopped": a.e.StopVolumeCheck()})
+}
+
+func (a *api) volumeAction(w http.ResponseWriter, r *http.Request) {
+	act, ok := map[string]func(string) error{"fix": a.e.FixVolumes, "undo": a.e.UndoVolumes,
+		"replace": a.e.ReplaceVolumes}[r.PathValue("action")]
+	if !ok {
+		writeErr(w, http.StatusNotFound, errors.New("unknown action"))
+		return
+	}
+	switch err := act(r.PathValue("id")); {
+	case err == nil:
+		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+	case errors.Is(err, engine.ErrVolumeBusy), errors.Is(err, engine.ErrVolumeNotFixed), errors.Is(err, engine.ErrVolumeChanged):
+		writeErr(w, http.StatusConflict, err)
+	default:
+		storeErr(w, err)
+	}
 }
 
 func (a *api) healthGet(w http.ResponseWriter, r *http.Request) {

@@ -64,6 +64,19 @@
 #auto .empty{padding:2rem;text-align:center;color:var(--text2);}
 #auto .toast{position:fixed;bottom:20px;left:50%;transform:translateX(-50%);background:var(--surface2);border:1px solid var(--border2);color:var(--text);padding:8px 14px;border-radius:7px;font-size:12px;z-index:9999;display:none;max-width:90vw;}
 #auto .toast.err{border-color:var(--red);color:var(--red);}
+#auto .vol-card{display:flex;align-items:center;gap:12px;flex-wrap:wrap;background:var(--surface);border:1px solid var(--border);border-left:3px solid var(--blue);border-radius:8px;padding:12px 14px;margin-bottom:1rem;}
+#auto .vol-card>div{flex:1 1 260px;}
+#auto .vol-card.found{border-left-color:var(--yellow);}
+#auto dialog{background:var(--surface);color:var(--text);border:1px solid var(--border2);border-radius:10px;padding:0;width:min(720px,94vw);max-height:86vh;}
+#auto dialog::backdrop{background:#000a;}
+#auto .vol-in{padding:16px 18px;}
+#auto .vol-in p{color:var(--text2);line-height:1.5;margin:8px 0;font-size:12px;}
+#auto .vol-row{display:flex;align-items:center;gap:10px;padding:8px 0;border-top:1px solid var(--border);}
+#auto .vol-row>div{flex:1;min-width:0;overflow-wrap:anywhere;}
+#auto .vol-bar{height:6px;background:var(--border2);border-radius:3px;overflow:hidden;margin:10px 0 6px;}
+#auto .vol-bar i{display:block;height:100%;background:var(--accent);}
+#auto .vol-acts{display:flex;gap:8px;flex-wrap:wrap;margin:12px 0;}
+#auto .vol-in summary{cursor:pointer;color:var(--text2);padding:8px 0;}
 @media (max-width:640px){
   #auto .task{padding-left:14px;}
   #auto .t-status{text-align:left;min-width:0;}
@@ -92,6 +105,9 @@
   <div class="notice" id="autoNotStarted" style="display:none">
     The program is not running. Changes are saved and apply when it starts; Run now needs it running.
   </div>
+
+  <div class="vol-card" id="volCard" style="display:none"></div>
+  <dialog id="volDialog" aria-labelledby="volTitle"><div class="vol-in" id="volBody"></div></dialog>
 
   <div id="autoGroups"><div class="empty">Loading…</div></div>
   <div class="toast" id="autoToast"></div>
@@ -308,6 +324,117 @@
     toast(j.message || (j.status === 'success' ? 'Reset' : 'Reset failed'), j.status !== 'success');
     setTimeout(load, 1500);
   });
+
+  // ---- old Usenet imports whose RAR parts were joined in the wrong order ----
+  let vol = null, volEstimate = null, volBusy = false;
+  const fmtBytes = (n) => n >= 1e9 ? (n / 1e9).toFixed(1) + ' GB' : Math.max(1, Math.round(n / 1e6)) + ' MB';
+  const plural = (n, word) => `${n.toLocaleString()} ${word}${n === 1 ? '' : 's'}`;
+  const volOf = (...s) => (vol.files || []).filter(f => s.includes(f.status));
+
+  async function volLoad(estimate) {
+    try {
+      const j = await (await fetch('/program_operation/api/volume_order' + (estimate ? '?estimate=1' : ''))).json();
+      vol = j.success && j.migrated ? j : null;
+      if (vol && estimate) volEstimate = vol.estimate_bytes;
+    } catch (e) { /* keep what is shown */ }
+    volRender();
+  }
+
+  function volRender() {
+    const card = $('volCard');
+    const running = vol && vol.run.status === 'running';
+    const found = vol ? volOf('swapped', 'incomplete').length : 0;
+    // Checked and nothing left to do: only Advanced still shows it.
+    const show = vol && (state.advanced || running || found || vol.checked < vol.migrated);
+    card.style.display = show ? '' : 'none';
+    if (!vol) { if ($('volDialog').open) $('volDialog').close(); return; }
+    card.classList.toggle('found', !!found);
+    const line = running ? `Checking: ${vol.run.done.toLocaleString()} of ${vol.run.total.toLocaleString()}${vol.run.paused ? ' (waiting while something plays)' : ''}`
+      : found ? `${plural(found, 'file')} need${found === 1 ? 's' : ''} attention`
+      : vol.checked < vol.migrated ? `${plural(vol.migrated - vol.checked, 'import')} not checked yet` : 'All checked';
+    card.innerHTML = `<div><div class="g-name">Old cli_mount imports: check for mixed-up parts</div>
+      <div class="g-desc">Fixes Usenet files that freeze, jump or lose sync at the same spot every time. ${line}.</div></div>
+      <button class="btn" id="volOpen">${running || found ? 'Show' : 'Open'}</button>`;
+    if ($('volDialog').open) volDialog(running);
+  }
+
+  const VOL_TEXT = {
+    swapped: ['Parts in the wrong order', 'fix', 'Fix'],
+    incomplete: ['Part of the file is missing', 'replace', 'Replace'],
+    replacing: ['Sent to repair for a replacement'],
+    fixed: ['Fixed', 'undo', 'Undo'],
+    unknown: ['Could not be checked'],
+  };
+  function volRows(files) {
+    return files.map(f => {
+      const [text, action, label] = VOL_TEXT[f.status] || [f.status];
+      return `<div class="vol-row"><div>${esc(f.file)}<div class="g-desc">${text}${f.reason ? ': ' + esc(f.reason) : ''}</div></div>
+        ${action ? `<button class="btn" data-vol="${action}" data-id="${esc(f.job_id)}" ${volBusy ? 'disabled' : ''}>${label}</button>` : ''}</div>`;
+    }).join('');
+  }
+
+  function volDialog(running) {
+    const left = vol.migrated - vol.checked, swapped = volOf('swapped'), unknown = volOf('unknown'), body = $('volBody');
+    const top = $('volDialog').scrollTop, more = body.querySelector('details')?.open;
+    let html = `<div class="g-name" id="volTitle">Old cli_mount imports: check for mixed-up parts</div>
+      <p>Before October 2026, cli_mount could join the parts of a Usenet file in the wrong order. The video then freezes, jumps or
+      loses sync at the same spot every time, while health checks call it healthy. This check finds those files.
+      Nothing changes until you press Fix, and a fix downloads nothing and can be undone.</p>`;
+    if (running) {
+      html += `<div class="vol-bar"><i style="width:${vol.run.total ? 100 * vol.run.done / vol.run.total : 0}%"></i></div>
+        <p>${vol.run.done.toLocaleString()} of ${plural(vol.run.total, 'import')} checked, ${fmtBytes(vol.run.bytes)} downloaded.
+        ${vol.run.paused ? 'Waiting while something plays.' : ''} You can close this page; it keeps going.</p>
+        <div class="vol-acts"><button class="btn" data-vol="stop">Stop</button>`;
+    } else {
+      html += left ? `<p>${plural(left, 'import')} to check${volEstimate == null ? '' : `, about <b>${fmtBytes(volEstimate)}</b> to download from your Usenet provider`}.
+        This counts against a block account. It waits while something is playing.</p>` : `<p>All ${plural(vol.migrated, 'import')} checked.</p>`;
+      html += `<div class="vol-acts">${left ? `<button class="btn" data-vol="run">${vol.checked ? 'Carry on' : 'Start check'}</button>`
+        : '<button class="btn" data-vol="again">Check again</button>'}`;
+    }
+    if (swapped.length > 1) html += `<button class="btn" data-vol="fixall" ${volBusy ? 'disabled' : ''}>Fix all (${swapped.length})</button>`;
+    html += '<button class="btn" data-vol="close">Close</button></div>';
+    html += volRows([...swapped, ...volOf('incomplete', 'replacing', 'fixed')]);
+    if (unknown.length) html += `<details ${more ? 'open' : ''}><summary>${plural(unknown.length, 'file')} could not be checked</summary>${volRows(unknown)}</details>`;
+    body.innerHTML = html;
+    $('volDialog').scrollTop = top;
+  }
+
+  async function volPost(path) {
+    try {
+      const j = await (await fetch('/program_operation/api/volume_order/' + path, { method: 'POST' })).json();
+      return j.success ? '' : (j.error || 'It did not work');
+    } catch (e) { return 'Clyde is not answering'; }
+  }
+
+  $('volCard').addEventListener('click', (ev) => {
+    if (!ev.target.closest('#volOpen')) return;
+    $('volDialog').showModal();
+    volRender();
+    if (volEstimate == null) volLoad(true);
+  });
+  $('volDialog').addEventListener('click', async (ev) => {
+    const b = ev.target.closest('[data-vol]');
+    if (!b || volBusy) return;
+    const act = b.dataset.vol;
+    if (act === 'close') { $('volDialog').close(); return; }
+    if (act === 'again' && !confirm('Check every old import again? It downloads the same amount as the first time.')) return;
+    if (act === 'replace' && !confirm('Send this file to repair? Clyde then looks for another release to replace it.')) return;
+    const ids = act === 'fixall' ? [...new Set(volOf('swapped').map(f => f.job_id))] : [b.dataset.id];
+    const verb = act === 'fixall' ? 'fix' : act;
+    volBusy = true;
+    b.disabled = true;
+    const errors = [];
+    if (verb === 'run' || verb === 'stop') errors.push(await volPost(verb));
+    else if (verb === 'again') errors.push(await volPost('run?again=1'));
+    else for (const id of ids) errors.push(await volPost(`${verb}/${encodeURIComponent(id)}`));
+    volBusy = false;
+    const bad = errors.filter(Boolean);
+    if (bad.length) toast(ids.length > 1 ? `${bad.length} of ${ids.length} not fixed: ${bad[0]}` : bad[0], true);
+    await volLoad();
+  });
+  $('autoAdvanced').addEventListener('change', volRender);
+  setInterval(() => { if (!document.hidden && !volBusy && (vol || $('volDialog').open)) volLoad(); }, 3000);
+  volLoad();
 
   // Refresh every 5s while visible; keep interval inputs stable while typing.
   setInterval(() => {
