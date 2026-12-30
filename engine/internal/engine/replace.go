@@ -7,6 +7,7 @@ import (
 	"io"
 	"os/exec"
 	"path"
+	"slices"
 	"strings"
 
 	"github.com/godver3/cli_debrid/engine/internal/health"
@@ -206,12 +207,31 @@ func (e *Engine) AckReplacement(req AckRequest) (AckResult, error) {
 	if id, ok := j.CLIIDs[req.FileName]; ok && id != 0 && id != req.CliDebridID {
 		return AckResult{}, &ReplacementError{"stale_target", "mounted registration changed"}
 	}
-	j, err = e.Store.Update(req.InfoHash, func(j *store.Job) {
-		j.Hidden = append(j.Hidden, req.FileName)
+	gone, err := e.hideFile(req.InfoHash, req.FileName, false)
+	if err != nil {
+		return AckResult{}, err
+	}
+	return AckResult{Status: "removed", EntryDeleted: gone}, nil
+}
+
+// hideFile takes one file off the mount and clears its broken record. A job
+// with no visible file left is deleted, and gone is true.
+//
+// removed: someone deleted the file from the mount. A debrid job with such
+// files stays even with nothing left to show: its torrent is still on the account, and
+// the account sync would add a deleted job again.
+func (e *Engine) hideFile(id, name string, removed bool) (gone bool, err error) {
+	j, err := e.Store.Update(id, func(j *store.Job) {
+		if !contains(j.Hidden, name) {
+			j.Hidden = append(j.Hidden[:len(j.Hidden):len(j.Hidden)], name)
+		}
+		if removed && !contains(j.Removed, name) {
+			j.Removed = append(j.Removed[:len(j.Removed):len(j.Removed)], name)
+		}
 		if j.Health != nil {
 			keep := j.Health.Broken[:0:0]
 			for _, b := range j.Health.Broken {
-				if b.Name != req.FileName {
+				if b.Name != name {
 					keep = append(keep, b)
 				}
 			}
@@ -224,16 +244,72 @@ func (e *Engine) AckReplacement(req AckRequest) (AckResult, error) {
 		}
 	})
 	if err != nil {
-		return AckResult{}, err
+		return false, err
 	}
 	e.rebuildTree()
-	if _, ok := e.folderOf(req.InfoHash); !ok {
-		if err := e.Delete(req.InfoHash); err != nil && !errors.Is(err, store.ErrNotFound) {
-			return AckResult{}, err
-		}
-		return AckResult{Status: "removed", EntryDeleted: true}, nil
+	if _, ok := e.folderOf(id); ok || (len(j.Removed) > 0 && j.Protocol == ProtocolDebrid) {
+		return false, nil
 	}
-	return AckResult{Status: "removed"}, nil
+	if err := e.Delete(id); err != nil && !errors.Is(err, store.ErrNotFound) {
+		return false, err
+	}
+	return true, nil
+}
+
+// ErrDeleteOff: the mount doesn't take deletes of streamed files.
+var ErrDeleteOff = errors.New("engine: files can't be deleted from this mount")
+
+// RemoveFile deletes one streamed file from the mount. The other files of
+// its job stay, and so does the torrent on the debrid account.
+func (e *Engine) RemoveFile(id string, en job.Entry) error {
+	if !e.cfg.AllowDelete {
+		return ErrDeleteOff
+	}
+	name := en.Name
+	if en.RealName != "" {
+		name = en.RealName // Hidden holds names from before the extras rename
+	}
+	gone, err := e.hideFile(id, name, true)
+	if err != nil {
+		return err
+	}
+	e.log.Info("file deleted from the mount", "job", id, "file", name, "job_deleted", gone)
+	return nil
+}
+
+// RestoreFiles puts files deleted with RemoveFile back on the mount, because
+// cli_debrid picked them again. Files hidden by a repair stay hidden.
+func (e *Engine) RestoreFiles(id string, names []string) (int, error) {
+	j, _, err := e.Store.Get(id)
+	if err != nil {
+		return 0, err
+	}
+	back := func(name string) bool {
+		return contains(j.Removed, name) && slices.ContainsFunc(names, func(n string) bool { return strings.EqualFold(n, name) })
+	}
+	if !slices.ContainsFunc(j.Removed, back) {
+		return 0, nil
+	}
+	n := 0
+	_, err = e.Store.Update(id, func(s *store.Job) {
+		drop := func(list []string) (keep []string) {
+			for _, x := range list {
+				if !back(x) {
+					keep = append(keep, x)
+				}
+			}
+			return keep
+		}
+		was := len(s.Removed)
+		s.Hidden, s.Removed = drop(s.Hidden), drop(s.Removed)
+		n = was - len(s.Removed)
+	})
+	if err != nil {
+		return 0, err
+	}
+	e.rebuildTree()
+	e.log.Info("deleted files are back on the mount", "job", id, "files", n)
+	return n, nil
 }
 
 // folderOf returns a job's folder in the tree.

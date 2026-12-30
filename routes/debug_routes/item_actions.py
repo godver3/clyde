@@ -11,7 +11,7 @@ from routes.notifications import send_notifications
 from datetime import timedelta
 from database.database_writing import CLEAR_RELEASE_SQL
 from utilities.plex_removal_cache import cache_plex_removal
-from utilities.deletion_manager import is_on_debrid_mount
+from utilities.deletion_manager import builtin_mount_file, is_on_debrid_mount
 from ._common import debug_bp
 
 @debug_bp.route('/rescrape_item', methods=['POST'])
@@ -44,12 +44,14 @@ def rescrape_item():
         
         # Handle file deletion based on management type
         if file_management == 'Plex' and (item['state'] == 'Collected' or item['state'] == 'Upgrading'):
-            if mounted_location and item.get('location_on_disk'):
+            mount_file = builtin_mount_file(item.get('location_on_disk'))
+            if (mounted_location or mount_file) and item.get('location_on_disk'):
                 if not limited_env:
                     try:
-                        if os.path.exists(item['location_on_disk']):
-                            os.remove(item['location_on_disk'])
-                            logging.info(f"Rescrape: Deleted file {item['location_on_disk']} for item {item_id} (Direct Mount).")
+                        file_to_remove = mount_file or item['location_on_disk']
+                        if os.path.exists(file_to_remove):
+                            os.remove(file_to_remove)
+                            logging.info(f"Rescrape: Deleted file {file_to_remove} for item {item_id} (Direct Mount).")
                     except Exception as e:
                         logging.error(f"Error deleting file at {item['location_on_disk']}: {str(e)}")
                 else:

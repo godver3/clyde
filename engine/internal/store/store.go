@@ -64,6 +64,9 @@ type Job struct {
 	// Hidden lists entry names removed by repair cleanup: the rest of the
 	// job (other episodes of a pack) stays visible.
 	Hidden []string `json:"hidden,omitempty"`
+	// Removed lists the hidden entries someone deleted from the mount (also
+	// in Hidden). They come back when cli_debrid wants the file again.
+	Removed []string `json:"removed,omitempty"`
 	// Folder is the job's folder name on the mount once it was given one
 	// ("Name" or "Name (2)" when another job had the name first), and
 	// FolderBase the Name it was made from. Kept so a folder never changes

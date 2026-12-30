@@ -1776,6 +1776,11 @@ class CheckingQueue:
                 logging.debug(f"Torrent {torrent_id} - Current progress: {current_progress}%, Last progress: {last_progress}%, Time since last check: {current_time - last_check}s")
                 
                 if int(current_progress) == 100:
+                    # A file deleted from the built-in mount earlier and picked again now
+                    from utilities import mount_debrid
+                    mount_debrid.restore_files(
+                        torrent_id, [i.get('filled_by_file') for i in current_items_for_torrent], get_setting)
+
                     # --- NZB: resolve actual folder/file names from cli_mount before symlink/Plex checks ---
                     if str(torrent_id).startswith('nzb:'):
                         # Guard: if no filled_by_file on any item in this group, we have nothing

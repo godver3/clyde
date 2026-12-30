@@ -329,6 +329,9 @@ def build_config(settings: dict) -> dict:
         'debrid_proxy': str(bm.get('debrid_proxy') or '').strip(),
         'log_level': 'debug' if bm.get('debug_logging') else 'info',
         'allowed_extensions': allowed_extensions(bm),
+        # Plex mode: the mount is the library, so a delete in the media server or
+        # in Clyde removes the file from it. Symlinked mode deletes the symlink.
+        'allow_delete': (settings.get('File Management') or {}).get('file_collection_management') == 'Plex',
         'deobfuscate_mode': {'season_ep': 'season_ep', 'index': 'index'}.get(str(bm.get('deobfuscate_mode', 'season_ep') or '').strip(), ''),
         'virtual_folders': virtual_folders(bm),
         'plex_protection': bool(bm.get('plex_playback_protection', True)) and reserve_pct > 0,

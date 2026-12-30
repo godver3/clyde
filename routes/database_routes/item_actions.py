@@ -9,7 +9,7 @@ from utilities.settings import get_setting
 from ..models import admin_required, non_requester_required
 from utilities.plex_functions import remove_file_from_plex, scan_and_empty_plex_trash
 from database.database_reading import get_media_item_by_id
-from utilities.deletion_manager import is_on_debrid_mount
+from utilities.deletion_manager import builtin_mount_file, is_on_debrid_mount
 import os
 from datetime import datetime
 from time import sleep
@@ -304,12 +304,14 @@ def delete_item():
             limited_env = is_limited_environment()
             
             if file_management == 'Plex':
-                if mounted_location and item.get('location_on_disk'):
+                mount_file = builtin_mount_file(item.get('location_on_disk'))
+                if (mounted_location or mount_file) and item.get('location_on_disk'):
                     if not limited_env:
                         try:
-                            if os.path.exists(item['location_on_disk']):
-                                os.remove(item['location_on_disk'])
-                                logging.info(f"Delete item: Removed file from disk {item['location_on_disk']} (Direct Mount).")
+                            file_to_remove = mount_file or item['location_on_disk']
+                            if os.path.exists(file_to_remove):
+                                os.remove(file_to_remove)
+                                logging.info(f"Delete item: Removed file from disk {file_to_remove} (Direct Mount).")
                         except Exception as e:
                             logging.error(f"Error deleting file at {item['location_on_disk']}: {str(e)}")
                     else:

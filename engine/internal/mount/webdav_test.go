@@ -19,10 +19,17 @@ import (
 
 func readyEngine(t *testing.T, data []byte) (*engine.Engine, string) {
 	t.Helper()
+	return readyEngineWith(t, data, func(*engine.Config) {})
+}
+
+func readyEngineWith(t *testing.T, data []byte, tweak func(*engine.Config)) (*engine.Engine, string) {
+	t.Helper()
 	s := nntptest.Start(t)
 	host, port := s.Addr()
-	e, err := engine.New(engine.Config{DataDir: t.TempDir(), MountPath: "unused",
-		Providers: []nntp.Provider{{Name: "t", Host: host, Port: port, MaxConns: 4, Timeout: 5 * time.Second}}}, nil)
+	cfg := engine.Config{DataDir: t.TempDir(), MountPath: "unused",
+		Providers: []nntp.Provider{{Name: "t", Host: host, Port: port, MaxConns: 4, Timeout: 5 * time.Second}}}
+	tweak(&cfg)
+	e, err := engine.New(cfg, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
