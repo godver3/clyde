@@ -502,6 +502,7 @@ document.addEventListener('DOMContentLoaded', function() {
     
             // Set up modified input
             modifiedInput.id = `scraping-${version}-${key}`;
+            modifiedInput.dataset.key = key;
             modifiedInput.name = `Scraping.versions.${version}.${key}`;
             modifiedInput.className = 'settings-input';
     
@@ -928,10 +929,15 @@ document.addEventListener('DOMContentLoaded', function() {
         const select = document.createElement('select');
         select.className = isOriginal ? 'filter-source original-input' : 'filter-source';
         select.disabled = isOriginal;
-        ['both', 'nzb', 'debrid'].forEach(opt => {
+        const sourceOpts = [['both', 'Both'], ['nzb', 'Nzb'], ['debrid', 'Debrid (all)']];
+        (window.CLYDE_DEBRID_FILTER_PROVIDERS || []).forEach(p => {
+            sourceOpts.push([`debrid:${p.key}`, `${p.name} only${p.adds ? '' : ' (streaming only)'}`]);
+        });
+        if (source && !sourceOpts.some(o => o[0] === source)) sourceOpts.push([source, `${source} (not configured)`]);
+        sourceOpts.forEach(([opt, label]) => {
             const o = document.createElement('option');
             o.value = opt;
-            o.textContent = opt.charAt(0).toUpperCase() + opt.slice(1);
+            o.textContent = label;
             if (opt === source) o.selected = true;
             select.appendChild(o);
         });
@@ -1011,7 +1017,8 @@ document.addEventListener('DOMContentLoaded', function() {
     function getModifiedVersionSettings() {
         const settings = {};
         document.querySelectorAll('#modifiedSettings .settings-input').forEach(input => {
-            const settingKey = input.id.split('-')[2];
+            // The key is everything after 'scraping-<version>-'; version names may contain '-'.
+            const settingKey = input.dataset.key || input.id.split('-').slice(2).join('-');
             if (input.type === 'checkbox') {
                 settings[settingKey] = input.checked;
             } else if (input.type === 'select-one') {
@@ -1419,7 +1426,7 @@ document.addEventListener('DOMContentLoaded', function() {
                 'content_type_score', 'language_code_penalty', 'foreign_language_penalty',
                 'extra_audio_bonus', 'audio_description_penalty',
                 'is_multi_pack',
-                'num_items', 'scraper_priority_score', 'version_scraper_priority_score',
+                'num_items', 'version_scraper_priority_score',
                 // preferred_filter_score sits just above its breakdown
                 'preferred_filter_score',
                 // Wide items (objects) at the bottom

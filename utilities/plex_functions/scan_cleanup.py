@@ -1,6 +1,7 @@
 """Post-scan cleanup of replaced/dead Plex versions and Plex trash."""
 
 from utilities.settings import get_setting
+import json
 import threading
 import time
 import plexapi.server
@@ -30,6 +31,158 @@ def _file_management_plex():
         return None
     return plexapi.server.PlexServer(plex_url, plex_token, timeout=30)
 
+WHOLE_SCAN_EVERY = 3600  # a full library scan at most once an hour per library
+FILE_MIN_AGE = 6 * 3600  # verification: a file gets only folder scans for its first hours
+FILE_SCAN_MEMORY = 30 * 86400  # how long a file that already had its full scan is remembered
+_whole_scans = {}  # section key -> when Clyde last asked for a full scan of it
+_scanned_files = {}  # file path -> when a full scan was asked for because of it
+_scan_state_lock = threading.Lock()
+_scan_state_loaded = False
+
+
+def _scan_state_path():
+    return os.path.join(os.environ.get('USER_DB_CONTENT', '/user/db_content'), 'plex_full_scans.json')
+
+
+def _load_scan_state():
+    """Read the saved limits once. bugas: the limits lived only in memory, so every restart let the first
+    verification run ask for full scans of Movies and Shows again a few minutes later."""
+    global _scan_state_loaded
+    if _scan_state_loaded:
+        return
+    _scan_state_loaded = True
+    try:
+        with open(_scan_state_path()) as f:
+            data = json.load(f)
+        now = time.time()
+        for key, at in (data.get('sections') or {}).items():
+            _whole_scans.setdefault(str(key), float(at))
+        for path, at in (data.get('files') or {}).items():
+            if now - float(at) < FILE_SCAN_MEMORY:
+                _scanned_files.setdefault(path, float(at))
+    except FileNotFoundError:
+        pass
+    except Exception as e:
+        logger.debug(f"[PLEX_FULL_SCAN] Could not read {_scan_state_path()}: {e}")
+
+
+def _save_scan_state():
+    now = time.time()
+    for path in [p for p, at in _scanned_files.items() if now - at >= FILE_SCAN_MEMORY]:
+        del _scanned_files[path]
+    path = _scan_state_path()
+    try:
+        tmp = path + '.tmp'
+        with open(tmp, 'w') as f:
+            json.dump({'sections': _whole_scans, 'files': _scanned_files}, f)
+        os.replace(tmp, path)
+    except Exception as e:
+        logger.debug(f"[PLEX_FULL_SCAN] Could not save {path}: {e}")
+
+
+def _plex_still_on_it(directory, check_busy=True):
+    """Why a missing file doesn't mean Plex ignored its folder scan, or '' when it does.
+
+    bugas: a folder held while Plex scanned for half an hour was followed by a full scan, and most of the files
+    that "failed" then turned up on their own; a Replace asked for one while its folder scan was still queued.
+    """
+    from . import scan_recheck
+    if scan_recheck.is_following(directory):
+        return 'its folder scan is still waiting on Plex'
+    if not check_busy:
+        return ''
+    busy = scan_recheck.plex_busy()
+    if busy is None:
+        return "Plex didn't answer /activities"
+    if busy:
+        return 'Plex is scanning a library right now'
+    return ''
+
+
+def _wait_until_plex_done(directory, timeout, interval=10):
+    """Wait until Plex is idle and directory's folder scan is no longer followed. True if it got there in time."""
+    deadline = time.time() + timeout
+    while _plex_still_on_it(directory):
+        if time.time() >= deadline:
+            return False
+        time.sleep(interval)
+    return True
+
+
+def _scan_whole_section(plex, path, check_busy=True):
+    """(library title, whether a full scan was sent). Title '' when no library holds path, or not Symlinked/Local.
+    check_busy=False: the caller already found Plex idle (verification looks once, before its own folder scans
+    make Plex busy)."""
+    if get_setting('File Management', 'file_collection_management') != 'Symlinked/Local':
+        return '', False
+    path = os.path.abspath(os.path.normpath(path))
+    for section in plex.library.sections():
+        locations = [os.path.abspath(os.path.normpath(loc)) for loc in (getattr(section, 'locations', None) or [])]
+        if not any((path + '/').startswith(loc.rstrip('/') + '/') for loc in locations):
+            continue
+        key = str(section.key)
+        with _scan_state_lock:
+            _load_scan_state()
+            recent = time.time() - _whole_scans.get(key, float('-inf')) < WHOLE_SCAN_EVERY
+        if recent:
+            logger.info(f"[PLEX_FULL_SCAN] {section.title} was fully scanned under an hour ago; not again for {path}")
+            return section.title, False
+        waiting = _plex_still_on_it(path, check_busy)
+        if waiting:
+            logger.info(f"[PLEX_FULL_SCAN] No full scan of {section.title} for {path}: {waiting}")
+            return '', False
+        with _scan_state_lock:
+            if time.time() - _whole_scans.get(key, float('-inf')) < WHOLE_SCAN_EVERY:
+                return section.title, False  # another caller took the slot meanwhile
+            _whole_scans[key] = time.time()
+            _save_scan_state()
+        try:
+            section.update()  # no path: the whole library
+            logger.info(f"[PLEX_FULL_SCAN] Plex ignored the folder scan of {path}; asked for a full scan of {section.title}")
+        except Exception as e:
+            logger.warning(f"[PLEX_FULL_SCAN] Full scan of {section.title} failed: {e}")
+        return section.title, True
+    return '', False
+
+
+def scan_whole_section(plex, path):
+    """Ask Plex for a full scan of the library that holds path. Returns the library's title, '' when none (or not
+    Symlinked/Local mode).
+
+    Plex sometimes ignores a folder scan: a Replace of Clayface (Symlinked/Local) got 11 folder scans over 16 hours
+    and stayed missing, while "Scan Library Files" found it at once. Only in Symlinked/Local mode: there a library
+    holds links. In Plex (Direct Mount) mode it would walk the whole mount. At most once an hour per library, and
+    that limit is kept across restarts.
+    """
+    return _scan_whole_section(plex, path)[0]
+
+
+def scan_whole_section_once_for_file(plex, file_path, check_busy=True):
+    """scan_whole_section for a file Plex verification keeps missing, but only once per file. A file Plex never
+    takes (a wrong match, a bad file) otherwise asked for a full scan on each of its 10 checks (bugas: "Netflix
+    Volume 3", Ren Faire). Returns the library's title when a full scan covers the file (sent now, or one under an
+    hour old), so the caller skips the folder scan; '' when the file already had its full scan, was linked under
+    FILE_MIN_AGE ago, Plex is busy, no library holds it, or not Symlinked/Local: the caller then sends the usual
+    folder scan."""
+    file_path = os.path.abspath(os.path.normpath(file_path))
+    with _scan_state_lock:
+        _load_scan_state()
+        if file_path in _scanned_files:
+            return ''
+    try:
+        age = time.time() - os.lstat(file_path).st_mtime
+    except OSError:
+        age = FILE_MIN_AGE
+    if age < FILE_MIN_AGE:
+        return ''  # still new: folder scans (followed by scan_recheck) get their chance first
+    title, scanned = _scan_whole_section(plex, os.path.dirname(file_path), check_busy)
+    if scanned:
+        with _scan_state_lock:
+            _scanned_files[file_path] = time.time()
+            _save_scan_state()
+    return title
+
+
 def _wait_for_plex_file(plex, item_title, item_path, episode_title, timeout, interval):
     """Poll until Plex has item_path under item_title; returns (owner, media) or (None, None)."""
     deadline = time.time() + timeout
@@ -55,8 +208,11 @@ def remove_replaced_plex_media_after_scan(item_title, new_path, old_paths, episo
     keeps its addedAt and watch state. Removing it explicitly also matters when Plex's
     "empty trash automatically" is off, which would otherwise leave it as an unavailable version.
 
-    On timeout the old versions are removed anyway (the previous behaviour), so a stalled scan
-    can't leave dead versions behind.
+    On timeout nothing is removed. The old version may be the item's only one in Plex, and
+    removing it then deleted the whole item until Plex got round to the new file (or for good
+    if that scan never came), so a Plex "Report Issue" replacement could leave users with no
+    file at all. The worst case now is an unavailable old version, which Plex's next trash
+    emptying clears.
     """
     try:
         plex = _file_management_plex()
@@ -65,11 +221,21 @@ def remove_replaced_plex_media_after_scan(item_title, new_path, old_paths, episo
             return False
 
         owner, _ = _wait_for_plex_file(plex, item_title, new_path, episode_title, timeout, interval)
-        if owner is not None:
-            logger.info(f"[REPLACE_PLEX] Plex picked up {os.path.basename(new_path)}; removing replaced version(s) of {item_title}")
-        else:
+        folder = os.path.dirname(new_path)
+        if owner is None and _plex_still_on_it(folder):
+            # Plex is busy or its folder scan is still held: it queues that scan, so wait for it, then look again.
+            from .scan_recheck import MAX_AGE
+            logger.info(f"[REPLACE_PLEX] Waiting for Plex to finish before looking for {os.path.basename(new_path)} again")
+            if _wait_until_plex_done(folder, MAX_AGE, interval):
+                owner, _ = _wait_for_plex_file(plex, item_title, new_path, episode_title, timeout, interval)
+        if owner is None and scan_whole_section(plex, folder):
+            # The folder scan was ignored: a full scan of the library, then one more wait.
+            owner, _ = _wait_for_plex_file(plex, item_title, new_path, episode_title, timeout, interval)
+        if owner is None:
             logger.warning(f"[REPLACE_PLEX] Plex hadn't picked up {os.path.basename(new_path)} after {timeout}s; "
-                           f"removing replaced version(s) of {item_title} anyway")
+                           f"leaving the replaced version(s) of {item_title} in Plex so the item isn't removed")
+            return False
+        logger.info(f"[REPLACE_PLEX] Plex picked up {os.path.basename(new_path)}; removing replaced version(s) of {item_title}")
 
         removed = True
         for old_path in old_paths:

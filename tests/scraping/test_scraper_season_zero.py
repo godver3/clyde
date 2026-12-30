@@ -300,14 +300,14 @@ class RunScrapeSeasonZeroTests(unittest.TestCase):
     def test_run_scrape_keeps_season_zero_and_movie_none(self):
         calls = []
 
-        def fake_scrape(imdb_id, tmdb_id, title, year, media_type, version, season, episode, multi, genres, skip_cache):
+        def fake_scrape(imdb_id, tmdb_id, title, year, media_type, version, season, episode, multi, genres, skip_cache, version_settings_override=None):
             calls.append((media_type, season, episode))
             return ([], [])
 
         cfg = {'Scraping': {'versions': {'1080p': {}}}}
         with mock.patch.object(self.tester_mod, 'scrape', side_effect=fake_scrape), \
              mock.patch.object(self.tester_mod, 'load_config', return_value=cfg), \
-             mock.patch.object(self.tester_mod, 'save_config'):
+             mock.patch('utilities.settings.save_config'):
             ep_body = {
                 'title': 'Show', 'year': 2008, 'movie_or_episode': 'episode',
                 'version': '1080p', 'season': 0, 'episode': 0, 'skip_cache_check': True,

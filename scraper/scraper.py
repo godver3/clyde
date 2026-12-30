@@ -90,8 +90,15 @@ def convert_anime_episode_format(season: int, episode: int, season_episode_count
 from utilities.anime_detection import original_language as _original_language
 
 
-def scrape(imdb_id: str, tmdb_id: str, title: str, year: int, content_type: str, version: str, season: int = None, episode: int = None, multi: bool = False, genres: List[str] = None, skip_cache_check: bool = False, check_pack_wantedness: bool = False) -> Tuple[List[Dict[str, Any]], Optional[List[Dict[str, Any]]]]:
-    from metadata.metadata import get_media_country_code
+def scrape(imdb_id: str, tmdb_id: str, title: str, year: int, content_type: str, version: str, season: int = None, episode: int = None, multi: bool = False, genres: List[str] = None, skip_cache_check: bool = False, check_pack_wantedness: bool = False, version_settings_override: Optional[Dict[str, Any]] = None) -> Tuple[List[Dict[str, Any]], Optional[List[Dict[str, Any]]]]:
+    from metadata.metadata import conflicting_tmdb_movie_id, get_media_country_code, get_tmdb_metadata
+    from scraper.functions.file_processing import batch_parse_torrent_info, get_media_info_for_bitrate
+    from scraper.functions.filter_results import filter_results
+    from scraper.functions.rank_results import rank_result_key
+    from scraper.functions.similarity_checks import provider_title_search_key
+    # All-digit titles (24, 1408, 1917) can come from metadata as ints; the
+    # alias and search code below needs text (24 crashed at title.lower()).
+    title = str(title) if title is not None else ''
     logging.info(f"Scraping with parameters: imdb_id={imdb_id}, tmdb_id={tmdb_id}, title={title}, year={year}, content_type={content_type}, version={version}, season={season}, episode={episode}, multi={multi}, genres={genres}, skip_cache_check={skip_cache_check}, check_pack_wantedness={check_pack_wantedness}")
     logging.debug(f"[scrape_main] Initializing for '{title}' ({year}).")
 
@@ -132,6 +139,7 @@ def scrape(imdb_id: str, tmdb_id: str, title: str, year: int, content_type: str,
         preferred_language = None
         translated_title = None
         media_country_code = None # Initialize
+        battery_title = None
 
         # Handle "No Version" case
         if version == "No Version":
@@ -139,13 +147,44 @@ def scrape(imdb_id: str, tmdb_id: str, title: str, year: int, content_type: str,
             
         # Get media country code - needed regardless of alias usage
         try:
-            media_country_code = get_media_country_code(imdb_id, 'movie' if content_type.lower() == 'movie' else 'tv')
+            if content_type.lower() == 'movie' and imdb_id:
+                movie_metadata, _ = direct_api.get_movie_metadata(imdb_id)
+                movie_metadata = movie_metadata or {}
+                media_country_code = (movie_metadata.get('country') or '').lower() or None
+                # Numeric titles (1408, 1917, 2012) can come back as ints.
+                battery_title = movie_metadata.get('title')
+                battery_title = str(battery_title) if battery_title is not None else None
+            else:
+                media_country_code = get_media_country_code(imdb_id, 'movie' if content_type.lower() == 'movie' else 'tv')
             logging.info(f"Media country code: {media_country_code}")
         except Exception as country_err:
             logging.error(f"Error getting media country code for {imdb_id}: {country_err}", exc_info=True)
 
         # Check if alias usage is disabled
         aliases_disabled = os.path.exists(os.path.join(os.path.dirname(__file__), '.alias_disabled'))
+        metadata_aliases = []
+        tmdb_title = None
+        excluded_movie_alias = None
+        excluded_alias_key = None
+        if content_type.lower() == 'movie' and tmdb_id and (not aliases_disabled or battery_title):
+            tmdb_metadata = get_tmdb_metadata(str(tmdb_id), 'movie') or {}
+            tmdb_title = tmdb_metadata.get('title')
+            tmdb_title = str(tmdb_title) if tmdb_title is not None else None
+            conflicting_id = conflicting_tmdb_movie_id(tmdb_id, tmdb_title, battery_title,
+                                                       tmdb_metadata.get('year') or year)
+            if conflicting_id:
+                excluded_movie_alias = battery_title
+                excluded_alias_key = provider_title_search_key(battery_title, year)
+                if title != tmdb_title and provider_title_search_key(title, year) == excluded_alias_key:
+                    logging.info("Using TMDB title '%s' for movie %s because provider title '%s' also identifies TMDB movie %s",
+                                 tmdb_title, tmdb_id, title, conflicting_id)
+                    title = tmdb_title
+
+        def is_excluded_alias(alias):
+            return excluded_alias_key is not None and provider_title_search_key(alias, year) == excluded_alias_key
+
+        ranking_title = title
+        item_aliases = {}
         if aliases_disabled:
             logging.info("Alias usage is temporarily disabled")
             preferred_alias = None
@@ -157,7 +196,6 @@ def scrape(imdb_id: str, tmdb_id: str, title: str, year: int, content_type: str,
                 logging.info(f"Found preferred alias: {preferred_alias}")
 
             # Get all available aliases
-            item_aliases = {}
             if content_type.lower() == 'movie':
                 item_aliases, _ = direct_api.get_movie_aliases(imdb_id)
             else:
@@ -170,6 +208,17 @@ def scrape(imdb_id: str, tmdb_id: str, title: str, year: int, content_type: str,
                 matching_aliases = [alias for alias in item_aliases[media_country_code] if alias.lower() != title.lower()]
                 matching_aliases = list(dict.fromkeys(matching_aliases))
                 logging.info(f"Found {len(matching_aliases)} matching aliases: {matching_aliases}")
+
+            if content_type.lower() == 'movie' and tmdb_id:
+                seen_titles = {title.casefold()}
+                for provider_title in (tmdb_title, battery_title):
+                    if provider_title and provider_title.casefold() not in seen_titles and not is_excluded_alias(provider_title):
+                        metadata_aliases.append(provider_title)
+                        seen_titles.add(provider_title.casefold())
+                # Older rows may still carry the battery title. Give the TMDB
+                # match the same similarity score it would get on a fresh add.
+                if tmdb_title and battery_title and not excluded_movie_alias and title.casefold() == battery_title.casefold():
+                    ranking_title = tmdb_title
 
         # Initialize anime-specific variables
         genres = filter_genres(genres)
@@ -214,7 +263,8 @@ def scrape(imdb_id: str, tmdb_id: str, title: str, year: int, content_type: str,
                 if show_metadata:
                     # Store airs data if available
                     airs_data = show_metadata.get('airs')
-                    xem_mapping_list = show_metadata.get('xem_mapping')
+                    # [] = XEM has no map for the show (older entries stored {}): none either way
+                    xem_mapping_list = show_metadata.get('xem_mapping') or None
                     if xem_mapping_list and show_episode_order(imdb_id):
                         # XEM maps TVDB aired-order numbers; the show uses another order
                         logging.info(f"Ignoring XEM mapping for {title}: the show uses episode order {show_episode_order(imdb_id)}")
@@ -434,7 +484,7 @@ def scrape(imdb_id: str, tmdb_id: str, title: str, year: int, content_type: str,
                             try:
                                 # Iterate through Trakt seasons in order (ensure keys are integers for sorting)
                                 # Keys are already integers, directly sort them
-                                sorted_trakt_seasons = sorted(k for k in trakt_seasons_data.keys() if isinstance(k, int))
+                                sorted_trakt_seasons = sorted(k for k in trakt_seasons_data.keys() if isinstance(k, int) and k > 0)
                                 for s_num in sorted_trakt_seasons:
                                     # Access using integer key s_num
                                     if s_num < season:
@@ -634,6 +684,13 @@ def scrape(imdb_id: str, tmdb_id: str, title: str, year: int, content_type: str,
                                 episode_formats[f"orig_{key}"] = value
                     
                     logging.info(f"Final episode formats: {episode_formats}")
+
+                # The absolute number is the episode's own. Worked out from the scene S/E it
+                # was another episode's (Fairy Tail S05E39 = scene S2E39: 214, not 48 + 39 = 87).
+                if calc_absolute_episode is not None:
+                    episode_formats['absolute'] = str(calc_absolute_episode)
+                    if 'combined' in episode_formats:
+                        episode_formats['combined'] = f"S{season:02d}E{calc_absolute_episode}"
             # --- END REGENERATE ANIME EPISODE FORMATS ---
         else:
             # --- START ADDED LOGGING ---
@@ -651,7 +708,9 @@ def scrape(imdb_id: str, tmdb_id: str, title: str, year: int, content_type: str,
                             episode_in_xem = True
                             break
                 
-                if isinstance(xem_mapping_list, list) and not episode_in_xem:
+                # Only a season 1 number can be an absolute one: S20E05 missing from a map
+                # that stops at season 19 isn't episode 5.
+                if isinstance(xem_mapping_list, list) and not episode_in_xem and original_season == 1:
                     logging.info(f"Episode S{original_season}E{original_episode} not found in XEM mapping. Treating as absolute episode {original_episode}.")
                     # For anime, when episode is not in XEM mapping, treat it as absolute episode number
                     # Now check if this absolute episode maps to a different season/episode in XEM
@@ -736,11 +795,12 @@ def scrape(imdb_id: str, tmdb_id: str, title: str, year: int, content_type: str,
         # names in the order's own numbering aren't accepted as a fallback
         # (aired "S15E01" is another episode than DVD S15E01).
         order_aired = None
-        if (content_type.lower() == 'episode' and not multi and not movie_episode
-                and original_season is not None and original_episode is not None):
+        _order_map = None
+        if content_type.lower() == 'episode' and not movie_episode and original_season is not None:
             from scraper.functions.episode_order_mapping import order_mapping
             _order_map = order_mapping(imdb_id)
-            order_aired = _order_map.aired_of(original_season, original_episode) if _order_map else None
+        if _order_map and not multi and original_episode is not None:
+            order_aired = _order_map.aired_of(original_season, original_episode)
             if order_aired:
                 season, episode = order_aired
                 if episode_formats and episode_formats.get('absolute'):
@@ -762,7 +822,10 @@ def scrape(imdb_id: str, tmdb_id: str, title: str, year: int, content_type: str,
         if version:
             version = version.strip('*')
 
-        version_settings = scraping_versions.get(version, {})
+        # The Scraper Tester passes the settings to try here instead of saving them
+        # to config.json for the length of a scrape.
+        version_settings = (version_settings_override if version_settings_override is not None
+                            else scraping_versions.get(version, {}))
         if not version_settings and scraping_versions:
             # '' (a rescraped '**' row) or a deleted version: use a configured version's
             # filters instead of scraping unfiltered (#576).
@@ -780,6 +843,11 @@ def scrape(imdb_id: str, tmdb_id: str, title: str, year: int, content_type: str,
                 'language_code': None # Default language
                 # Add other default settings as necessary
             }
+
+        # Keys this version lacks (created before a setting existed) get the default
+        # the settings page shows, not each reader's own fallback.
+        from queues.config_manager import apply_version_defaults
+        version_settings = apply_version_defaults(version_settings)
 
         # Fetch translated title based on language settings
         language_setting = version_settings.get('language_code') or '' # Ensure language_setting is a string
@@ -807,7 +875,7 @@ def scrape(imdb_id: str, tmdb_id: str, title: str, year: int, content_type: str,
                     else: # episode or show
                         current_translated_title, _ = direct_api.get_show_title_translation(imdb_id, lang_code)
 
-                    if current_translated_title:
+                    if current_translated_title and not is_excluded_alias(current_translated_title):
                         translated_title = current_translated_title
                         preferred_language = lang_code # Use the language the translation matched
                         logging.info(f"Found translated title ({preferred_language}): {translated_title}")
@@ -850,12 +918,6 @@ def scrape(imdb_id: str, tmdb_id: str, title: str, year: int, content_type: str,
             start_time = time.time()
             task_timings = {}
             logging.debug(f"[_do_scrape] Starting for search_title: '{search_title}'.")
-
-            # Get country code for media item from metadata
-            task_start = time.time()
-            media_country_code = get_media_country_code(imdb_id_for_fallback, 'movie' if content_type.lower() == 'movie' else 'tv')
-            task_timings['country_code_lookup'] = time.time() - task_start
-            logging.info(f"Media country code from metadata: {media_country_code}")
 
             # Ensure content_type is correctly set
             task_start = time.time()
@@ -930,12 +992,20 @@ def scrape(imdb_id: str, tmdb_id: str, title: str, year: int, content_type: str,
                     is_translated_search=is_translated, # Pass the flag here
                     is_anime=is_anime # Pass the is_anime flag
                 )
+            # Torrents already in the debrid account (opt-in): scored like any
+            # other result; the name pre-filter here is loose, the filters below decide.
+            try:
+                from scraper import debrid_account
+                if debrid_account.enabled():
+                    all_results = list(all_results or []) + debrid_account.search([search_title])
+            except Exception as e:
+                logging.warning(f"[_do_scrape] Debrid account search failed for '{search_title}': {e}")
             task_timings['scraping'] = time.time() - task_start
             logging.debug(f"[_do_scrape] scraper_manager.scrape_all for '{search_title}' returned: {len(all_results)} raw items.")
 
             # Deduplicate results before filtering
             task_start = time.time()
-            all_results = deduplicate_results(all_results)
+            all_results = deduplicate_results(all_results, version_settings)
             task_timings['deduplication'] = time.time() - task_start
             logging.debug(f"[_do_scrape] After deduplication for '{search_title}': {len(all_results)} items.")
             logging.debug(f"Total results after deduplication and before filtering: {len(all_results)}")
@@ -1022,7 +1092,8 @@ def scrape(imdb_id: str, tmdb_id: str, title: str, year: int, content_type: str,
             task_start = time.time()
 
             # If use_alternative_titles is enabled, include title aliases for the version's language code.
-            effective_matching_aliases = list(matching_aliases)
+            effective_matching_aliases = [alias for alias in (*metadata_aliases, *matching_aliases)
+                                          if not is_excluded_alias(alias)]
             if movie_episode:
                 effective_matching_aliases = [search_title]
             elif version_settings.get('use_alternative_titles', False) and imdb_id_for_fallback:
@@ -1037,7 +1108,8 @@ def scrape(imdb_id: str, tmdb_id: str, title: str, year: int, content_type: str,
                         for key, aliases in full_aliases.items():
                             if key.lower().startswith(lang_code):
                                 for alias in (aliases or []):
-                                    if alias and alias.lower() != original_media_title.lower() and alias.lower() not in existing_lower:
+                                    if (alias and alias.lower() != original_media_title.lower()
+                                            and alias.lower() not in existing_lower and not is_excluded_alias(alias)):
                                         effective_matching_aliases.append(alias)
                                         existing_lower.add(alias.lower())
                                         logging.info(f"Alternative title alias added ({key}): '{alias}'")
@@ -1067,7 +1139,7 @@ def scrape(imdb_id: str, tmdb_id: str, title: str, year: int, content_type: str,
                 filtered_results, pre_size_filtered_results = filter_results(
                     normalized_results, tmdb_id, original_media_title, year, content_type,
                     season, episode, multi, version_settings, runtime, episode_count,
-                    season_episode_counts, genres, effective_matching_aliases,
+                    season_episode_counts, genres, matching_aliases=effective_matching_aliases,
                     imdb_id=imdb_id_for_fallback,
                     direct_api=direct_api_instance,
                     preferred_language=preferred_language,
@@ -1076,7 +1148,8 @@ def scrape(imdb_id: str, tmdb_id: str, title: str, year: int, content_type: str,
                     check_pack_wantedness=check_pack_wantedness,
                     current_scrape_target_version=version,
                     original_episode=original_episode,
-                    original_season=original_season  # Pass original TVDB season so filter accepts both scene and TVDB-numbered torrents
+                    original_season=original_season,  # Pass original TVDB season so filter accepts both scene and TVDB-numbered torrents
+                    excluded_movie_alias=excluded_movie_alias,
                 )
             filtered_out_results = [result for result in normalized_results if result not in filtered_results]
             task_timings['filtering'] = time.time() - task_start
@@ -1102,6 +1175,16 @@ def scrape(imdb_id: str, tmdb_id: str, title: str, year: int, content_type: str,
         logging.info(f"Adding original title for scraping: {title}")
         titles_to_try.append(('original', title))
         tried_titles_lower.add(title.lower())
+
+        if metadata_aliases:
+            provider_search_keys = {provider_title_search_key(title, year)}
+            for alias in metadata_aliases:
+                # A provider spelling may also appear in the country alias list.
+                tried_titles_lower.add(alias.lower())
+                search_key = provider_title_search_key(alias, year)
+                if search_key not in provider_search_keys:
+                    titles_to_try.append(('metadata_alias', alias))
+                    provider_search_keys.add(search_key)
 
         # 2. Add translated title
         if translated_title and translated_title.lower() not in tried_titles_lower:
@@ -1210,6 +1293,10 @@ def scrape(imdb_id: str, tmdb_id: str, title: str, year: int, content_type: str,
             # The movie is released under the show's name plus its own title
             titles_to_try = [('movie_episode', movie_search_title(title, movie_episode.get('title')))]
 
+        if excluded_movie_alias:
+            titles_to_try = [(source, search_title) for source, search_title in titles_to_try
+                             if source == 'original' or not is_excluded_alias(search_title)]
+
         # Execute scraping based on the determined titles with threading
         logging.info(f"Will search with {len(titles_to_try)} titles: {[source for source, _ in titles_to_try]}")
 
@@ -1313,6 +1400,34 @@ def scrape(imdb_id: str, tmdb_id: str, title: str, year: int, content_type: str,
         logging.debug(f"[scrape_main] Before final deduplication: all_filtered_results: {len(all_filtered_results)}")
         deduplicated_results = dedupe_passed_results(all_filtered_results, is_anime, episode_formats)
 
+        # Not every group uses aired numbers: for a show in another episode order,
+        # drop results that may be another episode (or season) than the one wanted.
+        if _order_map:
+            deduplicated_results, conflicting = _order_map.split_conflicting(
+                deduplicated_results, (original_season, original_episode))
+            all_filtered_out_results.extend(conflicting)
+
+        # Groups don't all number episodes like the metadata does, so a single episode
+        # whose title is another episode's is dropped, in any order. One such result also
+        # shows that this S/E is numbered differently by some groups: see titled_first below.
+        episode_titles = None
+        if (content_type.lower() == 'episode' and not multi and not movie_episode
+                and original_season and original_episode is not None):
+            try:
+                show_md, _ = direct_api.get_show_metadata(imdb_id)
+                from scraper.functions.episode_order_mapping import EpisodeTitles, split_by_title, titled_first
+                titles = EpisodeTitles(
+                    [((int(s), int(e)), ep.get('title')) for s, s_data in ((show_md or {}).get('seasons') or {}).items()
+                     if int(s) > 0 for e, ep in (s_data.get('episodes') or {}).items()],
+                    [title, *(a for names in (item_aliases or {}).values() for a in names or [])])
+                deduplicated_results, mistitled = split_by_title(
+                    deduplicated_results, titles, (original_season, original_episode))
+                all_filtered_out_results.extend(mistitled)
+                if mistitled:
+                    episode_titles = titles
+            except Exception as e:
+                logging.error(f"Episode title check failed for '{title}': {e}", exc_info=True)
+
         logging.debug(f"[scrape_main] After final deduplication (these are 'passed' results): deduplicated_results: {len(deduplicated_results)}")
 
         # Parse scraping settings for final sorting
@@ -1340,7 +1455,7 @@ def scrape(imdb_id: str, tmdb_id: str, title: str, year: int, content_type: str,
                     original_language=original_language,
                 )
             return rank_result_key(
-                x, deduplicated_results, title, year, scene_season if xem_applied else (season if order_aired else original_season), scene_episode if xem_applied else (episode if order_aired else original_episode), multi, # Pass original title to ranker
+                x, deduplicated_results, ranking_title, year, scene_season if xem_applied else (season if order_aired else original_season), scene_episode if xem_applied else (episode if order_aired else original_episode), multi,
                 content_type, version_settings,
                 preferred_language=preferred_language, # Pass new arg
                 translated_title=translated_title,     # Pass new arg
@@ -1382,6 +1497,10 @@ def scrape(imdb_id: str, tmdb_id: str, title: str, year: int, content_type: str,
             if initial_count != final_count:
                  logging.info(f"Applied minimum scrape score filter ({minimum_scrape_score_setting}): {initial_count} -> {final_count} results. Added {len(score_filtered_out_results)} to filtered out results.")
         # --- End Minimum Scrape Score Filter ---
+
+        if episode_titles is not None:
+            deduplicated_results = titled_first(
+                deduplicated_results, episode_titles, (original_season, original_episode))
 
         # --- SeaDex Priority: move the SeaDex-confirmed-best release (if present) to
         # the front, after every other sort/filter has already run. This deliberately

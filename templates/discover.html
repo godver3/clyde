@@ -6,7 +6,7 @@
 {% endblock %}
 
 {% block content %}
-<div class="discover-container" data-tmdb-configured="{{ tmdb_configured|lower }}">
+<div class="discover-container" data-tmdb-configured="{{ tmdb_configured|lower }}" data-trakt-connected="{{ trakt_connected|lower }}" data-scrob-connected="{{ scrob_connected|lower }}">
     <!-- Hidden permission flags -->
     <input type="hidden" id="has_admin_permissions" value="{{ 'True' if has_admin_permissions else 'False' }}">
 
@@ -903,12 +903,15 @@
                 </svg>
                 Preset
             </button>
+            {# Adaptive lists are content sources (global config): admin only, like the API. #}
+            {% if has_admin_permissions %}
             <button type="button" id="save-adaptive-list-btn" class="action-btn action-btn-secondary" title="Save current filters as an Adaptive List content source">
                 <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor" style="width: 1rem; height: 1rem; margin-right: 0.25rem;">
                     <path stroke-linecap="round" stroke-linejoin="round" d="M12 4.5v15m7.5-7.5h-15" />
                 </svg>
                 Adaptive List
             </button>
+            {% endif %}
             <button type="button" id="apply-filters-btn" class="action-btn action-btn-primary">Apply</button>
         </div>
     </div>
@@ -1046,7 +1049,7 @@
                 <path stroke-linecap="round" stroke-linejoin="round" d="m9.75 9.75 4.5 4.5m0-4.5-4.5 4.5M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z" />
             </svg>
             <h3>Error loading content</h3>
-            <p>Please check your TMDB API configuration and try again</p>
+            <p id="error-state-message">Please check your TMDB API configuration and try again</p>
         </div>
 
         <!-- TMDB Not Configured -->

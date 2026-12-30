@@ -1,4 +1,5 @@
 import logging
+import json
 from typing import Dict, Any
 from datetime import datetime, date, timedelta
 import time
@@ -9,27 +10,41 @@ from utilities.settings import get_setting
 from utilities.log_context import ContextThreadPoolExecutor, logs_for_item
 from queues.scrape_window import in_alternate_scrape_window
 from scraper.scraper import scrape
+from scraper.functions.rank_results import release_has_audio_language
 from scraper.functions.anime_utils import absolute_episode_for
 from database.core import retry_on_db_lock
+from database.state_history import state_change_reason
+from utilities.release_names import any_same_release
 from database.not_wanted_magnets import is_magnet_not_wanted, is_url_not_wanted, is_nzb_guid_not_wanted, get_base_filename
 from cli_battery.app.direct_api import DirectAPI
 from routes.notifications import send_upgrade_failed_notification
 
 
 def _is_excluded_release(item: Dict[str, Any], result: Dict[str, Any]) -> bool:
-    """True if `result` is the release the item was just moved away from via the
-    library "Move to Wanted" button (item['excluded_release_id']). One-shot,
-    per-item exclusion — unrelated to the global not-wanted lists."""
+    """True if `result` is the release the item was just moved away from (Replace, a
+    repair, a Plex report: item['excluded_release_id'] and item['excluded_release_names']).
+    The names catch the same release from another indexer or tracker, whose link differs.
+    One-shot, per-item exclusion — unrelated to the global not-wanted lists."""
     excluded = item.get('excluded_release_id')
-    if not excluded:
-        return False
     candidate = result.get('magnet') or result.get('nzb_url')
-    if not candidate:
-        return False
-    try:
-        return get_base_filename(excluded) == get_base_filename(candidate)
-    except Exception:
-        return excluded == candidate
+    if excluded and candidate:
+        try:
+            if get_base_filename(excluded) == get_base_filename(candidate):
+                return True
+        except Exception:
+            if excluded == candidate:
+                return True
+    names = item.get('excluded_release_names')
+    if names:
+        if isinstance(names, str):
+            try:
+                names = json.loads(names)
+            except ValueError:
+                names = [names]
+        titles = {result.get('original_title') or '', result.get('title') or ''}
+        if any_same_release([n for n in names if isinstance(n, str)], titles):
+            return True
+    return False
 
 
 # filter_reasons that filter_results only reaches after a result has passed the
@@ -96,6 +111,31 @@ def _other_season_episodes_pending(item: Dict[str, Any]) -> bool:
         return True
 
 
+def _pack_preferred_audio_language(item) -> str | None:
+    """The audio language a season pack should carry for this item's version, or None
+    when there's nothing to check: no language other than English (English releases
+    are untagged), the version's Foreign Language Penalty is 0 (language off), or the
+    show is in that language anyway (an untagged Hindi show's pack is Hindi audio)."""
+    try:
+        from queues.config_manager import apply_version_defaults
+        from utilities.anime_detection import original_language
+        version = (item.get('version') or '').strip('*')
+        version_settings = apply_version_defaults(
+            ((get_setting('Scraping', 'versions', {}) or {}).get(version)) or {})
+        codes = [c.strip().lower() for c in str(version_settings.get('language_code') or '').split(',') if c.strip()]
+        language = next((c for c in codes if c != 'en'), None)
+        if not language:
+            return None
+        if not float(version_settings.get('foreign_language_penalty') or 0):
+            return None
+        if original_language(item.get('tmdb_id'), 'episode') == language:
+            return None
+        return language
+    except Exception as e:
+        logging.warning(f"Could not get the preferred audio language for {item.get('title')}: {e}")
+        return None
+
+
 def _aired_target(item, season, episode, item_identifier=''):
     """Aired (season, episode) for an item of a show set to a non-default
     episode order, else None. scraper.scrape searches such shows by the aired
@@ -114,6 +154,66 @@ def _aired_target(item, season, episode, item_identifier=''):
     if aired:
         logging.info(f"Episode order: matching {item_identifier} (S{season}E{episode}) against aired S{aired[0]}E{aired[1]}")
     return aired
+
+
+def _date_ordinal(raw):
+    """Ordinal of a 'YYYY-MM-DD' release date, or None when unknown."""
+    if raw and raw != 'Unknown':
+        try:
+            return datetime.strptime(str(raw)[:10], '%Y-%m-%d').date().toordinal()
+        except ValueError:
+            pass
+    return None
+
+
+def scraping_sort_key(sort_order, content_source_priority, sort_by_release_date, items=None):
+    """Sort key for the scraping queue, as one key so no setting undoes another.
+
+    Order: forced items, then Content Source Priority, then Queue Sort Order
+    (Movies First / Episodes First), then release date newest first (when
+    enabled; unknown dates last), then each show's episodes by season/episode.
+    It used to be a chain of sorts ending in one keyed on (imdb_id, season,
+    episode), which re-sorted everything by IMDb ID and threw the earlier
+    orders away (Movies First did nothing here).
+
+    With the date sort on, a show's episodes are placed by the newest release
+    date among them (``items`` = the list being sorted), so a backlog season
+    still runs E01 -> E10 instead of newest episode first.
+    """
+    sources = [s.strip() for s in str(content_source_priority or '').split(',') if s.strip()]
+    source_rank = {s: i for i, s in enumerate(sources)}
+    show_newest = {}
+    if sort_by_release_date:
+        for it in items or ():
+            if it.get('type') == 'episode' and it.get('imdb_id'):
+                ordinal = _date_ordinal(it.get('release_date'))
+                if ordinal is not None and ordinal > show_newest.get(it['imdb_id'], 0):
+                    show_newest[it['imdb_id']] = ordinal
+
+    def key(item):
+        is_episode = item.get('type') == 'episode'
+        if sort_order == "Movies First":
+            type_rank = 0 if item.get('type') == 'movie' else 1
+        elif sort_order == "Episodes First":
+            type_rank = 0 if is_episode else 1
+        else:
+            type_rank = 0
+        date_rank = 0
+        if sort_by_release_date:
+            ordinal = show_newest.get(item.get('imdb_id')) if is_episode else None
+            if ordinal is None:
+                ordinal = _date_ordinal(item.get('release_date'))
+            date_rank = -(ordinal if ordinal is not None else date.min.toordinal())  # unknown dates last
+        return (
+            not item.get('force_priority', False),
+            source_rank.get(item.get('content_source', ''), len(sources)),
+            type_rank,
+            date_rank,
+            item.get('imdb_id') or '',
+            item.get('season_number') if is_episode and item.get('season_number') is not None else float('inf'),
+            item.get('episode_number') if is_episode and item.get('episode_number') is not None else float('inf'),
+        )
+    return key
 
 
 class ScrapingQueue:
@@ -140,6 +240,36 @@ class ScrapingQueue:
             if item.get('id') not in self._deferred_until:
                 return item
         return None
+
+    @staticmethod
+    def _find_inflight_sibling(item):
+        """ID of another row for the same episode/version that is in Adding or
+        Checking, else None. Raises on DB errors; callers decide how to degrade.
+
+        A Checking row with no torrent ID is not in flight: nothing is downloading
+        for it, and deferring behind it held the episode in Scraping for good."""
+        if item.get('type') != 'episode':
+            return None
+        imdb_id = item.get('imdb_id')
+        season = item.get('season_number')
+        episode = item.get('episode_number')
+        if not imdb_id or season is None or episode is None:
+            return None
+        version = (item.get('version') or 'Default').rstrip('*')
+        from database import get_db_connection
+        conn = get_db_connection()
+        try:
+            row = conn.execute(
+                "SELECT id FROM media_items "
+                "WHERE imdb_id=? AND season_number=? AND episode_number=? "
+                "AND type='episode' AND (state='Adding' OR (state='Checking' "
+                "AND filled_by_torrent_id IS NOT NULL AND filled_by_torrent_id != '')) "
+                "AND REPLACE(version,'*','')=? AND id!=?",
+                (imdb_id, season, episode, version, item['id'])
+            ).fetchone()
+        finally:
+            conn.close()
+        return row[0] if row else None
 
     def update(self):
         """Synchronize the in-memory queue with the database state."""
@@ -212,65 +342,12 @@ class ScrapingQueue:
             pass
 
         # --- Sorting Logic (applied after synchronization) ---
-        # Get the queue sort order setting
-        sort_order = get_setting("Queue", "queue_sort_order", "None")
-        
-        # Get content source priority setting
-        content_source_priority = get_setting("Queue", "content_source_priority", "")
-        source_priority_list = [s.strip() for s in content_source_priority.split(',') if s.strip()]
-        
-        # First sort by content source priority
-        if source_priority_list:
-            def get_source_priority(item):
-                source = item.get('content_source', '')
-                try:
-                    # Sources in the priority list are ordered by their position
-                    # Sources not in the list go last (hence the len(source_priority_list))
-                    return source_priority_list.index(source) if source in source_priority_list else len(source_priority_list)
-                except ValueError:
-                    return len(source_priority_list)
-            
-            self.items.sort(key=get_source_priority)
-        
-        # Then apply type-based sorting if specified
-        if sort_order == "Movies First":
-            self.items.sort(key=lambda x: 0 if x['type'] == 'movie' else 1)
-        elif sort_order == "Episodes First":
-            self.items.sort(key=lambda x: 0 if x['type'] == 'episode' else 1)
-        # For "None", we keep the default order
-
-        # --- Secondary Sorting by Release Date ---
-        sort_by_release_date = get_setting("Queue", "sort_by_release_date_desc", False)
-        if sort_by_release_date:
-            def get_release_date_key(item):
-                release_date_str = item.get('release_date')
-                if release_date_str and release_date_str != 'Unknown':
-                    try:
-                        # Parse date and return it for sorting (newest first means reverse=True later)
-                        return datetime.strptime(release_date_str, '%Y-%m-%d').date()
-                    except ValueError:
-                        pass # Invalid date format, treat as unknown
-                # Assign a very old date to unknown/invalid dates to sort them last
-                return date.min
-
-            # Sort by release date, newest first. Unknown dates are handled by date.min
-            self.items.sort(key=get_release_date_key, reverse=True)
-
-        # Sort: Ensure episodes are processed in order (S/E ascending) within their priority groups
-        self.items.sort(key=lambda item: (
-            # Preserve primary sort orders (source priority, type, release date implicitly handled by sorting earlier)
-            # Then sort episodes explicitly by show/season/episode
-            item.get('imdb_id') or '', # Group by show, ensuring None becomes ''
-            item.get('season_number') if item.get('type') == 'episode' and item.get('season_number') is not None else float('inf'), # Sort episodes by season (handle None)
-            item.get('episode_number') if item.get('type') == 'episode' and item.get('episode_number') is not None else float('inf') # Then by episode number (handle None)
+        self.items.sort(key=scraping_sort_key(
+            get_setting("Queue", "queue_sort_order", "None"),
+            get_setting("Queue", "content_source_priority", ""),
+            get_setting("Queue", "sort_by_release_date_desc", False),
+            self.items,
         ))
-
-        # --- Force Priority Sorting (NEW) ---
-        # This sort should be last to ensure forced items are at the very top,
-        # overriding other sorting criteria for their position at the front.
-        # Assumes force_priority is a boolean or integer (0/1).
-        # `not item.get('force_priority', False)` makes True values (forced) sort before False values.
-        self.items.sort(key=lambda item: not item.get('force_priority', False))
 
         # logging.info(f"[DEBUG_ITEM_{DEBUG_ITEM_ID_UPDATE}] After all sorting in ScrapingQueue.update():")
         if self.items:
@@ -316,7 +393,9 @@ class ScrapingQueue:
     @retry_on_db_lock()
     def reset_not_wanted_check(self, item_id):
         """Reset the disable_not_wanted_check flag and any one-shot excluded_release_id
-        (set by the library "Move to Wanted" button) after scraping is complete."""
+        (set by the library "Move to Wanted" button) after scraping is complete.
+        A replacement's force_priority (Replace, a Plex report) ends with it; one set
+        by hand on an item that isn't being replaced is left as it was."""
         from database import get_db_connection
         import sqlite3
         conn = get_db_connection()
@@ -325,7 +404,11 @@ class ScrapingQueue:
             cursor.execute("""
                 UPDATE media_items
                 SET disable_not_wanted_check = FALSE,
-                    excluded_release_id = NULL
+                    force_priority = CASE WHEN excluded_release_id IS NOT NULL
+                                            OR excluded_release_names IS NOT NULL
+                                          THEN FALSE ELSE force_priority END,
+                    excluded_release_id = NULL,
+                    excluded_release_names = NULL
                 WHERE id = ?
             """, (item_id,))
             conn.commit()
@@ -414,21 +497,9 @@ class ScrapingQueue:
                 # logging.info(f"[DEBUG_ITEM_{DEBUG_ITEM_ID}] PASSED alternate scrape window check.")
                 pass
 
-            # A manual retry (usenet/repair_engine.retry_exhausted_item) skips
-            # coalescing on its very next scrape pass — it was retried
-            # specifically to get away from a broken job, and blindly
-            # coalescing into a sibling that still points at that same (or
-            # another dead) job can loop it forever. Every other item's
-            # coalescing behavior below is completely unchanged.
-            _skip_coalesce_manual_retry = False
-            try:
-                from usenet.repair_engine import _manual_retry_pending, _manual_retry_pending_lock
-                with _manual_retry_pending_lock:
-                    if item_to_process.get('id') in _manual_retry_pending:
-                        _manual_retry_pending.discard(item_to_process.get('id'))
-                        _skip_coalesce_manual_retry = True
-            except Exception:
-                pass
+            # An item sent back to replace its file (repair, Replace, Plex reported
+            # issue) skips coalescing: a sibling's job may be the same broken pack.
+            _skip_coalesce_manual_retry = bool(item_to_process.get('replaced_files'))
 
             # --- NZB season pack coalescing: if another episode of the same show/season
             # is already in Adding or Checking with an NZB job, reuse that job directly
@@ -558,6 +629,22 @@ class ScrapingQueue:
                 pass
             # --- END: Check if related item is in Adding Queue ---
 
+            # A sibling row for this very episode already in Adding/Checking: scraping
+            # now would only end in "already in-flight" below and bounce the item to
+            # Wanted for a full re-scrape every minute. Defer it instead.
+            try:
+                _inflight_id = self._find_inflight_sibling(item_to_process)
+            except Exception as _inf_pre_err:
+                logging.debug(f"[ScrapingQueue] Pre-scrape in-flight check failed: {_inf_pre_err}")
+                _inflight_id = None
+            if _inflight_id is not None:
+                logging.debug(
+                    f"Deferring {item_identifier} for {self.DEFER_SECONDS}s - same episode "
+                    f"already in-flight as ID {_inflight_id} (Adding/Checking)"
+                )
+                self._deferred_until[item_id_being_processed] = time.monotonic() + self.DEFER_SECONDS
+                return True
+
             try:
                 if str(item_id_being_processed) == DEBUG_ITEM_ID:
                     # logging.info(f"[DEBUG_ITEM_{DEBUG_ITEM_ID}] Entering main try block for scraping. Item details: EarlyRelease={item_to_process.get('early_release', False)}, ContentSource={item_to_process.get('content_source')}, ReleaseDate='{item_to_process.get('release_date')}'")
@@ -656,7 +743,12 @@ class ScrapingQueue:
                         # Calculate other pending episodes for the show *once*
                         other_pending_episodes = []
                         if show_metadata: # Only check if we have metadata
-                            all_items_for_show = get_all_media_items(imdb_id=item_to_process['imdb_id'])
+                            all_items_for_show = get_all_media_items(
+                                imdb_id=item_to_process['imdb_id'],
+                                media_type='episode',
+                                state=["Wanted", "Scraping"],
+                                columns=['id', 'type', 'state'],
+                            )
                             other_pending_episodes = [
                                 ep for ep in all_items_for_show
                                 if ep.get('type') == 'episode' # Ensure it's an episode
@@ -1083,7 +1175,8 @@ class ScrapingQueue:
                                                         _bep_in_flight = _conn_binf.execute(
                                                             "SELECT id FROM media_items "
                                                             "WHERE imdb_id=? AND season_number=? AND episode_number=? "
-                                                            "AND type='episode' AND state IN ('Adding','Checking') "
+                                                            "AND type='episode' AND (state='Adding' OR (state='Checking' "
+                                                            "AND filled_by_torrent_id IS NOT NULL AND filled_by_torrent_id != '')) "
                                                             "AND REPLACE(version,'*','')=? AND id!=?",
                                                             (_bep.get('imdb_id'), _curr_season,
                                                              _bep.get('episode_number'), _bep_ver, _bep['id'])
@@ -1204,28 +1297,12 @@ class ScrapingQueue:
                                     airtime = datetime.strptime("00:00", '%H:%M').time()
                             else:
                                 airtime = datetime.strptime("00:00", '%H:%M').time()
-                            release_datetime = datetime.combine(release_date, airtime)
-                            
-                            # If a movie has no specific airtime, shift the base release time to the start of the next day.
-                            # The user-defined offset will then be applied to this adjusted time.
-                            if item_to_process.get('type') == 'movie' and not airtime_str:
-                                release_datetime += timedelta(days=1)
-
-                            # Apply offset based on type
-                            offset_hours = 0.0
-                            if item_to_process.get('type') == 'movie':
-                                offset_setting = get_setting("Queue", "movie_airtime_offset", "19")
-                                try:
-                                    offset_hours = float(offset_setting)
-                                except (ValueError, TypeError):
-                                    offset_hours = 19.0
-                            elif item_to_process.get('type') == 'episode':
-                                offset_setting = get_setting("Queue", "episode_airtime_offset", "0")
-                                try:
-                                    offset_hours = float(offset_setting)
-                                except (ValueError, TypeError):
-                                    offset_hours = 0.0
-                            release_datetime += timedelta(hours=offset_hours)
+                            # When searching started (release date at air time, 00:00 for a movie, + offset). Movies used
+                            # to count from the *next* day here, so the low-score fallback
+                            # waited a day longer than intended.
+                            from queues.release_timing import offset_hours_for
+                            release_datetime = datetime.combine(release_date, airtime) + timedelta(
+                                hours=offset_hours_for(item_to_process.get('type')))
                         except Exception:
                             release_datetime = None
                     # --- NEW: Restrict delayed scrape to items released within the past 7 days ---
@@ -1280,7 +1357,10 @@ class ScrapingQueue:
                             item_to_process, 
                             is_multi_pack=True, # Force multi-pack
                             queue_manager=queue_manager, 
-                            check_pack_wantedness=False # Disable pack wantedness
+                            check_pack_wantedness=False, # Disable pack wantedness
+                            # The single-episode scrape just came back empty, so
+                            # don't run it again for a preferred-language episode.
+                            prefer_language_singles=False,
                         )
                         
                         fallback_results = fallback_results if fallback_results is not None else []
@@ -1357,7 +1437,15 @@ class ScrapingQueue:
                         # If so, this is a duplicate — delete the DB entry entirely rather than adding to queue.
                         _nzb_url_check = best_result.get('nzb_url') or best_result.get('magnet') or ''
                         _is_duplicate = False
-                        if _nzb_url_check and item_to_process.get('type') == 'episode':
+                        # A user's own re-request (Request page, Magnet Assigner), a manual
+                        # replace or an upgrade asks for this copy on purpose (e.g. to replace a
+                        # broken file): never drop it as a duplicate of the Collected row.
+                        _user_initiated = (
+                            item_to_process.get('content_source') in ('content_requester', 'Magnet_Assigner')
+                            or bool(item_to_process.get('manual_replace'))
+                            or bool(item_to_process.get('upgrading'))
+                        )
+                        if _nzb_url_check and item_to_process.get('type') == 'episode' and not _user_initiated:
                             try:
                                 from database import get_db_connection as _gdb_sc
                                 _conn_sc = _gdb_sc()
@@ -1366,18 +1454,20 @@ class ScrapingQueue:
                                         "SELECT id FROM media_items "
                                         "WHERE imdb_id=? AND season_number=? AND episode_number=? "
                                         "AND type='episode' AND state='Collected' "
-                                        "AND filled_by_magnet=?",
+                                        "AND filled_by_magnet=? "
+                                        "AND REPLACE(COALESCE(version,''),'*','')=?",
                                         (item_to_process.get('imdb_id'),
                                          item_to_process.get('season_number'),
                                          item_to_process.get('episode_number'),
-                                         _nzb_url_check)
+                                         _nzb_url_check,
+                                         (item_to_process.get('version') or '').rstrip('*'))
                                     ).fetchone()
                                 finally:
                                     _conn_sc.close()
                                 if _dup:
                                     logging.info(f"[ScrapingQueue] {item_identifier} already Collected with same NZB URL — deleting duplicate DB entry {item_to_process['id']}")
-                                    from database.database_writing import update_media_item_state
-                                    update_media_item_state(item_to_process['id'], 'Collected')
+                                    from database.database_writing import remove_from_media_items
+                                    remove_from_media_items(item_to_process['id'])
                                     self.remove_item(item_to_process)
                                     processed_successfully_or_moved = True
                                     processed_count += 1
@@ -1391,39 +1481,27 @@ class ScrapingQueue:
                         # Block submitting a second NZB for the same episode already in Adding/Checking.
                         # This prevents two different files for the same episode being submitted simultaneously
                         # (e.g. a season pack and an individual episode NZB both in-flight at once).
-                        if item_to_process.get('type') == 'episode':
-                            _inf_imdb = item_to_process.get('imdb_id')
-                            _inf_sn = item_to_process.get('season_number')
-                            _inf_en = item_to_process.get('episode_number')
-                            _inf_ver = (item_to_process.get('version') or 'Default').rstrip('*')
-                            if _inf_imdb and _inf_sn is not None and _inf_en is not None:
-                                try:
-                                    from database import get_db_connection as _gdb_inf
-                                    _conn_inf = _gdb_inf()
-                                    try:
-                                        _inflight = _conn_inf.execute(
-                                            "SELECT id FROM media_items "
-                                            "WHERE imdb_id=? AND season_number=? AND episode_number=? "
-                                            "AND type='episode' AND state IN ('Adding','Checking') "
-                                            "AND REPLACE(version,'*','')=? AND id!=?",
-                                            (_inf_imdb, _inf_sn, _inf_en, _inf_ver, item_to_process['id'])
-                                        ).fetchone()
-                                    finally:
-                                        _conn_inf.close()
-                                    if _inflight:
-                                        logging.warning(
-                                            f"[ScrapingQueue] {item_identifier} already in-flight as ID {_inflight[0]} "
-                                            f"(Adding/Checking, same imdb/season/episode/version) — sending back to Wanted to avoid duplicate NZB"
-                                        )
-                                        queue_manager.move_to_wanted(item_to_process, "Scraping")
-                                        self.remove_item(item_to_process)
-                                        processed_successfully_or_moved = True
-                                        processed_count += 1
-                                        return True
-                                except Exception as _inf_err:
-                                    logging.debug(f"[ScrapingQueue] In-flight dedup check failed: {_inf_err}")
+                        # Same check as before scraping, re-run because Adding/Checking can pick
+                        # up a sibling while this item was being scraped.
+                        try:
+                            _inflight_id = self._find_inflight_sibling(item_to_process)
+                        except Exception as _inf_err:
+                            logging.debug(f"[ScrapingQueue] In-flight dedup check failed: {_inf_err}")
+                            _inflight_id = None
+                        if _inflight_id is not None:
+                            logging.warning(
+                                f"[ScrapingQueue] {item_identifier} already in-flight as ID {_inflight_id} "
+                                f"(Adding/Checking, same imdb/season/episode/version) — sending back to Wanted to avoid duplicate NZB"
+                            )
+                            queue_manager.move_to_wanted(item_to_process, "Scraping")
+                            self.remove_item(item_to_process)
+                            processed_successfully_or_moved = True
+                            processed_count += 1
+                            return True
 
                         logging.info(f"Moving {item_identifier} to Adding queue with {len(filtered_results)} results")
+                        from database.scraper_grabs import note_scrape
+                        note_scrape(item_to_process.get('id'), filtered_results, filtered_out_results)
                         try:
                             queue_manager.move_to_adding(item_to_process, "Scraping", best_result['title'], filtered_results)
                             self.reset_not_wanted_check(item_to_process['id'])
@@ -1489,7 +1567,8 @@ class ScrapingQueue:
             self._season_episodes_seen.setdefault(item['id'], set()).update(seen)
 
     @logs_for_item
-    def scrape_with_fallback(self, item, is_multi_pack, queue_manager, skip_filter=False, check_pack_wantedness: bool = False):
+    def scrape_with_fallback(self, item, is_multi_pack, queue_manager, skip_filter=False, check_pack_wantedness: bool = False,
+                             prefer_language_singles: bool = True):
         item_identifier = queue_manager.generate_identifier(item)
         original_season = item.get('season_number')
         original_episode = item.get('episode_number')
@@ -1680,16 +1759,10 @@ class ScrapingQueue:
                             season_episode_counts = get_all_season_episode_counts(tmdb_id)
 
                             # Calculate target absolute episode number using the same logic as convert_anime_episode_format
-                            # Use XEM-mapped S/E if available, otherwise use original item S/E
-                            base_season = target_season  # This is already XEM-mapped if scene_mapping exists
-                            base_episode = target_episode  # This is already XEM-mapped if scene_mapping exists
-                            if first_order_aired and not scene_mapping:
-                                # The absolute number is the show's own, not the aired one's
-                                base_season, base_episode = original_season, original_episode
-
+                            # The absolute number is the item's own S/E's, never the scene or aired one's
+                            base_season, base_episode = original_season, original_episode
                             target_absolute_episode = absolute_episode_for(
-                                base_season, base_episode, season_episode_counts,
-                                imdb_id=None if scene_mapping else item.get('imdb_id'))
+                                base_season, base_episode, season_episode_counts, imdb_id=item.get('imdb_id'))
                             if target_absolute_episode is None:
                                 raise ValueError(f"no absolute episode for S{base_season}E{base_episode}")
 
@@ -1766,10 +1839,26 @@ class ScrapingQueue:
             
             results = filtered_results_using_mapping # Update results list
 
-        if results or item['type'] != 'episode':
+        # Language only scores a release, so a pack in another language beats single
+        # episodes that do have the version's language: the single-episode scrape
+        # below only ran when no pack passed at all. When no pack names the preferred
+        # audio, look at the single episodes too and put those that do first.
+        pack_results = None
+        preferred_audio = None
+        if results and item['type'] == 'episode' and is_multi_pack and prefer_language_singles:
+            preferred_audio = _pack_preferred_audio_language(item)
+            if preferred_audio and not any(release_has_audio_language(r, preferred_audio) for r in results):
+                logging.info(f"No season pack for {item_identifier} has '{preferred_audio}' audio "
+                             f"({len(results)} packs); checking single episodes for it.")
+                pack_results = results
+            else:
+                preferred_audio = None
+
+        if pack_results is None and (results or item['type'] != 'episode'):
             return results, filtered_out
 
-        logging.info(f"No results for multi-pack {item_identifier}. Falling back to individual episode scraping.")
+        if pack_results is None:
+            logging.info(f"No results for multi-pack {item_identifier}. Falling back to individual episode scraping.")
 
         individual_results, individual_filtered_out = scrape(
             item['imdb_id'],
@@ -1944,16 +2033,10 @@ class ScrapingQueue:
                                 season_episode_counts = get_all_season_episode_counts(tmdb_id)
 
                                 # Calculate target absolute episode number using the same logic as convert_anime_episode_format
-                                # Use XEM-mapped S/E if available, otherwise use original item S/E
-                                base_season = target_season  # This is already XEM-mapped if scene_mapping exists
-                                base_episode = target_episode  # This is already XEM-mapped if scene_mapping exists
-                                if order_aired and not scene_mapping:
-                                    # The absolute number is the show's own, not the aired one's
-                                    base_season, base_episode = season, episode
-
+                                # The absolute number is the item's own S/E's, never the scene or aired one's
+                                base_season, base_episode = season, episode
                                 target_absolute_episode = absolute_episode_for(
-                                    base_season, base_episode, season_episode_counts,
-                                    imdb_id=None if scene_mapping else item.get('imdb_id'))
+                                    base_season, base_episode, season_episode_counts, imdb_id=item.get('imdb_id'))
                                 if target_absolute_episode is None:
                                     raise ValueError(f"no absolute episode for S{base_season}E{base_episode}")
 
@@ -2040,6 +2123,17 @@ class ScrapingQueue:
                  logging.info(f"  After all S/E filtering, 0 individual results remain for {item_identifier}.")
 
 
+        if pack_results is not None:
+            preferred = [r for r in individual_results if release_has_audio_language(r, preferred_audio)]
+            if not preferred:
+                logging.info(f"No single episode of {item_identifier} has '{preferred_audio}' audio either; keeping the season packs.")
+                return pack_results, filtered_out
+            # The packs stay behind them, so the season still comes in if these episodes
+            # can't be added (not cached, dead NZB).
+            logging.info(f"Using {len(preferred)} single-episode result(s) with '{preferred_audio}' audio for "
+                         f"{item_identifier} ahead of {len(pack_results)} season pack(s) without it.")
+            return preferred + pack_results, filtered_out + individual_filtered_out
+
         if individual_results:
             logging.info(f"Found results for individual episode scraping of {item_identifier}.")
         else:
@@ -2051,6 +2145,20 @@ class ScrapingQueue:
     def handle_no_results(self, item: Dict[str, Any], queue_manager):
         item_identifier = queue_manager.generate_identifier(item)
         season_episodes_seen = self._season_episodes_seen.pop(item.get('id'), set())
+        if item.get('type') == 'episode':
+            # Releases the NZB season prefetch found for the other episodes also
+            # count: with NZB packs off, this episode's own search only ever
+            # sees this episode.
+            try:
+                from scraper.newznab import season_prefetch_episodes
+                prefetched = season_prefetch_episodes(item.get('imdb_id'), item.get('season_number'),
+                                                      item.get('title') or '')
+                if prefetched - season_episodes_seen:
+                    logging.info(f"{item_identifier}: the season prefetch found releases for episodes "
+                                 f"{sorted(prefetched)}; those siblings get their own search")
+                season_episodes_seen = season_episodes_seen | prefetched
+            except Exception as e:
+                logging.debug(f"{item_identifier}: no season prefetch episodes: {e}")
         is_upgrade = item.get('upgrading') or item.get('upgrading_from') is not None
 
         # --- Handle Upgrade Failure ---
@@ -2151,17 +2259,20 @@ class ScrapingQueue:
                 if is_formula_1_item or is_ufc_item:
                     content_type = "Formula 1" if is_formula_1_item else "UFC"
                     logging.info(f"No results found for old {content_type} item {item_identifier}. Blacklisting this specific item.")
-                    queue_manager.move_to_blacklisted(item, "Scraping") # Blacklist only this F1/UFC item
+                    with state_change_reason(f"no results for an old {content_type} item"):
+                        queue_manager.move_to_blacklisted(item, "Scraping") # Blacklist only this F1/UFC item
                 else:
                     logging.info(f"No results found for old episode {item_identifier}. Blacklisting item and related season items.")
-                    queue_manager.queues["Blacklisted"].blacklist_old_season_items(
-                        item, queue_manager, exempt_episodes=season_episodes_seen)
+                    with state_change_reason("no results for an old episode; its season blacklisted with it"):
+                        queue_manager.queues["Blacklisted"].blacklist_old_season_items(
+                            item, queue_manager, exempt_episodes=season_episodes_seen)
                 
                 self.reset_not_wanted_check(item['id'])
                 self.remove_item(item) # Remove from current queue
             elif item['type'] == 'movie': # Movies (including F1 if ever classified as such) are blacklisted individually
                 logging.info(f"No results found for old movie {item_identifier}. Blacklisting item.")
-                queue_manager.move_to_blacklisted(item, "Scraping") # Direct blacklist
+                with state_change_reason("no results for an old movie"):
+                    queue_manager.move_to_blacklisted(item, "Scraping") # Direct blacklist
                 self.reset_not_wanted_check(item['id'])
                 self.remove_item(item) # Remove from current queue
             else: # Unknown types
@@ -2177,7 +2288,8 @@ class ScrapingQueue:
             if in_release_day_window(item):
                 logging.info(f"No results yet for {item_identifier} on its release day. "
                              f"Moving to Sleeping to retry hourly (not counted toward the wake limit).")
-                queue_manager.move_to_sleeping(item, "Scraping")
+                with state_change_reason("no results yet on its release day; retried hourly"):
+                    queue_manager.move_to_sleeping(item, "Scraping")
                 self.reset_not_wanted_check(item['id'])
                 if self.contains_item_id(item.get('id')):
                     self.remove_item(item)
@@ -2200,15 +2312,18 @@ class ScrapingQueue:
             moved = False # Flag to track if moved
             if max_wake_count <= 0:
                 logging.info(f"Item {item_identifier} version '{item.get('version')}' has max_wake_count <= 0 ({max_wake_count}). Initiating final check or blacklist.")
-                queue_manager.initiate_final_check_or_blacklist(item, "Scraping") 
+                with state_change_reason(f"no results; version wake limit is {max_wake_count}"):
+                    queue_manager.initiate_final_check_or_blacklist(item, "Scraping")
                 moved = True
             elif current_wake_count >= max_wake_count:
                 logging.info(f"Item {item_identifier} reached max wake count ({current_wake_count}/{max_wake_count}). Initiating final check or blacklist.")
-                queue_manager.initiate_final_check_or_blacklist(item, "Scraping") 
+                with state_change_reason(f"no results; wake limit reached ({current_wake_count}/{max_wake_count})"):
+                    queue_manager.initiate_final_check_or_blacklist(item, "Scraping")
                 moved = True
             else:
                 logging.info(f"Item {item_identifier} (Wake count: {current_wake_count}/{max_wake_count}) moving to Sleeping queue.")
-                queue_manager.move_to_sleeping(item, "Scraping")
+                with state_change_reason(f"no results; wake {current_wake_count}/{max_wake_count}"):
+                    queue_manager.move_to_sleeping(item, "Scraping")
                 moved = True
 
             self.reset_not_wanted_check(item['id'])

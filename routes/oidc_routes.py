@@ -20,7 +20,7 @@ from urllib.parse import urlencode
 from flask import Blueprint, redirect, request, session, url_for, flash, make_response, jsonify
 from flask_login import login_user
 
-from routes.extensions import db
+from routes.extensions import db, rotate_session_id
 from routes.auth_routes import User, _generate_api_token
 from utilities.settings import get_setting
 
@@ -333,6 +333,7 @@ def callback():
 
     # Log in
     session.clear()
+    rotate_session_id()
     session.permanent = True
     login_user(user, remember=True)
     session.modified = True

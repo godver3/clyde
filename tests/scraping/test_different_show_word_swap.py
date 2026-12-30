@@ -61,6 +61,39 @@ class SwapHelperTests(unittest.TestCase):
         self.assertFalse(_inserts_a_title_word("spider.man.the.animated.series", "spider.man.the.animated.series"))
 
 
+class FillerWordSwapTests(unittest.TestCase):
+    """Above the Below (2026) collected 'Above & Below (2026) 1080p [CLYON]', a
+    different film: 'the' and '&' are both filler words, so the word checks saw
+    {above, below} on both sides and the 0.86 fuzzy score passed it."""
+
+    def test_helper(self):
+        from scraper.functions.filter_results import _swaps_a_filler_word
+        self.assertTrue(_swaps_a_filler_word("above.&.below", "above.the.below"))
+        self.assertTrue(_swaps_a_filler_word("above.and.below", "above.the.below"))
+        self.assertFalse(_swaps_a_filler_word("fast.&.furious", "fast.and.furious"))  # & is and
+        self.assertFalse(_swaps_a_filler_word("fast.amp.furious", "fast.and.furious"))
+        self.assertFalse(_swaps_a_filler_word("office", "the.office"))  # dropped, not swapped
+        self.assertFalse(_swaps_a_filler_word("beauty.and.beast", "beauty.and.the.beast"))
+        self.assertFalse(_swaps_a_filler_word("above.the.below", "above.the.below"))
+        self.assertFalse(_swaps_a_filler_word("american.woman", "american.dad"))
+
+    def _passed(self, titles, aliases=None):
+        from scraper.functions.filter_results import filter_results
+        version = dict(VERSION, similarity_threshold=0.85)
+        passed, _ = filter_results([_result(t, 2.19) for t in titles], "1198746", "Above the Below", 2026,
+                                   "movie", None, None, False, version, 87, 1, {}, ["Science Fiction"],
+                                   aliases or [], imdb_id="tt29634374")
+        return {r["original_title"] for r in passed}
+
+    def test_other_film_rejected(self):
+        good = "Above.the.Below.2026.1080p.WEB-DL.DDP5.1.H.264-GRP"
+        self.assertEqual({good}, self._passed(["Above & Below (2026) 1080p [CLYON] mkv", good]))
+
+    def test_alias_spelled_that_way_lets_it_through(self):
+        title = "Above & Below (2026) 1080p [CLYON] mkv"
+        self.assertIn(title, self._passed([title], aliases=["Above & Below"]))
+
+
 class SpiderManNewAnimatedSeriesTests(unittest.TestCase):
     def test_2003_show_rejected_for_1994_show(self):
         from scraper.functions.filter_results import filter_results

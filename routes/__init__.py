@@ -19,6 +19,9 @@ from .debug_routes import debug_bp
 from .tool_pages_routes import tool_pages_bp
 from .subtitle_manager_routes import subtitle_manager_bp
 from .nfo_routes import nfo_bp
+from .curtain_call_routes import curtain_call_bp
+from .lidarr_routes import lidarr_bp
+from .music_routes import music_bp
 from .trakt_routes import trakt_bp
 from .log_viewer_routes import logs_bp
 from .settings_routes import settings_bp
@@ -103,7 +106,7 @@ def index():
 
 # Create a new Blueprint for admin routes
 
-@app.route('/reset_rate_limits')
+@app.route('/reset_rate_limits', methods=['POST'])
 def reset_rate_limits():
     api.rate_limiter.reset_limits()
     flash('Rate limits have been reset successfully.', 'success')
@@ -125,6 +128,7 @@ def register_blueprints(app):
         (tool_pages_bp, ''),
         (subtitle_manager_bp, ''),
         (nfo_bp, '/nfo'),
+        (curtain_call_bp, ''),  # /curtain-call page and its API
         (trakt_bp, '/trakt'),
         (logs_bp, '/logs'),
         (settings_bp, '/settings'),
@@ -149,6 +153,8 @@ def register_blueprints(app):
         (metadata_bp, '/metadata'),
         (plex_labels_debug_bp, ''),
         (discover_bp, '/discover'),
+        (music_bp, '/music'),
+        (lidarr_bp, '/lidarr'),
         (bazarr_bp, ''),  # Mounted at root for /api/v3/* and /signalr/* paths
         (overlay_page_bp, ''),  # Mounted at root for /overlays page
         (overlay_bp, ''),  # Mounted at root for /api/overlays/* paths (includes prefix in blueprint)

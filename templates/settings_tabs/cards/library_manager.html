@@ -99,7 +99,7 @@
         <!-- NAS / Network Drive Paths -->
         <div class="settings-form-group">
             <label class="settings-title">NAS / Network Drive Paths:</label>
-            <p class="settings-description">Add path prefixes that identify NAS or network drive locations (e.g. <em>/MySamsungNAS_Movies/</em>). Used to detect and optionally filter NAS items in Debrid Manager and other tools. If none are configured, smart detection is used as a fallback.</p>
+            <p class="settings-description">Add path prefixes that identify NAS or network drive locations (e.g. <em>/MySamsungNAS_Movies/</em>). Used to detect and optionally filter NAS items in Repair Manager and other tools. If none are configured, smart detection is used as a fallback.</p>
             <div id="nas-paths-container">
                 {% set nas_paths = settings.get('Debug', {}).get('nas_paths', []) %}
                 {% for path in nas_paths %}

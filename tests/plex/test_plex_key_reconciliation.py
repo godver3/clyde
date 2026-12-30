@@ -211,3 +211,28 @@ class TestRaceSafeUpdate(MsKeySyncTestBase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class TestEditionFileMatchedByPathOnly(MsKeySyncTestBase):
+    """A {edition-4k} file is its own Plex item: never borrow the 1080p item's key."""
+    D = '/s/Movies/Dune_ Part Two (2024)/'
+
+    def test_not_yet_scanned_edition_stays_blank(self):
+        row_id = self.insert_row(imdb_id='tt15239678', title='Dune: Part Two', year=2024,
+                                 location_on_disk=self.D + 'Dune - 4k - (x) {edition-4k}.mkv')
+        self.run_sync([{'ratingKey': '42764', 'title': 'Dune: Part Two', 'year': 2024,
+                        'imdb_id': 'tt15239678', 'tmdb_id': None,
+                        'file_paths': [self.D + 'Dune - 1080p - (y.mkv']}])
+        self.assertEqual(self.get_ms_item_id(row_id), '')
+
+    def test_scanned_edition_gets_its_own_key(self):
+        loc = self.D + 'Dune - 4k - (x) {edition-4k}.mkv'
+        row_id = self.insert_row(imdb_id='tt15239678', title='Dune: Part Two', year=2024,
+                                 location_on_disk=loc)
+        self.run_sync([
+            {'ratingKey': '42764', 'title': 'Dune: Part Two', 'year': 2024, 'imdb_id': 'tt15239678',
+             'tmdb_id': None, 'file_paths': [self.D + 'Dune - 1080p - (y.mkv']},
+            {'ratingKey': '50001', 'title': 'Dune: Part Two', 'year': 2024, 'imdb_id': 'tt15239678',
+             'tmdb_id': None, 'file_paths': [loc]},
+        ])
+        self.assertEqual(self.get_ms_item_id(row_id), '50001')

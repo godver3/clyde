@@ -2,6 +2,7 @@
 
 from flask import jsonify, request
 import logging
+from ..models import non_requester_required
 from ._common import library_bp
 
 def _collected(where, args):
@@ -26,6 +27,7 @@ def _run_items(items):
 
 
 @library_bp.route('/download_subtitles/item/<int:item_id>', methods=['POST'])
+@non_requester_required
 def download_subtitles_item(item_id):
     """Download subtitles for a single movie or episode."""
     try:
@@ -56,6 +58,7 @@ def _start_bulk(rows, label):
 
 
 @library_bp.route('/download_subtitles/season', methods=['POST'])
+@non_requester_required
 def download_subtitles_season():
     """Download subtitles for all episodes in a season."""
     try:
@@ -72,6 +75,7 @@ def download_subtitles_season():
 
 
 @library_bp.route('/download_subtitles/show', methods=['POST'])
+@non_requester_required
 def download_subtitles_show():
     """Download subtitles for all collected episodes in a show."""
     try:

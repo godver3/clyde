@@ -141,7 +141,7 @@ func (e *InconclusiveError) Unwrap() error { return e.Last }
 // "no such article"; if any provider failed for another reason the answer
 // is an InconclusiveError, because that provider might have had it.
 func (c *Client) attempt(ctx context.Context, prio Priority, id string,
-	fn func(*conn) (found bool, err error)) error {
+	fn func(*conn) (found bool, n int, err error)) error {
 	if len(c.pools) == 0 {
 		// Never proof: with no provider nothing was asked.
 		return &InconclusiveError{ID: id, Last: ErrNoProviders}
@@ -161,11 +161,24 @@ func (c *Client) attempt(ctx context.Context, prio Priority, id string,
 		left = append(left, pl)
 	}
 	for len(left) > 0 {
-		k, pre, preErr, got := c.pick(ctx, left, prio)
+		// Read-ahead first joins a connection already carrying read-ahead
+		// when pipelining leaves room on one (never playback: it would
+		// wait behind another article).
+		var k int
+		var pre *conn
+		var preErr error
+		got, rode := false, false
+		if prio == Prefetch {
+			k, pre, rode = c.pickRide(ctx, left)
+			got = rode
+		}
+		if !got {
+			k, pre, preErr, got = c.pick(ctx, left, prio)
+		}
 		if !got {
 			// Every server of this tier is busy: take whichever frees a
 			// connection first (cli_mount races them), not only the first.
-			k, pre, preErr = acquireAny(ctx, left, tier(left), prio)
+			k, pre, rode, preErr = acquireAny(ctx, left, tier(left), prio)
 			if preErr != nil && ctx.Err() != nil {
 				return ctx.Err()
 			}
@@ -179,10 +192,14 @@ func (c *Client) attempt(ctx context.Context, prio Priority, id string,
 		for try := 0; try < 2 && !answered; try++ {
 			var cn *conn
 			var err error
+			shared := try == 0 && rode
 			if try == 0 && got {
 				cn, err = pre, preErr
 			} else {
 				cn, err = pl.acquire(ctx, prio)
+			}
+			if err == nil && prio == Prefetch && !shared {
+				pl.offer(cn)
 			}
 			if err != nil {
 				if ctx.Err() != nil {
@@ -200,11 +217,21 @@ func (c *Client) attempt(ctx context.Context, prio Priority, id string,
 				break
 			}
 			if err := ctx.Err(); err != nil {
-				pl.release(cn)
+				pl.put(cn, false)
 				return err
 			}
-			acquired(ctx)
-			idleFor := time.Since(cn.lastUsed)
+			// A request sharing a connection may still be queued behind
+			// others; it counts as on the wire only once its turn starts
+			// (body/stat call the hook then), so a live read wanting the
+			// same article fetches it itself instead of waiting in the
+			// queue. A connection of its own is on the wire now.
+			if !shared {
+				acquired(ctx)
+			}
+			var idleFor time.Duration // a shared connection was in use, not idle
+			if !shared {
+				idleFor = time.Since(cn.lastUsed)
+			}
 			began := time.Now()
 			// An article can keep making progress past the caller's deadline,
 			// or be blocked in a read with a much longer provider timeout.
@@ -215,18 +242,18 @@ func (c *Client) attempt(ctx context.Context, prio Priority, id string,
 				cn.abort()
 				close(closed)
 			})
-			found, err := fn(cn)
+			found, n, err := fn(cn)
 			if !stop() {
 				<-closed
 			}
 			if err := ctx.Err(); err != nil {
-				pl.discard(cn)
+				pl.put(cn, true)
 				return err
 			}
-			pl.record(began, cn.lastBytes, found, err)
+			pl.record(began, n, found, err, shared)
 			switch {
 			case err == nil && found:
-				pl.release(cn)
+				pl.put(cn, false)
 				if hint != nil {
 					hint.hit(pl.p.Name)
 				}
@@ -234,22 +261,22 @@ func (c *Client) attempt(ctx context.Context, prio Priority, id string,
 			case errors.Is(err, errWrongArticle):
 				// This server's copy isn't the one the file needs (a
 				// Message-ID collision or a re-post): ask the next server.
-				pl.release(cn)
+				pl.put(cn, false)
 				gotMismatch = true
 				answered = true
 			case err == nil || IsNotFound(err):
-				pl.release(cn)
+				pl.put(cn, false)
 				gotNotFound = true
 				answered = true
 				got430 = IsNotFound(err)
 			case errors.Is(err, ErrBusy):
-				pl.discard(cn)
+				pl.put(cn, true)
 				pl.throttle(err)
 				last = fmt.Errorf("%s: %w", pl.p.Name, err)
 				c.problem(pl.p.Name, "too many connections", prio, err)
 				answered = true
 			case errors.Is(err, ErrAuth):
-				pl.discard(cn)
+				pl.put(cn, true)
 				last = fmt.Errorf("%s: %w", pl.p.Name, err)
 				c.problem(pl.p.Name, "login", prio, err)
 				answered = true // retrying the same credentials won't help
@@ -259,10 +286,10 @@ func (c *Client) attempt(ctx context.Context, prio Priority, id string,
 				// a fresh one below. Any other status is a clean answer.
 				var pe *ProtocolError
 				if errors.As(err, &pe) && !isClosing(err) {
-					pl.release(cn) // a clean status answer; the connection is fine
+					pl.put(cn, false) // a clean status answer; the connection is fine
 					answered = true
 				} else {
-					pl.discard(cn)
+					pl.put(cn, true)
 					if try > 0 { // the first failure is often just a stale idle connection
 						c.problem(pl.p.Name, "connection", prio, err)
 					} else if idleFor >= staleIdleAge {
@@ -314,6 +341,17 @@ func (c *Client) attempt(ctx context.Context, prio Priority, id string,
 	return &InconclusiveError{ID: id, Last: last}
 }
 
+// pickRide joins a shared read-ahead connection (pipelining) on the first
+// server, in pick's order, that has room on one. ok is false when none has.
+func (c *Client) pickRide(ctx context.Context, left []*pool) (k int, cn *conn, ok bool) {
+	for _, i := range c.order(ctx, left, tier(left), Prefetch) {
+		if cn := left[i].ride(); cn != nil {
+			return i, cn, true
+		}
+	}
+	return 0, nil, false
+}
+
 // pick chooses the provider to ask next among those not asked yet. In
 // FillFirst mode the first primary in order with a free connection is
 // used, so a busy first server spills over to the next instead of
@@ -352,8 +390,9 @@ func tier(left []*pool) []int {
 
 // acquireAny waits on every server in idx at once and returns the first
 // connection (or dial slot, then dialed) handed out; the other waits are
-// withdrawn and any slot they got meanwhile is passed on.
-func acquireAny(ctx context.Context, left []*pool, idx []int, prio Priority) (k int, c *conn, err error) {
+// withdrawn and any slot they got meanwhile is passed on. Read-ahead may
+// instead be handed a place on a shared connection (shared true).
+func acquireAny(ctx context.Context, left []*pool, idx []int, prio Priority) (k int, c *conn, shared bool, err error) {
 	chans := make([]chan *slot, len(idx))
 	won := -1
 	defer func() {
@@ -364,13 +403,13 @@ func acquireAny(ctx context.Context, left []*pool, idx []int, prio Priority) (k 
 		}
 	}()
 	for i, j := range idx {
-		c, dial, ok, ch := left[j].enqueue(prio)
+		c, dial, ok, ride, ch := left[j].enqueue(prio, prio == Prefetch)
 		if ok {
 			won = i
 			if dial {
 				c, err = left[j].dial(ctx)
 			}
-			return j, c, err
+			return j, c, ride, err
 		}
 		chans[i] = ch
 	}
@@ -381,15 +420,15 @@ func acquireAny(ctx context.Context, left []*pool, idx []int, prio Priority) (k 
 	cases = append(cases, reflect.SelectCase{Dir: reflect.SelectRecv, Chan: reflect.ValueOf(ctx.Done())})
 	chosen, v, _ := reflect.Select(cases)
 	if chosen == len(idx) {
-		return idx[0], nil, ctx.Err()
+		return idx[0], nil, false, ctx.Err()
 	}
 	won = chosen
 	j := idx[chosen]
 	if s := v.Interface().(*slot); s.c != nil {
-		return j, s.c, nil
+		return j, s.c, s.ride, nil
 	}
 	c, err = left[j].dial(ctx)
-	return j, c, err
+	return j, c, false, err
 }
 
 // A reused connection that fails after sitting idle at least staleIdleAge
@@ -415,26 +454,26 @@ func (c *Client) Body(ctx context.Context, prio Priority, id string) ([]byte, Me
 func (c *Client) BodyAccept(ctx context.Context, prio Priority, id string, accept func([]byte, Meta) bool) ([]byte, Meta, error) {
 	var data []byte
 	var meta Meta
-	err := c.attempt(ctx, prio, id, func(cn *conn) (bool, error) {
-		d, m, err := cn.body(id)
+	err := c.attempt(ctx, prio, id, func(cn *conn) (bool, int, error) {
+		d, m, err := cn.body(id, func() { acquired(ctx) })
 		if errors.Is(err, ErrTruncated) {
-			return false, nil // as below
+			return false, 0, nil // as below
 		}
 		if err != nil {
-			return false, err
+			return false, 0, err
 		}
 		if m.PartSize > 0 && int64(len(d)) < m.PartSize {
 			// The article's own =ypart says it holds more than it decoded
 			// to: this server's copy is truncated. Like a missing article,
 			// the next server is asked; short or missing on every server is
 			// proof (cli_mount's relayoutDead: "a segment that decodes short").
-			return false, nil
+			return false, len(d), nil
 		}
 		if accept != nil && !accept(d, m) {
-			return false, errWrongArticle
+			return false, len(d), errWrongArticle
 		}
 		data, meta = d, m
-		return true, nil
+		return true, len(d), nil
 	})
 	if err != nil {
 		return nil, Meta{}, err
@@ -447,8 +486,9 @@ func (c *Client) BodyAccept(ctx context.Context, prio Priority, id string, accep
 // Stat reports whether an article exists. (false, nil) is proof it is
 // missing on every provider; an error means the answer is unknown.
 func (c *Client) Stat(ctx context.Context, prio Priority, id string) (bool, error) {
-	err := c.attempt(ctx, prio, id, func(cn *conn) (bool, error) {
-		return cn.stat(id)
+	err := c.attempt(ctx, prio, id, func(cn *conn) (bool, int, error) {
+		found, err := cn.stat(id, func() { acquired(ctx) })
+		return found, 0, err
 	})
 	if IsNotFound(err) {
 		return false, nil

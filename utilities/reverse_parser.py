@@ -165,6 +165,8 @@ def _calculate_match_score(filename: str, ptt_data: dict, version_name: str, ver
         _src = term_obj.get('source', 'both') if isinstance(term_obj, dict) else 'both'
         if (_src == 'nzb' and not is_nzb) or (_src == 'debrid' and is_nzb):
             continue
+        if str(_src).startswith('debrid:'):
+            continue  # one debrid provider only: it blocks that provider, not the release
         term = term_obj['pattern'] if isinstance(term_obj, dict) else str(term_obj)
         if smart_search(term, combined_text_for_filter_out):
             term_display = (term[:15] + '...') if len(term) > 18 else term
@@ -193,6 +195,8 @@ def _calculate_match_score(filename: str, ptt_data: dict, version_name: str, ver
             _src = term_obj.get('source', 'both') if isinstance(term_obj, dict) else 'both'
             if (_src == 'nzb' and not is_nzb) or (_src == 'debrid' and is_nzb):
                 continue  # term scoped to the other protocol — mirror filter_results
+            if str(_src).startswith('debrid:'):
+                continue  # one debrid provider only — filter_results doesn't require it either
             _applicable_filter_in += 1
             term = term_obj['pattern'] if isinstance(term_obj, dict) else str(term_obj)
             if any(smart_search(term, field_val) for field_val in ptt_matchable_fields_str):

@@ -1,0 +1,15 @@
+{
+  "why": "A numeric movie title is a title, not a year (#626: an int title crashed the scrape). 1917 Hours is another film.",
+  "item": {"imdb_id": "tt8579674", "tmdb_id": "530915", "title": "1917", "year": 2019, "type": "movie", "genres": ["War", "Drama"]},
+  "metadata": {"title": "1917", "year": 2019, "runtime": 119},
+  "releases": [
+    {"title": "1917.2019.1080p.BluRay.x264-SPARKS", "size": 12.0},
+    {"title": "1917.2019.2160p.UHD.BluRay.x265.HDR-TERMiNAL", "size": 30.0},
+    {"title": "1917.Hours.2019.1080p.BluRay.x264-GROUP", "size": 8.0}
+  ],
+  "expect": {
+    "accepted": ["1917.2019.1080p.BluRay.x264-SPARKS"],
+    "rejected": {"1917.2019.2160p.UHD.BluRay.x265.HDR-TERMiNAL": "", "1917.Hours.2019.1080p.BluRay.x264-GROUP": ""},
+    "best": "1917.2019.1080p.BluRay.x264-SPARKS"
+  }
+}

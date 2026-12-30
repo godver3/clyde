@@ -125,8 +125,7 @@ class NzbHealthPollProgressTests(unittest.TestCase):
         self._tick(runner, client)  # clock seeded 5 minutes ago
         runner._nzb_job_started_at['job0'] = datetime.now() - timedelta(hours=3)  # time passes
         adding.items[0]['last_updated'] = datetime.now().isoformat()
-        with mock.patch('database.nzb_playback_repair.reject_active_candidate', return_value=False), \
-             self.assertLogs(level='WARNING') as logs:
+        with self.assertLogs(level='WARNING') as logs:
             self._tick(runner, client)
         self.assertTrue(any('job0 stalled at 45%' in line for line in logs.output), logs.output)
 
@@ -138,8 +137,7 @@ class NzbHealthPollProgressTests(unittest.TestCase):
         self.assertEqual(set(runner._nzb_job_started_at), {'job0'})
 
     def _assert_no_stall(self, runner, client):
-        with mock.patch('database.nzb_playback_repair.reject_active_candidate', return_value=False), \
-             self.assertLogs(level='DEBUG') as logs:
+        with self.assertLogs(level='DEBUG') as logs:
             self._tick(runner, client)
         self.assertFalse([line for line in logs.output if 'stalled' in line], logs.output)
 
@@ -165,8 +163,7 @@ class NzbHealthPollProgressTests(unittest.TestCase):
         client = _FakeClimountClient(progress=0)
         runner._nzb_job_started_at['job0'] = datetime.now() - timedelta(hours=3)
         ProgramRunner._nzb_provider_last_progress = datetime.now() - timedelta(hours=3)
-        with mock.patch('database.nzb_playback_repair.reject_active_candidate', return_value=False), \
-             self.assertLogs(level='WARNING') as logs:
+        with self.assertLogs(level='WARNING') as logs:
             self._tick(runner, client)
         self.assertTrue(any('job0 stalled at 0%' in line for line in logs.output), logs.output)
 
@@ -183,8 +180,7 @@ class NzbHealthPollProgressTests(unittest.TestCase):
         runner._nzb_job_started_at['job0'] = datetime.now() - timedelta(
             hours=2.0 * ProgramRunner._NZB_QUEUED_TIMEOUT_MULTIPLIER + 1)
         ProgramRunner._nzb_provider_last_progress = datetime.now() - timedelta(minutes=10)
-        with mock.patch('database.nzb_playback_repair.reject_active_candidate', return_value=False), \
-             self.assertLogs(level='WARNING') as logs:
+        with self.assertLogs(level='WARNING') as logs:
             self._tick(runner, client)
         self.assertTrue(any('job0 stalled at 0%' in line for line in logs.output), logs.output)
 
@@ -262,8 +258,7 @@ class NzbHealthPollProgressTests(unittest.TestCase):
         runner, _ = _runner(2)
         client = _FakeClimountClient(progress=1.0)
         self._expire_waits(['job0', 'job1'], 10, ago=ProgramRunner._NZB_MASS_HOLD_MAX_SECONDS + 60)
-        with mock.patch('database.nzb_playback_repair.reject_active_candidate', return_value=False), \
-             mock.patch('utilities.nzb_failure_cleanup.blacklist_and_cleanup_nzb_failure') as bl:
+        with mock.patch('utilities.nzb_failure_cleanup.blacklist_and_cleanup_nzb_failure') as bl:
             self._tick(runner, client)
         bl.assert_called()
 
@@ -271,8 +266,7 @@ class NzbHealthPollProgressTests(unittest.TestCase):
         runner, _ = _runner(1)
         client = _FakeClimountClient(progress=1.0)
         self._expire_waits(['job0'], 10)
-        with mock.patch('database.nzb_playback_repair.reject_active_candidate', return_value=False), \
-             mock.patch('utilities.nzb_failure_cleanup.blacklist_and_cleanup_nzb_failure') as bl:
+        with mock.patch('utilities.nzb_failure_cleanup.blacklist_and_cleanup_nzb_failure') as bl:
             self._tick(runner, client)
         bl.assert_called()
 

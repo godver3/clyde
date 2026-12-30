@@ -30,6 +30,11 @@ const (
 	streamBlock = 64 << 10
 	// streamRetries: reconnects in a row before a stream gives up.
 	streamRetries = 4
+	// streamBusy: a stream read from this recently still belongs to a
+	// reader. At maxStreams, a reader at a new position is served with
+	// whole-chunk fetches instead of retiring a stream another reader is
+	// using (see errNoStream).
+	streamBusy = 2 * time.Second
 )
 
 // streamFailHold: after a stream gives up, reads of the same file fail
@@ -38,6 +43,15 @@ const (
 var streamFailHold = 30 * time.Second
 
 var errStreamStopped = errors.New("stream: downloader stopped")
+
+// errNoStream: every stream is busy serving another reader. Found live
+// (2026-12-13): a media server transcoding a file while extracting its
+// embedded subtitles put four or more readers on one file; each new one
+// retired another's stream, which restarted and retired the next, throwing
+// away part-filled chunks: hundreds of times the bytes downloaded, tens of
+// thousands of requests, the heap over the GC limit, reads timing out.
+// readStream answers it with the chunk path, which the cache de-duplicates.
+var errNoStream = errors.New("stream: every stream is busy")
 
 // downloader is one sequential HTTP stream. Guarded by RemoteFile.smu.
 type downloader struct {
@@ -56,6 +70,7 @@ type downloader struct {
 	err       error
 	done      bool
 	cancel    context.CancelFunc
+	waiters   int // reads waiting on this stream right now
 }
 
 // covers reports whether off is already in the partial buffer or the
@@ -78,6 +93,10 @@ func (r *RemoteFile) readStream(ctx context.Context, p []byte, off int64) (int, 
 			n += copy(p[n:], data[cur-int64(i)*r.chunkSize:])
 			continue
 		}
+		if data, ok := r.tail(cur); ok {
+			n += copy(p[n:], data)
+			continue
+		}
 		if r.cache.Started(r.key(i)) { // a pre-cache/prewarm fetch is on the wire: join it
 			data, err := r.chunk(ctx, nntp.Live, i)
 			if err != nil {
@@ -88,6 +107,19 @@ func (r *RemoteFile) readStream(ctx context.Context, p []byte, off int64) (int, 
 		}
 		want := min(off+int64(len(p)), r.size, int64(i+1)*r.chunkSize) // within this chunk
 		got, err := r.waitStream(ctx, cur, want, p[n:])
+		if errors.Is(err, errNoStream) {
+			// Every stream serves another reader: fetch whole chunks (shared
+			// and cached) and prefetch the next ones, like the chunk path.
+			data, err := r.chunk(ctx, nntp.Live, i)
+			if err != nil {
+				return n, err
+			}
+			n += copy(p[n:], data[cur-int64(i)*r.chunkSize:])
+			if r.readAhead > 0 {
+				r.startReadAhead(i + 1)
+			}
+			continue
+		}
 		n += got
 		if err != nil {
 			return n, err
@@ -113,6 +145,36 @@ func (r *RemoteFile) cached(i int) ([]byte, bool) {
 	return nil, false
 }
 
+// The end of a file read from mid-chunk (a player's or scanner's probe of
+// the last bytes) never makes a whole chunk, so it was never cached: the
+// stream's buffers are dropped when it ends, and a read that missed them
+// started the same download again (found live 2026-11-30: one 64 KB tail
+// read made dozens of requests, Plex's scan hung ~2 min per file). The
+// tail is kept in the cache instead, under its own key; its data always
+// runs to EOF, so it starts at size-len.
+func (r *RemoteFile) tailKey() string { return r.key(-1) + ":tail" }
+
+// putTail keeps data that runs to EOF unless a longer tail is kept already.
+func (r *RemoteFile) putTail(data []byte) {
+	if old, ok := r.cache.Get(r.tailKey()); ok && len(old) >= len(data) {
+		return
+	}
+	r.cache.Put(r.tailKey(), data)
+}
+
+// tail returns the kept bytes from off to EOF, if the kept tail covers off.
+func (r *RemoteFile) tail(off int64) ([]byte, bool) {
+	d, ok := r.cache.Get(r.tailKey())
+	if !ok || int64(len(d)) > r.size {
+		return nil, false
+	}
+	from := r.size - int64(len(d))
+	if off < from || off >= r.size {
+		return nil, false
+	}
+	return d[off-from:], true
+}
+
 // waitStream copies bytes [from, to) into dst once a downloader has them,
 // starting or extending one as needed.
 func (r *RemoteFile) waitStream(ctx context.Context, from, to int64, dst []byte) (int, error) {
@@ -126,6 +188,9 @@ func (r *RemoteFile) waitStream(ctx context.Context, from, to int64, dst []byte)
 	}
 	ahead := aheadBytesFor(ctx, r.aheadBytes())
 	d := r.downloaderFor(from)
+	if d == nil {
+		return 0, errNoStream
+	}
 	d.lastUsed = time.Now()
 	d.target = max(d.target, min(to+ahead, r.size))
 	r.scond.Broadcast()
@@ -145,12 +210,18 @@ func (r *RemoteFile) waitStream(ctx context.Context, from, to int64, dst []byte)
 			if ok {
 				return copy(dst, data[from-int64(i)*r.chunkSize:to-int64(i)*r.chunkSize]), nil
 			}
+			if data, ok := r.tail(from); ok && to-from <= int64(len(data)) {
+				return copy(dst, data[:to-from]), nil
+			}
 			if d.done && d.err != nil {
 				return 0, d.err
 			}
 			// Gone past these bytes without keeping them, or stopped: start
 			// a stream here.
 			d = r.downloaderFor(from)
+			if d == nil {
+				return 0, errNoStream
+			}
 			d.lastUsed = time.Now()
 			d.target = max(d.target, min(to+ahead, r.size))
 			r.scond.Broadcast()
@@ -169,7 +240,9 @@ func (r *RemoteFile) waitStream(ctx context.Context, from, to int64, dst []byte)
 			d.target = to
 			r.scond.Broadcast()
 		}
+		d.waiters++
 		r.scond.Wait()
+		d.waiters--
 	}
 }
 
@@ -195,17 +268,23 @@ func (r *RemoteFile) downloaderFor(off int64) *downloader {
 	if best != nil {
 		return best
 	}
-	for _, d := range r.streams { // pause the rest: the bytes now wanted come first
-		d.target = d.pos
-	}
-	if len(r.streams) >= maxStreams { // retire the least recently used
-		oldest := r.streams[0]
+	if len(r.streams) >= maxStreams { // retire the least recently used idle one
+		var oldest *downloader
 		for _, d := range r.streams {
-			if d.lastUsed.Before(oldest.lastUsed) {
+			if d.waiters > 0 || time.Since(d.lastUsed) < streamBusy {
+				continue // another reader's: retiring it starts a tug of war
+			}
+			if oldest == nil || d.lastUsed.Before(oldest.lastUsed) {
 				oldest = d
 			}
 		}
+		if oldest == nil {
+			return nil // all busy: the caller uses the chunk path (errNoStream)
+		}
 		oldest.stop()
+	}
+	for _, d := range r.streams { // pause the rest: the bytes now wanted come first
+		d.target = d.pos
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	d := &downloader{r: r, chunk: int(off / r.chunkSize), bufFrom: off, pos: off, target: off,
@@ -452,6 +531,8 @@ func (d *downloader) pump(parent context.Context, start int64) (int, error) {
 			if d.pos == chunkEnd { // chunk complete: cache it (whole chunks only), move on
 				if d.bufFrom == int64(d.chunk)*r.chunkSize {
 					r.cache.Put(r.key(d.chunk), d.buf)
+				} else if chunkEnd == r.size {
+					r.putTail(d.buf) // the end of the file from mid-chunk: see tailKey
 				}
 				d.prevChunk, d.prevFrom, d.prevBuf = d.chunk, d.bufFrom, d.buf
 				d.chunk++

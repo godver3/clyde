@@ -64,6 +64,9 @@ type Job struct {
 	// Hidden lists entry names removed by repair cleanup: the rest of the
 	// job (other episodes of a pack) stays visible.
 	Hidden []string `json:"hidden,omitempty"`
+	// Removed lists the hidden entries someone deleted from the mount (also
+	// in Hidden). They come back when cli_debrid wants the file again.
+	Removed []string `json:"removed,omitempty"`
 	// Folder is the job's folder name on the mount once it was given one
 	// ("Name" or "Name (2)" when another job had the name first), and
 	// FolderBase the Name it was made from. Kept so a folder never changes
@@ -414,6 +417,37 @@ func (s *Store) StoreResult(id string, r *job.Result) error {
 	return nil
 }
 
+// ReplaceMapped swaps a ready job's NZB and segment maps for corrected ones of
+// the same files (engine: volume order fix). The caller keeps a backup: a
+// crash between the two writes leaves them out of step.
+func (s *Store) ReplaceMapped(id string, nzbData []byte, r *job.Result) error {
+	s.mu.RLock()
+	j, ok := s.jobs[id]
+	ready := ok && j.Status == Ready
+	s.mu.RUnlock()
+	if !ready {
+		return ErrNotFound
+	}
+	if err := writeFile(s.path(id, "job.nzb"), nzbData); err != nil {
+		return err
+	}
+	if err := s.StoreResult(id, r); err != nil {
+		return err
+	}
+	_, err := s.MarkReady(id, r) // the size may have changed
+	return err
+}
+
+// ReadMapped reads a result with its maps from a folder holding a copy of a
+// job's files.
+func ReadMapped(dir string) (*job.Result, error) {
+	var r job.Result
+	if err := readJSON(filepath.Join(dir, "result.json"), &r); err != nil {
+		return nil, err
+	}
+	return withMaps(&r, filepath.Join(dir, mapsFile))
+}
+
 // MarkReady marks a job with a stored result ready.
 func (s *Store) MarkReady(id string, r *job.Result) (Job, error) {
 	var size int64
@@ -550,6 +584,9 @@ func writeJSON(path string, v any) error {
 	}
 	return writeFile(path, b)
 }
+
+// WriteFile replaces path atomically (temp file + rename).
+func WriteFile(path string, data []byte) error { return writeFile(path, data) }
 
 // writeFile replaces path atomically (temp file + rename).
 func writeFile(path string, data []byte) error {

@@ -1,5 +1,6 @@
 """Plex metadata snapshot -> NFO files (utilities/plex_snapshot.py)."""
 
+import json
 import os
 import tempfile
 import unittest
@@ -12,7 +13,7 @@ from utilities import nfo_writer as nw
 from utilities import plex_snapshot as ps
 
 SHOWS_XML = """<MediaContainer size="1" totalSize="1">
-<Directory ratingKey="100" title="Shetland" year="2013" summary="Show plot">
+<Directory ratingKey="100" title="Shetland" year="2013" summary="Show plot" showOrdering="tvdbDvd">
   <Guid id="tvdb://263133"/><Guid id="tmdb://46923"/><Guid id="imdb://tt2396135"/>
 </Directory></MediaContainer>"""
 
@@ -31,12 +32,17 @@ EPISODES_XML = """<MediaContainer size="3" totalSize="3">
 </Video></MediaContainer>"""
 
 
+PREFS_XML = '<MediaContainer><Setting id="showOrdering" value="aired"/><Setting id="other" value="x"/></MediaContainer>'
+
+
 def _q(_plex, path, method='get', params=None):
+    if path.endswith('/prefs'):
+        return ET.fromstring(PREFS_XML)
     kind = dict(params or []).get('type')
     return ET.fromstring(SHOWS_XML if kind == '2' else EPISODES_XML)
 
 
-class SnapshotTests(unittest.TestCase):
+class _SnapshotBase(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp()
         self.root = os.path.join(self.tmp, 'symlinks')
@@ -57,6 +63,8 @@ class SnapshotTests(unittest.TestCase):
             mock.patch.object(nw, 'library_root', return_value=self.root),
             mock.patch.object(nw, 'symlinked_mode', return_value=True),
             mock.patch.object(nw, 'mode', return_value='off'),
+            # Tests that turn it on say so ('All shows' on a default-order show)
+            mock.patch.object(nw, 'keeps_snapshot', return_value=False),
             mock.patch.object(nw, '_show_imdb_ids_in', return_value={'tt2396135'}),
             mock.patch.object(nw, '_episode_rows', side_effect=lambda imdb_id=None: [dict(r) for r in self.rows]),
             mock.patch.object(nw, '_episode_rows_by_id',
@@ -83,6 +91,8 @@ class SnapshotTests(unittest.TestCase):
         self.settings[('NFO', 'snapshot_id')] = str(sid)
         return sid, ps._write_all(sid)
 
+
+class SnapshotTests(_SnapshotBase):
     def test_snapshot_writes_plex_details_as_nfo_files(self):
         sid, c = self._take()
         self.assertEqual(c['written'], 3)  # two episodes + tvshow.nfo
@@ -99,6 +109,13 @@ class SnapshotTests(unittest.TestCase):
         snap = ps.snapshots()[0]
         self.assertEqual((snap['id'], snap['files'], snap['shows'], snap['unmatched']), (sid, 2, 1, 1))
         self.assertEqual(ps._write_all(sid)['unchanged'], 3)
+        # Plex's episode ordering at the time: the show's own and the library's default
+        c = ps._conn()
+        try:
+            data = json.loads(c.execute("SELECT data FROM shows WHERE snapshot_id = ?", (sid,)).fetchone()[0])
+        finally:
+            c.close()
+        self.assertEqual((data['show_ordering'], data['library_ordering']), ('tvdbDvd', 'aired'))
 
     def test_never_replaces_writer_or_user_nfos(self):
         with open(self.nfo(1), 'w') as f:
@@ -324,6 +341,98 @@ class SnapshotTests(unittest.TestCase):
         self.assertIn(nw.SNAPSHOT_MARKER, self._read(new_ep1_nfo))
         self.assertIn('<title>Red Bones (1)</title>', self._read(new_ep1_nfo))
         self.assertTrue(os.path.exists(os.path.join(new_show, 'tvshow.nfo')))
+
+
+class AllShowsKeepsSnapshotTests(_SnapshotBase):
+    """'All shows' on a default-order show: the snapshot's NFOs stay, Clyde's
+    are written only for files the snapshot has none for."""
+
+    def setUp(self):
+        super().setUp()
+        p = mock.patch.object(nw, '_battery', return_value=({'title': 'Shetland'}, {}))
+        p.start()
+        self.addCleanup(p.stop)
+        p = mock.patch.object(nw, '_plans', side_effect=lambda eps, show: [{'mode': 'full'}] * len(eps))
+        p.start()
+        self.addCleanup(p.stop)
+
+    _upgrade_first_episode = SnapshotTests._upgrade_first_episode
+
+    def _new_episode(self):
+        path = os.path.join(self.s1, 'Shetland (2013) - S01E03 - x.mkv')
+        os.symlink('/nonexistent/target.mkv', path)
+        self.rows.append({'id': 3, 'imdb_id': 'tt2396135', 'tmdb_id': '46923', 'title': 'Shetland', 'year': 2013,
+                          'season_number': 1, 'episode_number': 3, 'episode_title': 'Dead Water (1)',
+                          'release_date': None, 'runtime': 60, 'location_on_disk': path})
+        return path[:-4] + '.nfo'
+
+    def _write(self, keep=True):
+        with mock.patch.object(nw, 'wants_show', return_value=True), \
+                mock.patch.object(nw, 'keeps_snapshot', return_value=keep):
+            return nw.write_show('tt2396135')
+
+    def test_snapshot_nfos_stay_and_new_episode_gets_clydes(self):
+        self._take()
+        new = self._new_episode()
+        c = self._write()
+        self.assertEqual((c['written'], c['snapshot_kept'], c['foreign']), (1, 3, 0))  # 2 episodes + tvshow.nfo kept
+        self.assertIn('<title>Red Bones (1)</title>', self._read(self.nfo(1)))
+        self.assertIn(nw.SNAPSHOT_MARKER, self._read(os.path.join(self.show, 'tvshow.nfo')))
+        body = self._read(new)
+        self.assertIn(nw.MARKER, body)
+        self.assertNotIn(nw.SNAPSHOT_MARKER, body)
+        self.assertIn('<title>Dead Water (1)</title>', body)
+
+    def test_clydes_nfos_give_way_to_the_snapshot_again(self):
+        # An earlier 'All shows' run (or a chosen order set back to default)
+        # replaced the snapshot's NFO
+        self._take()
+        with open(self.nfo(1), 'w') as f:
+            f.write(f'<?xml version="1.0"?>\n{nw.MARKER}\n<episodedetails><title>db 1</title></episodedetails>')
+        self._write()
+        self.assertIn('<title>Red Bones (1)</title>', self._read(self.nfo(1)))
+
+    def test_chosen_order_show_gets_clydes_everywhere(self):
+        self._take()
+        self._write(keep=False)
+        body = self._read(self.nfo(1))
+        self.assertNotIn(nw.SNAPSHOT_MARKER, body)
+        self.assertIn('<title>db 1</title>', body)
+
+    def test_full_snapshot_run_puts_its_nfos_back_over_clydes(self):
+        sid, _c = self._take()
+        with open(self.nfo(2), 'w') as f:
+            f.write(f'<?xml version="1.0"?>\n{nw.MARKER}\n<episodedetails/>')
+        with mock.patch.object(nw, 'wants_show', return_value=True), \
+                mock.patch.object(nw, 'keeps_snapshot', return_value=True):
+            c = ps._write_all(sid)
+        self.assertEqual(c['writer_shows'], 0)
+        self.assertIn('<title>Red Bones (2)</title>', self._read(self.nfo(2)))
+
+    def test_upgrade_keeps_the_snapshot_nfo(self):
+        new = self._upgrade_first_episode('Shetland (2013) - S01E01 - 2160p.mkv')
+        with mock.patch.object(nw, 'wants_show', return_value=True), \
+                mock.patch.object(nw, 'keeps_snapshot', return_value=True):
+            self.assertTrue(ps.carry_to_symlink(1, new))
+            nw.write_show('tt2396135', rows=[dict(self.rows[0], location_on_disk=new)], prune=False,
+                          only_paths=[new])
+        self.assertIn('<title>Red Bones (1)</title>', self._read(new[:-4] + '.nfo'))
+
+
+class KeepsSnapshotTests(unittest.TestCase):
+    def _keeps(self, *, override='auto', snapshot=4, order=None):
+        with mock.patch.object(nw, 'show_override', return_value=override), \
+                mock.patch.object(ps, 'in_use', return_value=snapshot), \
+                mock.patch('cli_battery.app.episode_order.show_episode_order', return_value=order):
+            return nw.keeps_snapshot('tt1')
+
+    def test_default_order_with_snapshot(self):
+        self.assertTrue(self._keeps())
+
+    def test_chosen_order_full_override_or_no_snapshot(self):
+        self.assertFalse(self._keeps(order='tvdb:dvd'))
+        self.assertFalse(self._keeps(override='full'))
+        self.assertFalse(self._keeps(snapshot=None))
 
 
 class MatchPathTests(unittest.TestCase):

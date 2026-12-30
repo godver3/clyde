@@ -15,8 +15,10 @@ NFO files are small text files next to your episode files that carry Clyde's tit
 Pick one mode. Clyde asks you to confirm.
 
 *   **Off:** No NFO files. Plex shows its own details. Shows whose numbering differs from Plex's (custom orders, many anime) show Plex's episode details from 3 December. Turning Off also puts Plex's previous agent back and deletes the NFO files Clyde wrote. Snapshot NFO files come back in their place.
-*   **Shows with a changed episode order:** NFO files only for shows you set to another order (Show options or Manual Assign). They are written automatically when you change the order. Other shows look as Plex makes them.
-*   **All shows:** Every show gets NFO files. Where Plex already numbers an episode the same way, the file is minimal, so Plex still supplies the title, description, thumbnail and cast. Only episodes Plex would mix up get Clyde's details. This also fixes default-order shows that TMDB numbers differently.
+*   **Shows with a changed episode order:** NFO files only for shows you set to another order (Show options or Manual Assign). They are written automatically when you change the order. Every other show is left to Plex, so from 3 December ongoing shows pick up TMDB's details for new episodes.
+*   **All shows:** Every show gets NFO files. Shows on their default order keep your snapshot's files and their Plex episode ordering, so they look the same after 3 December; only episodes and shows added later get Clyde's files, in the order your library uses (TheTVDB for most). Shows with a changed episode order get Clyde's files in that order. Where Plex already numbers an episode the same way, the file is minimal, so Plex still supplies the title, description, thumbnail and cast. Use this to keep TheTVDB's order everywhere.
+*   **Two-part episodes** that aired on back-to-back days get their own title, not the next episode's.
+*   **Changing a show's episode order** moves and renames each episode's own subtitles with it (existing files are never overwritten). **Setting a show back to its default order** restores the Plex ordering recorded in the snapshot.
 
 *   **Switch my Plex TV library to the NFO agent when NFO files are turned on:** Ticked, turning NFO files on also switches the Plex TV library to the NFO agent and refreshes it. Unticked, Clyde only writes the NFO files and Plex stays exactly as it is. You can switch later with **Set up Plex agent**.
 *   NFO files go under the symlinked files path shown on the page: a `tvshow.nfo` (ids only) and one `.nfo` per episode file. They are kept up to date when episodes are added, upgraded, removed or renumbered.
@@ -38,6 +40,7 @@ Pick one mode. Clyde asks you to confirm.
 *   Click a show to compare every episode file with what Plex shows for that season and episode. The result lists how many are right, wrong or not in Plex yet, with the title Plex shows and the one it should show.
 *   **NFO files for this show** is a per-show override: **Follow the mode**, **Always full details** or **No NFO files**.
 *   **Fix: rewrite and refresh in Plex** rewrites the show's NFO files and refreshes it in Plex. Check again after a minute.
+*   The check also flags two-part episodes whose title belongs to the neighbouring episode.
 
 **Save Plex's current episode details (snapshot):**
 
@@ -46,4 +49,5 @@ Pick one mode. Clyde asks you to confirm.
 *   It works with NFO files Off. The files wait until you switch Plex (or Jellyfin, Emby, Kodi) to an agent that reads them.
 *   NFO files Clyde makes for a mode, and NFO files you made yourself, are never replaced. Upgraded episodes keep theirs.
 *   The list shows each snapshot with its date, episodes and shows. **Use this one** writes that snapshot's NFO files into the library and replaces the other snapshot files. **Rewrite** does it again for the one in use. **Delete snapshot NFO files** removes the files but keeps the snapshots.
-*   Every snapshot is also kept in `plex_metadata_snapshot.db`.
+*   Every snapshot is also kept in `plex_metadata_snapshot.db`, with each show's Plex ordering at the time (the Database page can show it as **plex_ordering**, next to **episode_order**).
+*   If you use Plex with Symlinked/Local and have no snapshot yet, Clyde shows a one-time pop-up that takes one with a click. It stops appearing after 3 December.

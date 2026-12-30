@@ -2,6 +2,7 @@ package nntp
 
 import (
 	"context"
+	"math"
 	"regexp"
 	"sort"
 	"strconv"
@@ -18,10 +19,12 @@ const (
 	// with a free connection: the first server carries the load until it is
 	// full, the next ones only take overflow.
 	FillFirst LoadMode = iota
-	// Balanced asks the least-loaded primary first (busy connections over
-	// the connections the request may use), rotating between equally loaded
-	// ones, so every primary carries load in proportion to its connections.
-	// Backups are never part of it.
+	// Balanced asks first the primary expected to deliver soonest: (busy
+	// connections + 1) x its recent time per MB / the connections the
+	// request may use, rotating between equal scores. A fast server with
+	// free connections takes the work; a slow one gets requests once the
+	// fast ones are busy. A slow verdict fades over about a minute, so the
+	// server is asked (and measured) again. Backups are never part of it.
 	Balanced
 )
 
@@ -48,8 +51,8 @@ func (c *Client) SetLoadMode(m LoadMode) { c.mode.Store(int32(m)) }
 func (c *Client) LoadMode() LoadMode { return LoadMode(c.mode.Load()) }
 
 // order returns the indexes of idx (into left) in the order to try them.
-// FillFirst keeps list order. Balanced sorts by load, starting the scan of
-// equal loads at a rotating position, and puts providers the hint says
+// FillFirst keeps list order. Balanced sorts by expected delivery (see
+// Balanced), starting the scan of equal scores at a rotating position, and puts providers the hint says
 // keep missing this file's articles last (still asked, never skipped).
 // Backups are never balanced. In both modes a provider throttled after "too many connections" goes
 // last, so it isn't redialed on every request while others can serve.
@@ -79,13 +82,39 @@ func (c *Client) order(ctx context.Context, left []*pool, idx []int, prio Priori
 		out[i] = idx[(start+i)%len(idx)]
 	}
 	type load struct {
-		busy, usable int
-		throttled    bool
+		score     float64
+		throttled bool
+	}
+	// A server not measured yet counts as fast as the fastest measured
+	// one, so it gets asked and measured.
+	now := nowFunc()
+	speeds := make(map[int]float64, len(out))
+	fades := make(map[int]float64, len(out))
+	fastest := 0.0
+	for _, i := range out {
+		s, fade := left[i].speedFaded(now)
+		speeds[i], fades[i] = s, fade
+		if s > 0 && (fastest == 0 || s < fastest) {
+			fastest = s
+		}
+	}
+	if fastest == 0 {
+		fastest = 1
 	}
 	loads := make(map[int]load, len(out))
 	for _, i := range out {
 		b, u := left[i].load(prio)
-		loads[i] = load{b, u, left[i].throttled()}
+		s := speeds[i]
+		if s <= 0 {
+			s = fastest
+		}
+		// An old slow verdict drifts back toward the fastest server, so a
+		// server that had a bad spell is asked and re-measured instead of
+		// never (one slow first sample used to sideline it for good).
+		if s > fastest {
+			s = fastest + (s-fastest)*fades[i]
+		}
+		loads[i] = load{float64(b+1) * s / float64(u), left[i].throttled()}
 	}
 	hint := missHintFrom(ctx)
 	sort.SliceStable(out, func(a, b int) bool {
@@ -99,9 +128,7 @@ func (c *Client) order(ctx context.Context, left []*pool, idx []int, prio Priori
 				return db
 			}
 		}
-		la, lb := loads[out[a]], loads[out[b]]
-		// busy/usable, compared without division.
-		return la.busy*lb.usable < lb.busy*la.usable
+		return loads[out[a]].score < loads[out[b]].score
 	})
 	return out
 }
@@ -117,6 +144,54 @@ func (pl *pool) load(prio Priority) (busy, usable int) {
 	}
 	return busy, max(usable, 1)
 }
+
+// speedAlpha weighs each new sample in a provider's time per MB;
+// speedMinBytes: smaller articles are mostly round trip and not counted.
+const (
+	speedAlpha    = 0.2
+	speedMinBytes = 64 << 10
+)
+
+// recordSpeed adds one delivered article to the provider's time per MB.
+func (pl *pool) recordSpeed(n int, d time.Duration) {
+	if n < speedMinBytes || d <= 0 {
+		return
+	}
+	sample := float64(d) / float64(time.Millisecond) / (float64(n) / (1 << 20))
+	for {
+		old := pl.msPerMB.Load()
+		next := sample
+		if cur := math.Float64frombits(old); cur > 0 {
+			next = cur + speedAlpha*(sample-cur)
+		}
+		if pl.msPerMB.CompareAndSwap(old, math.Float64bits(next)) {
+			pl.speedAt.Store(nowFunc().UnixNano())
+			return
+		}
+	}
+}
+
+// speedFade: a speed measured this long ago counts e^-1 as much
+// (weight e^(-age/speedFade)).
+const speedFade = time.Minute
+
+// nowFunc is the clock for speed ages (tests move it).
+var nowFunc = time.Now
+
+// speedFaded returns the provider's time per MB (0 = not measured) and the
+// weight that measurement still carries at now.
+func (pl *pool) speedFaded(now time.Time) (msPerMB, fade float64) {
+	fade = 1
+	if at := pl.speedAt.Load(); at > 0 {
+		if age := now.Sub(time.Unix(0, at)); age > 0 {
+			fade = math.Exp(-float64(age) / float64(speedFade))
+		}
+	}
+	return pl.speed(), fade
+}
+
+// speed returns the provider's recent time per MB, 0 when not measured.
+func (pl *pool) speed() float64 { return math.Float64frombits(pl.msPerMB.Load()) }
 
 // missDemote: after this many "no such article" answers for one file, a
 // provider is asked last for that file's articles (Balanced only). A

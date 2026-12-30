@@ -18,6 +18,12 @@ A collection this module created is reconciled fully and deleted when its
 preset is switched off or drops below min_items. A collection that already
 existed under the same name is taken over add-only: items the user put there
 are never removed and the collection is never deleted.
+
+Home rotation (off by default, "home_rotation_enabled"): a few of the collections
+this module created are promoted to the Plex Home screen / Recommended tab and
+swapped on a schedule, per library. Seasonal presets in season take slots first.
+Collections that were taken over, or that the user already promoted in Plex,
+are never touched.
 """
 
 import json
@@ -25,7 +31,7 @@ import logging
 import os
 import threading
 import time
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Dict, List, Optional
 
 import requests
@@ -135,6 +141,19 @@ PRESETS: Dict[str, dict] = {
                   'source': 'tmdb_company', 'companies': '3172', 'types': ('movie',)},
 }
 
+# In-season windows, used ONLY to decide which presets get Home slots first.
+# (start month, start day, end month, end day), inclusive; may wrap the new year.
+SEASON_WINDOWS = {
+    'valentines': (2, 1, 2, 14),
+    'thanksgiving': (11, 15, 11, 30),
+    'halloween': (10, 1, 10, 31),
+    'christmas': (12, 1, 12, 26),
+    'new_years': (12, 27, 1, 2),
+}
+
+DEFAULT_HOME_SLOTS = 3
+DEFAULT_ROTATION_DAYS = 7
+
 _KIND_WORD = {'movie': 'Movies', 'show': 'Shows'}
 _TMDB_MEDIA = {'movie': 'movie', 'show': 'tv'}
 _TMDB_SOURCES = {'tmdb_keyword', 'tmdb_discover', 'tmdb_chart', 'tmdb_company'}
@@ -193,6 +212,7 @@ def get_status() -> dict:
         'last_summary': state.get('last_summary') or {},
         'collections_managed': len(managed),
         'enabled': enabled_presets(),
+        'home_rotation': _home_status(state),
     }
 
 
@@ -468,6 +488,240 @@ def _drop_collection(ctx: dict, skey: str, state: dict) -> None:
     logger.info(f"[PresetCollections] Removed collection '{entry.get('name')}'")
 
 
+# ── Home rotation ─────────────────────────────────────────────────────────────
+# state['home']     {skey: {section, rk, name, identifier, promoted, user_owned, flags}}
+# state['rotation'] {section: {swapped_at}}, plus 'last_shown': {skey: iso}
+# Hubs are never DELETEd: demoting is a PUT with every flag at 0, so a hub the
+# user (or Plex) owns is never removed and a hub we made just goes quiet.
+
+_FLAG_PARAMS = (('recommended', 'promotedToRecommended'),
+                ('own_home', 'promotedToOwnHome'),
+                ('shared_home', 'promotedToSharedHome'))
+
+
+def _int_setting(key: str, default: int) -> int:
+    try:
+        return max(1, int(get_setting(SETTINGS_SECTION, key, default) or default))
+    except (TypeError, ValueError):
+        return default
+
+
+def _home_flags() -> dict:
+    return {
+        'recommended': bool(get_setting(SETTINGS_SECTION, 'home_recommended', True)),
+        'own_home': bool(get_setting(SETTINGS_SECTION, 'home_owner', True)),
+        'shared_home': bool(get_setting(SETTINGS_SECTION, 'home_shared', True)),
+    }
+
+
+def in_season(key: str, today: date) -> bool:
+    win = SEASON_WINDOWS.get(key)
+    if not win:
+        return False
+    start, end = (win[0], win[1]), (win[2], win[3])
+    md = (today.month, today.day)
+    return start <= md <= end if start <= end else (md >= start or md <= end)
+
+
+def _iso(dt: datetime) -> str:
+    return dt.strftime('%Y-%m-%dT%H:%M:%S')
+
+
+def _parse_iso(value) -> Optional[datetime]:
+    try:
+        return datetime.strptime(value, '%Y-%m-%dT%H:%M:%S').replace(tzinfo=timezone.utc)
+    except (TypeError, ValueError):
+        return None
+
+
+def _truthy(v) -> bool:
+    if isinstance(v, str):
+        return v.strip().lower() in ('1', 'true')
+    return bool(v)
+
+
+def _hub_read(ctx: dict, section: str, rk: str) -> Optional[dict]:
+    """The collection's managed hub as {identifier, recommended, own_home, shared_home}, or None."""
+    try:
+        container = _plex_get(ctx['plex_url'], ctx['token'], f'/hubs/sections/{section}/manage',
+                              {'metadataItemId': rk})
+    except requests.HTTPError as e:
+        if e.response is not None and e.response.status_code == 404:
+            return None
+        raise
+    hubs = container.get('Hub') or []
+    if not hubs:
+        return None
+    h = hubs[0]
+    return {'identifier': h.get('identifier') or f'custom.collection.{section}.{rk}',
+            'recommended': _truthy(h.get('promotedToRecommended')),
+            'own_home': _truthy(h.get('promotedToOwnHome')),
+            'shared_home': _truthy(h.get('promotedToSharedHome'))}
+
+
+def _hub_params(flags: dict) -> dict:
+    return {param: 1 if flags.get(name) else 0 for name, param in _FLAG_PARAMS}
+
+
+def _hub_write(ctx: dict, section: str, rk: str, hub: Optional[dict], flags: dict) -> str:
+    """POST when the collection has no managed hub yet, PUT when it does. Returns the identifier."""
+    from database.plex_collections import _headers
+    url, headers = ctx['plex_url'], _headers(ctx['token'])
+    if hub is None:
+        resp = requests.post(f'{url}/hubs/sections/{section}/manage', headers=headers,
+                             params={'metadataItemId': rk, **_hub_params(flags)}, timeout=30)
+        identifier = f'custom.collection.{section}.{rk}'
+        try:
+            identifier = (resp.json().get('MediaContainer', {}).get('Hub') or [{}])[0].get('identifier') or identifier
+        except Exception:
+            pass
+    else:
+        identifier = hub['identifier']
+        resp = requests.put(f'{url}/hubs/sections/{section}/manage/{identifier}', headers=headers,
+                            params=_hub_params(flags), timeout=30)
+    resp.raise_for_status()
+    return identifier
+
+
+def _promote(ctx: dict, skey: str, entry: dict, flags: dict, home: dict) -> str:
+    """Promote one collection. Returns 'ours' or 'user' (already promoted in Plex by someone else)."""
+    section, rk = entry['section'], entry['rk']
+    hub = _hub_read(ctx, section, rk)
+    if hub and (hub['recommended'] or hub['own_home'] or hub['shared_home']):
+        home[skey] = {'section': section, 'rk': rk, 'name': entry.get('name'), 'identifier': hub['identifier'],
+                      'promoted': False, 'user_owned': True}
+        return 'user'
+    identifier = _hub_write(ctx, section, rk, hub, flags)
+    home[skey] = {'section': section, 'rk': rk, 'name': entry.get('name'), 'identifier': identifier,
+                  'promoted': True, 'user_owned': False, 'flags': dict(flags)}
+    return 'ours'
+
+
+def _demote(ctx: dict, skey: str, home: dict) -> None:
+    """Switch off a hub Clyde promoted, after re-reading it. Never touches one we didn't promote."""
+    rec = home.get(skey) or {}
+    if not rec.get('promoted'):
+        return
+    hub = _hub_read(ctx, rec['section'], rec['rk'])
+    if hub and (hub['recommended'] or hub['own_home'] or hub['shared_home']):
+        _hub_write(ctx, rec['section'], rec['rk'], hub, {})
+    rec['promoted'] = False
+    rec['flags'] = {}
+
+
+def _release_all(ctx: dict, state: dict) -> None:
+    home = state.setdefault('home', {})
+    for skey in list(home):
+        try:
+            _demote(ctx, skey, home)
+            home.pop(skey, None)
+        except Exception as e:
+            ctx['summary']['errors'].append(f"Home rotation, demote {home[skey].get('name')}: {e}")
+            logger.warning(f"[PresetCollections] Could not demote '{home[skey].get('name')}': {e}")
+    state.get('rotation', {}).pop('sections', None)
+
+
+def rotate_home(ctx: dict, state: dict, now: datetime) -> None:
+    """Promote up to N Clyde-made collections per library to Home / Recommended and swap them on a schedule."""
+    flags = _home_flags()
+    enabled = bool(get_setting(SETTINGS_SECTION, 'home_rotation_enabled', False)) and any(flags.values())
+    home = state.setdefault('home', {})
+    if not enabled:
+        if home:
+            _release_all(ctx, state)
+        return
+
+    slots = _int_setting('home_slots', DEFAULT_HOME_SLOTS)
+    days = _int_setting('rotation_days', DEFAULT_ROTATION_DAYS)
+    rotation = state.setdefault('rotation', {})
+    last_shown = rotation.setdefault('last_shown', {})
+    sections = rotation.setdefault('sections', {})
+    managed = state.get('managed') or {}
+
+    # Hubs for collections that no longer exist went with the collection.
+    for skey in [k for k in home if k not in managed or managed[k].get('adopted')]:
+        home.pop(skey, None)
+
+    pools: Dict[str, Dict[str, dict]] = {}
+    for skey, entry in managed.items():
+        if not entry.get('adopted') and entry.get('rk') and entry.get('section'):
+            pools.setdefault(str(entry['section']), {})[skey] = entry
+    for section in [s for s in sections if s not in pools]:
+        sections.pop(section, None)
+
+    for section, pool in pools.items():
+        try:
+            _rotate_section(ctx, state, section, pool, flags, slots, days, now)
+        except Exception as e:
+            ctx['summary']['errors'].append(f'Home rotation (library {section}): {e}')
+            logger.warning(f"[PresetCollections] Home rotation for library {section} failed: {e}")
+
+
+def _rotate_section(ctx, state, section, pool, flags, slots, days, now) -> None:
+    home = state['home']
+    rotation = state['rotation']
+    last_shown = rotation['last_shown']
+    sec = rotation['sections'].setdefault(section, {})
+    swapped = _parse_iso(sec.get('swapped_at'))
+    due = swapped is None or now - swapped >= timedelta(days=days)
+
+    def ours(k):
+        return bool(home.get(k, {}).get('promoted'))
+
+    def seasonal(k):
+        return pool[k].get('preset') in SEASON_WINDOWS
+
+    eligible = [k for k in pool if not seasonal(k) or in_season(pool[k].get('preset'), now.date())]
+    in_season_keys = sorted((k for k in eligible if seasonal(k)),
+                            key=lambda k: (0 if ours(k) and not due else 1, last_shown.get(k, ''), k))
+    others = sorted((k for k in eligible if not seasonal(k)), key=lambda k: (last_shown.get(k, ''), k))
+    keep_current = [] if due else sorted(k for k in others if ours(k))
+    ranked = in_season_keys + keep_current + [k for k in others if k not in keep_current]
+
+    chosen = []
+    for skey in ranked:
+        if len(chosen) >= slots:
+            break
+        try:
+            if ours(skey):
+                if home[skey].get('flags') != flags:
+                    hub = _hub_read(ctx, section, pool[skey]['rk'])
+                    _hub_write(ctx, section, pool[skey]['rk'], hub, flags)
+                    home[skey]['flags'] = dict(flags)
+                chosen.append(skey)
+                if due:
+                    last_shown[skey] = _iso(now)
+            elif _promote(ctx, skey, pool[skey], flags, home) == 'ours':
+                chosen.append(skey)
+                last_shown[skey] = _iso(now)
+        except Exception as e:
+            ctx['summary']['errors'].append(f"Home rotation, {pool[skey].get('name')}: {e}")
+            logger.warning(f"[PresetCollections] Could not promote '{pool[skey].get('name')}': {e}")
+
+    for skey in [k for k in pool if ours(k) and k not in chosen]:
+        try:
+            _demote(ctx, skey, home)
+        except Exception as e:
+            ctx['summary']['errors'].append(f"Home rotation, demote {pool[skey].get('name')}: {e}")
+            logger.warning(f"[PresetCollections] Could not demote '{pool[skey].get('name')}': {e}")
+
+    if due:
+        sec['swapped_at'] = _iso(now)
+
+
+def _home_status(state: dict) -> dict:
+    rotation = state.get('rotation') or {}
+    swaps = [t for t in (_parse_iso(v.get('swapped_at')) for v in (rotation.get('sections') or {}).values()) if t]
+    next_swap = None
+    if swaps:
+        next_swap = _iso(min(swaps) + timedelta(days=_int_setting('rotation_days', DEFAULT_ROTATION_DAYS)))[:10]
+    return {
+        'enabled': bool(get_setting(SETTINGS_SECTION, 'home_rotation_enabled', False)),
+        'on_home': sorted(h.get('name') for h in (state.get('home') or {}).values() if h.get('promoted')),
+        'next_swap': next_swap,
+    }
+
+
 # ── Run ───────────────────────────────────────────────────────────────────────
 
 def _desired_for_preset(key: str, preset: dict, ctx: dict, state: dict) -> List[tuple]:
@@ -508,7 +762,7 @@ def run_preset_collections() -> dict:
         _run_lock.release()
 
 
-def _run() -> dict:
+def _run(now: Optional[datetime] = None) -> dict:
     from database.plex_collections import _get_plex_credentials, _get_library_sections, _get_machine_id
 
     state = _load_state()
@@ -561,6 +815,12 @@ def _run() -> dict:
             _drop_collection(ctx, skey, state)
         except Exception as e:
             logger.warning(f"[PresetCollections] Could not remove '{entry.get('name')}': {e}")
+
+    try:
+        rotate_home(ctx, state, now or datetime.now(timezone.utc))
+    except Exception as e:
+        ctx['summary']['errors'].append(f'Home rotation: {e}')
+        logger.warning(f"[PresetCollections] Home rotation failed: {e}")
 
     state['last_run'] = datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%S')
     state['last_summary'] = ctx['summary']

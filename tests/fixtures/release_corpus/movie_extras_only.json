@@ -1,0 +1,39 @@
+{
+  "why": "A bonus-features release was ranked first for the movie and replaced it.",
+  "item": {
+    "imdb_id": "tt1201607",
+    "tmdb_id": "1",
+    "title": "Harry Potter and the Deathly Hallows: Part 2",
+    "year": 2011,
+    "type": "movie",
+    "genres": [
+      "Fantasy"
+    ]
+  },
+  "metadata": {
+    "title": "Harry Potter and the Deathly Hallows: Part 2",
+    "year": 2011,
+    "runtime": 130
+  },
+  "releases": [
+    {
+      "title": "Harry.Potter.and.the.Deathly.Hallows.Part.2.2011.EXTRAS.1080p.BluRay.H264-RMXTRAS",
+      "size": 9,
+      "seeders": 50
+    },
+    {
+      "title": "Harry.Potter.and.the.Deathly.Hallows.Part.2.2011.1080p.BluRay.x264-GRP",
+      "size": 9,
+      "seeders": 50
+    }
+  ],
+  "expect": {
+    "accepted": [
+      "Harry.Potter.and.the.Deathly.Hallows.Part.2.2011.1080p.BluRay.x264-GRP"
+    ],
+    "rejected": {
+      "Harry.Potter.and.the.Deathly.Hallows.Part.2.2011.EXTRAS.1080p.BluRay.H264-RMXTRAS": "Bonus features"
+    },
+    "best": "Harry.Potter.and.the.Deathly.Hallows.Part.2.2011.1080p.BluRay.x264-GRP"
+  }
+}

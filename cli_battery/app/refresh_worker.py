@@ -42,6 +42,16 @@ REQUEST_INTERVAL = 3  # seconds between Trakt API calls
 _last_updates_check: datetime | None = None
 
 
+def _report_renumbered(imdb_id: str) -> None:
+    """Library rows of the show whose episode the refresh moved to another
+    season/episode are logged (database/episode_identity.py); never moved."""
+    try:
+        from database.episode_identity import log_renumbered
+        log_renumbered(imdb_id)
+    except Exception as e:
+        logger.debug(f"Renumbered-episode check for {imdb_id} failed: {e}")
+
+
 def start():
     """Start the background refresh worker (idempotent)."""
     global _thread
@@ -159,6 +169,7 @@ def _refresh_from_updates():
             with managed_session() as session:
                 _refresh_show(imdb_id, session)
             refreshed += 1
+            _report_renumbered(imdb_id)
         except Exception as e:
             logger.error(f"Error refreshing show {imdb_id} from updates: {e}")
         time.sleep(REQUEST_INTERVAL)
@@ -228,6 +239,7 @@ def _refresh_stale_fallback():
             with managed_session() as session:
                 _refresh_show(imdb_id, session)
             refreshed += 1
+            _report_renumbered(imdb_id)
         except Exception as e:
             logger.error(f"Error refreshing stale show {imdb_id}: {e}")
         time.sleep(REQUEST_INTERVAL)

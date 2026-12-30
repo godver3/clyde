@@ -324,9 +324,10 @@ class QueueManager:
                                  if queue.contains_item_id(item_id):
                                      logging.warning(f"Item {item_id} found in {queue_name}Queue despite DB state '{current_state}'. Returning '{queue_name}'.")
                                      return queue_name
-                             # If still not found after checking temporary queues
-                             logging.error(f"Item {item_id} state is '{current_state}' but not found in any likely queue after fallback check.")
-                             return None # Or return current_state cautiously?
+                         # Only after every queue was checked (the return used to sit inside the loop,
+                         # so only the first queue in dict order was ever looked at).
+                         logging.error(f"Item {item_id} state is '{current_state}' but not found in any likely queue after fallback check.")
+                         return None # Or return current_state cautiously?
                 elif current_state:
                      logging.warning(f"Item {item_id} has state '{current_state}' in DB, which does not correspond to a known queue.")
                      return None # State exists but no matching queue
@@ -1102,6 +1103,16 @@ class QueueManager:
         if delay_hours > 0:
             logging.info(f"Item {item_identifier} reached blacklist condition in {from_queue}. Moving to Final_Check queue for {delay_hours} hours.")
             # Use internal move method - no need to record exit/entry again here as _move does it
+            # The delay counts from now. Without this the timestamp was only backfilled
+            # once (from last_updated), so an item reaching Final_Check a second time
+            # kept its old timestamp and skipped the delay.
+            try:
+                from database.database_writing import update_media_item
+                now = datetime.now()
+                update_media_item(item['id'], final_check_add_timestamp=now)
+                item['final_check_add_timestamp'] = now
+            except Exception as e:
+                logging.error(f"Could not stamp Final_Check entry time for {item_identifier}: {e}")
             self._move_item_to_queue(item, from_queue, "Final_Check", "Final_Check")
         else:
             logging.info(f"Item {item_identifier} reached blacklist condition in {from_queue}. Final check delay is 0, proceeding to blacklist/fallback.")

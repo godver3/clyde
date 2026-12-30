@@ -54,7 +54,7 @@ def _nfo_kind(path: str) -> str:
 
 def check_show(imdb_id: str, plex=None) -> Dict:
     from utilities import nfo_writer
-    from utilities.nfo_sources import _days, _similar
+    from utilities.nfo_sources import _days, _similar, neighbour_fits_better
     from utilities.plex_order_metadata import _plex_show
     rows = [r for r in nfo_writer._episode_rows(imdb_id) if os.path.lexists(r['location_on_disk'])]
     out = {'imdb_id': imdb_id, 'files': len(rows), 'override': nfo_writer.show_override(imdb_id),
@@ -76,6 +76,9 @@ def check_show(imdb_id: str, plex=None) -> Dict:
             out['library_uses_nfo_agent'] = None
             out['agent_error'] = str(e)
     plex_eps = {(e.seasonNumber, e.index): e for e in show.episodes()}
+
+    def _aired(e):
+        return e.originallyAvailableAt.strftime('%Y-%m-%d') if e.originallyAvailableAt else None
     seen = set()
     for r in sorted(rows, key=lambda r: (r['season_number'] or 0, r['episode_number'] or 0)):
         key = (r['season_number'], r['episode_number'])
@@ -87,9 +90,13 @@ def check_show(imdb_id: str, plex=None) -> Dict:
         if e is None:
             out['missing'].append({'episode': label, 'expected': r.get('episode_title')})
             continue
-        plex_date = e.originallyAvailableAt.strftime('%Y-%m-%d') if e.originallyAvailableAt else None
-        d = _days(r.get('release_date'), plex_date)
-        if _similar(e.title, r.get('episode_title')) >= 0.8 or (d is not None and d <= 2):
+        d = _days(r.get('release_date'), _aired(e))
+        # A same-week date only counts when no neighbour is clearly the
+        # expected episode (two-parts aired on consecutive days)
+        if _similar(e.title, r.get('episode_title')) >= 0.8 or (
+                d is not None and d <= 2 and not neighbour_fits_better(
+                    r.get('episode_title'), r.get('release_date'), e.title,
+                    ((o.title, _aired(o)) for k, o in plex_eps.items() if k != key))):
             out['right'] += 1
         else:
             out['wrong'].append({'episode': label, 'plex': e.title, 'expected': r.get('episode_title'),

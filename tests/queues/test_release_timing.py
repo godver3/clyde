@@ -129,3 +129,21 @@ def test_no_results_on_release_day_sleeps_even_for_never_sleep_versions(app_sett
     qm.move_to_sleeping.assert_called_once()
     qm.initiate_final_check_or_blacklist.assert_not_called()
     fallback.assert_not_called()  # no switch to the fallback version on the release day
+
+
+# ── Queue airtime offsets (one rule for Wanted, Unreleased, Scraping, Adding) ──
+
+def test_offsets_default_to_zero_like_the_settings_page(app_settings):
+    # Four readers used to fall back to 19 h for movies when the key was missing.
+    app_settings['Queue'] = {}
+    assert rt.offset_hours_for('movie') == 0.0
+    assert rt.offset_hours_for('episode') == 0.0
+
+
+def test_each_type_uses_its_own_offset(app_settings):
+    app_settings['Queue'] = {'movie_airtime_offset': '-4', 'episode_airtime_offset': '2.5'}
+    assert rt.offset_hours_for('movie') == -4.0
+    assert rt.offset_hours_for('episode') == 2.5
+    assert rt.offset_hours_for('show') == 0.0
+    app_settings['Queue'] = {'movie_airtime_offset': 'abc'}
+    assert rt.offset_hours_for('movie') == 0.0

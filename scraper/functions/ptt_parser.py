@@ -95,8 +95,55 @@ def _drop_group_season(title: str, result: Dict[str, Any]) -> Dict[str, Any]:
     return result
 
 
+# German "Staffel" / Italian "Stagione" (season), optionally followed by "Folge" /
+# "Episodio" (episode). PTT reads none of these: "Show Staffel 2" parses with no
+# season and keeps "Staffel 2" in the title, and "Staffel 1-3" parses as episodes 1-3.
+_SEP = r'[\s._-]*'
+_SEASON_WORD = r'(?:Staffel|Stagione)'
+_SEASON_EPISODE_WORD_RE = re.compile(
+    rf'\b{_SEASON_WORD}{_SEP}(\d{{1,2}}){_SEP}(?:Folge|Episodio|Episode|Ep){_SEP}(\d{{1,3}})\b', re.IGNORECASE)
+_SEASON_RANGE_WORD_RE = re.compile(rf'\b{_SEASON_WORD}{_SEP}(\d{{1,2}})\s*-\s*(\d{{1,2}})\b', re.IGNORECASE)
+_SEASON_WORD_RE = re.compile(rf'\b{_SEASON_WORD}{_SEP}(\d{{1,2}})\b', re.IGNORECASE)
+
+
+def convert_season_words(title: str) -> str:
+    """Rewrite German/Italian season and episode words to SxxExx so PTT parses them.
+
+      "Show Staffel 2 Folge 5"     -> "Show S02E05"
+      "Show.Stagione.2.Episodio.5" -> "Show.S02E05"
+      "Show Staffel 1-3"           -> "Show S01-S03"
+      "Show Stagione 2 ITA"        -> "Show S02 ITA"
+
+    A lone "Folge 5" / "Episodio 5" is left alone: PTT already reads it as an episode,
+    and the same words appear in movie names ("Star Wars Episodio 1").
+    """
+    if not title or not re.search(_SEASON_WORD, title, re.IGNORECASE):
+        return title
+    title = _SEASON_EPISODE_WORD_RE.sub(lambda m: f"S{int(m.group(1)):02d}E{int(m.group(2)):02d}", title)
+    title = _SEASON_RANGE_WORD_RE.sub(lambda m: f"S{int(m.group(1)):02d}-S{int(m.group(2)):02d}", title)
+    return _SEASON_WORD_RE.sub(lambda m: f"S{int(m.group(1)):02d}", title)
+
+
+# Fansub episode names with the dash glued to the title: "[Moozzi2] Saiki Kusuo
+# no Sainan-07 [BD 1920x1080 x.264 Flac]". PTT reads "Title - 07 [...]" as
+# episode 7 but finds no episode in "Title-07 [...]". Only names that open with
+# a "[group] " tag and put a bracket, a v2 tag or the end right after the number.
+# The word glued to the number needs a lowercase letter: all-caps words are
+# part of the title ("[CyC] R-15", "MADOX-01") or a release code ("IPZ-571").
+_GLUED_DASH_EPISODE_RE = re.compile(
+    r"^(\s*\[[^\]]+\]\s+[^\[\]()]*?[A-Za-z0-9'!.]*[a-z][A-Za-z0-9'!.]*)-(\d{2,3})((?:v\d)?\s*(?:[\[(]|$))")
+
+
+def convert_glued_dash_episode(title: str) -> str:
+    """"[Grp] Show-07 [1080p]" -> "[Grp] Show - 07 [1080p]" so PTT reads episode 7."""
+    if not title or '-' not in title:
+        return title
+    return _GLUED_DASH_EPISODE_RE.sub(r'\1 - \2\3', title, count=1)
+
+
 def parse_title_unwrapped(title: str, parse=parse_title) -> Dict[str, Any]:
     """PTT parse that retries without the wrapper when a bracket-wrapped name yields no title."""
+    title = convert_glued_dash_episode(convert_season_words(title))
     result = _drop_group_season(title, parse(title))
     if not result.get('title'):
         inner = unwrap_release_title(title)

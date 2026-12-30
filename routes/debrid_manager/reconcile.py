@@ -672,13 +672,17 @@ def api_reconcile_bulk_requeue():
         updated = 0
         for iid in item_ids:
             try:
+                from database.database_writing import CLEAR_RELEASE_SQL
+                from database.state_history import set_reason
                 conn.execute(
-                    "UPDATE media_items SET state='Wanted', filled_by_torrent_id=NULL,"
-                    " filled_by_magnet=NULL, filled_by_file=NULL, filled_by_title=NULL,"
-                    " scrape_results=NULL WHERE id=? AND state='Collected'",
+                    f"UPDATE media_items SET state='Wanted', {CLEAR_RELEASE_SQL}"
+                    " WHERE id=? AND state='Collected'",
                     (int(iid),)
                 )
-                updated += conn.execute("SELECT changes()").fetchone()[0]
+                changed = conn.execute("SELECT changes()").fetchone()[0]
+                if changed:
+                    set_reason(conn, int(iid), 'Wanted', 'Debrid Manager reconcile: requeued')
+                updated += changed
             except Exception:
                 pass
         conn.commit()

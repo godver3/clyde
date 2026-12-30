@@ -10,6 +10,7 @@ import (
 	"net"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/godver3/cli_debrid/engine/internal/yenc"
@@ -45,6 +46,11 @@ type Provider struct {
 	// they count as having answered the same (cli_mount's backbone
 	// exclusion). Empty = its own backbone.
 	Backbone string `json:"backbone,omitempty"`
+	// Pipeline lets up to this many read-ahead requests share one
+	// connection: each sends its command while the one before is still
+	// arriving, so the connection has no idle round trip between
+	// articles. Playback and mount reads never share. 0 or 1 = off.
+	Pipeline int `json:"pipeline,omitempty"`
 }
 
 func (p Provider) backbone() string { return strings.ToLower(strings.TrimSpace(p.Backbone)) }
@@ -71,15 +77,25 @@ type Meta struct {
 	PartSize int64 // decoded size of this part
 }
 
-// conn is one authenticated NNTP connection. Not safe for concurrent use.
+// conn is one authenticated NNTP connection. Requests on it take turns
+// (turn): with pipelining several may be queued, each sending its command
+// after the one before and reading its answer after the one before.
 type conn struct {
 	nc       net.Conn
 	r        *bufio.Reader
 	provider Provider
+	// lastUsed is when the connection was last returned idle (or dialed).
+	// Only written while no request holds the connection.
 	lastUsed time.Time
-	// lastBytes is the decoded size of the last BODY (0 after STAT), for
-	// per-provider byte counts.
-	lastBytes int
+
+	// Pipelining (pool.offer/ride/put): requests sharing the connection
+	// and whether one of them broke it. Guarded by the pool's mu.
+	riders int
+	broken bool
+	// tailSent/tailDone: the last queued request's "command sent" and
+	// "answer read" signals (closed when done). Guarded by pmu.
+	pmu                sync.Mutex
+	tailSent, tailDone chan struct{}
 }
 
 func dial(ctx context.Context, p Provider) (*conn, error) {
@@ -189,24 +205,65 @@ func formatID(id string) string {
 	return id
 }
 
+// turn queues cmd on the connection: it is sent once the command before it
+// was sent, and turn returns once the answer before it was read, so this
+// caller reads its own answer next. finish(clean) must be called exactly
+// once after reading; when the answer was not read cleanly the connection
+// is aborted first, so a request queued behind fails instead of reading
+// the rest of this answer as its own. onTurn (if set) is called once the
+// answers before this one have been read: the request is really on the
+// wire from then on.
+func (c *conn) turn(cmd string, onTurn func()) (finish func(clean bool), err error) {
+	c.pmu.Lock()
+	prevSent, prevDone := c.tailSent, c.tailDone
+	sent, done := make(chan struct{}), make(chan struct{})
+	c.tailSent, c.tailDone = sent, done
+	c.pmu.Unlock()
+	finish = func(clean bool) {
+		if !clean {
+			c.abort()
+		}
+		close(done)
+	}
+	if prevSent != nil {
+		<-prevSent
+	}
+	err = c.send(cmd)
+	close(sent)
+	if err == nil && prevDone != nil {
+		<-prevDone
+	}
+	if err != nil {
+		finish(false)
+		return nil, err
+	}
+	if onTurn != nil {
+		onTurn()
+	}
+	return finish, nil
+}
+
 // body fetches and yEnc-decodes one article. On success the connection is
 // positioned after the NNTP terminator and can be reused. Any error other
 // than a clean status-code answer leaves the connection unusable.
-func (c *conn) body(id string) ([]byte, Meta, error) {
-	c.lastBytes = 0
-	if err := c.send("BODY " + formatID(id)); err != nil {
+func (c *conn) body(id string, onTurn func()) (_ []byte, _ Meta, err error) {
+	finish, err := c.turn("BODY "+formatID(id), onTurn)
+	if err != nil {
 		return nil, Meta{}, err
 	}
+	clean := false
+	defer func() { finish(clean) }()
 	code, msg, err := c.readStatus()
 	if err != nil {
 		return nil, Meta{}, err
 	}
 	if code != 222 {
+		clean = true
 		return nil, Meta{}, classify(code, msg)
 	}
 	// Both decoder backends consume the raw NNTP stream: they undo
 	// dot-stuffing and read through the ".\r\n" terminator themselves.
-	dec := yenc.AcquireDecoder(&deadlineReader{c: c})
+	dec := yenc.AcquireDecoder(&articleReader{c: c, lineStart: true})
 	defer yenc.ReleaseDecoder(dec)
 	var out bytes.Buffer
 	out.Grow(800 * 1024)
@@ -214,14 +271,13 @@ func (c *conn) body(id string) ([]byte, Meta, error) {
 		if yenc.IsTruncated(err) {
 			// The whole article (through =yend and the terminator) arrived
 			// and decoded short: this server's copy is truncated.
-			c.lastUsed = time.Now()
+			clean = true
 			return nil, Meta{}, fmt.Errorf("nntp: %s: %w: %v", id, ErrTruncated, err)
 		}
 		return nil, Meta{}, fmt.Errorf("nntp: decode %s: %w", id, err)
 	}
 	m := dec.Meta
-	c.lastUsed = time.Now()
-	c.lastBytes = out.Len()
+	clean = true
 	return out.Bytes(), Meta{
 		FileName: m.FileName, FileSize: m.FileSize, Part: m.PartNumber,
 		Total: m.TotalParts, Offset: m.Offset, PartSize: m.PartSize,
@@ -229,16 +285,16 @@ func (c *conn) body(id string) ([]byte, Meta, error) {
 }
 
 // stat asks whether an article exists without downloading it.
-func (c *conn) stat(id string) (bool, error) {
-	c.lastBytes = 0
-	if err := c.send("STAT " + formatID(id)); err != nil {
-		return false, err
-	}
-	code, msg, err := c.readStatus()
+func (c *conn) stat(id string, onTurn func()) (bool, error) {
+	finish, err := c.turn("STAT "+formatID(id), onTurn)
 	if err != nil {
 		return false, err
 	}
-	c.lastUsed = time.Now()
+	code, msg, err := c.readStatus()
+	finish(err == nil)
+	if err != nil {
+		return false, err
+	}
 	switch code {
 	case 223:
 		return true, nil
@@ -248,11 +304,49 @@ func (c *conn) stat(id string) (bool, error) {
 	return false, classify(code, msg)
 }
 
-// deadlineReader refreshes the idle deadline on every read, so a slow but
-// moving transfer never times out while a stalled one does.
-type deadlineReader struct{ c *conn }
+// articleReader hands the decoder one article's raw body: the bytes up to
+// and including the ".\r\n" terminator line, then io.EOF. The decoders
+// buffer ahead in chunks; reading the connection directly they would also
+// swallow (and drop) the start of the next answer, which with pipelining
+// is already arriving. Bytes past the terminator stay in the connection's
+// reader for the next request. Every read refreshes the idle deadline, so
+// a slow but moving transfer never times out while a stalled one does.
+type articleReader struct {
+	c         *conn
+	pending   []byte // rest of the last line read (into c.r's buffer)
+	lineStart bool   // the next byte starts a line
+	done      bool   // the terminator was read
+}
 
-func (d *deadlineReader) Read(p []byte) (int, error) {
-	d.c.deadline()
-	return d.c.r.Read(p)
+func (a *articleReader) Read(p []byte) (n int, err error) {
+	for n < len(p) {
+		if len(a.pending) == 0 {
+			if a.done {
+				if n > 0 {
+					return n, nil
+				}
+				return 0, io.EOF
+			}
+			if n > 0 && a.c.r.Buffered() == 0 {
+				return n, nil // don't wait for the network with data in hand
+			}
+			a.c.deadline()
+			line, err := a.c.r.ReadSlice('\n')
+			if err != nil && err != bufio.ErrBufferFull && len(line) == 0 {
+				if n > 0 {
+					return n, nil
+				}
+				return 0, err
+			}
+			if a.lineStart && len(line) == 3 && line[0] == '.' && line[1] == '\r' && line[2] == '\n' {
+				a.done = true
+			}
+			a.lineStart = len(line) > 0 && line[len(line)-1] == '\n'
+			a.pending = line
+		}
+		k := copy(p[n:], a.pending)
+		a.pending = a.pending[k:]
+		n += k
+	}
+	return n, nil
 }

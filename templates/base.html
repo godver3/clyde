@@ -219,8 +219,7 @@
                             </div>
                         </div>
                         {% if not is_limited_environment() %}
-                        <a class="st-nav-dd-item" href="{{ url_for('debrid_manager.index') }}"><i class="fa-solid fa-cloud-arrow-down"></i> Debrid Manager</a>
-                        <a class="st-nav-dd-item" href="{{ url_for('debrid_manager.climount_page') }}"><i class="fa-solid fa-hard-drive"></i> Usenet Manager</a>
+                        <a class="st-nav-dd-item" href="{{ url_for('debrid_manager.index') }}"><i class="fa-solid fa-screwdriver-wrench"></i> Repair Manager</a>
                         {% endif %}
                     </div>
                 </div>
@@ -229,6 +228,16 @@
                 <!-- Mount (built-in mount engine only) -->
                 <div class="st-nav-item" id="st-dd-mount">
                     <a class="st-nav-btn" href="{{ url_for('mount.index') }}" style="text-decoration:none">Mount</a>
+                </div>
+                {% endif %}
+                {% if music_available() %}
+                <div class="st-nav-item" id="st-dd-music">
+                    <button class="st-nav-btn" onclick="stToggleDD('st-dd-music')">Music <i class="fa-solid fa-chevron-down st-arr"></i></button>
+                    <div class="st-nav-dropdown">
+                        <a class="st-nav-dd-item" href="{{ url_for('music.index') }}"><i class="fa-solid fa-plus"></i> Discover</a>
+                        <a class="st-nav-dd-item" href="{{ url_for('music.library_page') }}"><i class="fa-solid fa-music"></i> Library</a>
+                        <a class="st-nav-dd-item" href="{{ url_for('music.import_page') }}"><i class="fa-solid fa-file-import"></i> Import</a>
+                    </div>
                 </div>
                 {% endif %}
 
@@ -242,6 +251,7 @@
                         <a class="st-nav-dd-item" href="{{ url_for('magnet.assign_magnet') }}"><i class="fa-solid fa-arrow-right-arrow-left"></i> Manual Assign</a>
                         <a class="st-nav-dd-item" href="{{ url_for('debug.manual_blacklist') }}"><i class="fa-solid fa-ban"></i> Manual Blacklist</a>
                         <a class="st-nav-dd-item" href="{{ url_for('overlay_page.overlays_page') }}"><i class="fa-solid fa-layer-group"></i> Overlays</a>
+                        <a class="st-nav-dd-item" href="{{ url_for('curtain_call.page') }}"><i class="fa-solid fa-masks-theater"></i> Curtain Call</a>
                         <a class="st-nav-dd-item" href="{{ url_for('subtitle_manager.page') }}"><i class="fa-solid fa-closed-captioning"></i> Subtitle Manager</a>
                         <a class="st-nav-dd-item" href="{{ url_for('nfo.page') }}"><i class="fa-solid fa-file-code"></i> NFO Files</a>
                         {% if not is_limited_environment() %}
@@ -403,8 +413,7 @@
                             <a class="st-nav-mob-item" href="{{ url_for('database.phalanxdb_status') }}"><i class="fa-solid fa-server"></i> Phalanx DB</a>
                             <a class="st-nav-mob-item" href="{{ url_for('performance.performance_dashboard') }}"><i class="fa-solid fa-chart-line"></i> Performance Dashboard</a>
                             {% if not is_limited_environment() %}
-                            <a class="st-nav-mob-item" href="{{ url_for('debrid_manager.index') }}"><i class="fa-solid fa-cloud-arrow-down"></i> Debrid Manager</a>
-                            <a class="st-nav-mob-item" href="{{ url_for('debrid_manager.climount_page') }}"><i class="fa-solid fa-hard-drive"></i> Usenet Manager</a>
+                            <a class="st-nav-mob-item" href="{{ url_for('debrid_manager.index') }}"><i class="fa-solid fa-screwdriver-wrench"></i> Repair Manager</a>
                             {% endif %}
                         </div>
                     </div>
@@ -413,6 +422,20 @@
                     <!-- Mount -->
                     <div class="st-nav-acc-section" id="st-acc-mount">
                         <a class="st-nav-mob-item" href="{{ url_for('mount.index') }}"><i class="fa-solid fa-hard-drive"></i> Mount</a>
+                    </div>
+
+                    {% endif %}
+                    {% if music_available() %}
+                    <!-- Music -->
+                    <div class="st-nav-acc-section" id="st-acc-music">
+                        <div class="st-nav-acc-hdr" onclick="stToggleAcc('st-acc-music')">
+                            Music <i class="fa-solid fa-chevron-down st-acc-arr"></i>
+                        </div>
+                        <div class="st-nav-acc-body">
+                            <a class="st-nav-mob-item" href="{{ url_for('music.index') }}"><i class="fa-solid fa-plus"></i> Discover</a>
+                            <a class="st-nav-mob-item" href="{{ url_for('music.library_page') }}"><i class="fa-solid fa-music"></i> Library</a>
+                            <a class="st-nav-mob-item" href="{{ url_for('music.import_page') }}"><i class="fa-solid fa-file-import"></i> Import</a>
+                        </div>
                     </div>
                     {% endif %}
 
@@ -427,6 +450,7 @@
                             <a class="st-nav-mob-item" href="{{ url_for('magnet.assign_magnet') }}"><i class="fa-solid fa-arrow-right-arrow-left"></i> Manual Assign</a>
                             <a class="st-nav-mob-item" href="{{ url_for('debug.manual_blacklist') }}"><i class="fa-solid fa-ban"></i> Manual Blacklist</a>
                             <a class="st-nav-mob-item" href="{{ url_for('overlay_page.overlays_page') }}"><i class="fa-solid fa-layer-group"></i> Overlays</a>
+                            <a class="st-nav-mob-item" href="{{ url_for('curtain_call.page') }}"><i class="fa-solid fa-masks-theater"></i> Curtain Call</a>
                             <a class="st-nav-mob-item" href="{{ url_for('subtitle_manager.page') }}"><i class="fa-solid fa-closed-captioning"></i> Subtitle Manager</a>
                             <a class="st-nav-mob-item" href="{{ url_for('nfo.page') }}"><i class="fa-solid fa-file-code"></i> NFO Files</a>
                             {% if not is_limited_environment() %}
@@ -571,14 +595,14 @@
                         ('tool_pages.maintenance', 'Maintenance'),
                         ('database.phalanxdb_status', 'Phalanx DB'),
                         ('performance.performance_dashboard', 'Performance Dashboard')] +
-                        ([] if is_limited_environment() or (is_user_system_enabled() and not (current_user.is_authenticated and current_user.role == 'admin')) else [('debrid_manager.index', 'Debrid Manager'), ('debrid_manager.climount_page', 'Usenet Manager')]) + [
+                        ([] if is_limited_environment() or (is_user_system_enabled() and not (current_user.is_authenticated and current_user.role == 'admin')) else [('debrid_manager.index', 'Repair Manager')]) + [
                     ],
                     'Tools': [
                         ('tool_pages.tools', 'All Tools'),
                         ('scraper.scraper_tester', 'Tester'),
                         ('magnet.assign_magnet', 'M. Assign'),
                         ('debug.manual_blacklist', 'M. Blacklist'),
-                    ] + ([('overlay_page.overlays_page', 'Overlays'), ('subtitle_manager.page', 'Subtitle Manager'), ('nfo.page', 'NFO Files')] if not is_user_system_enabled() or (current_user.is_authenticated and current_user.role == 'admin') else [])
+                    ] + ([('overlay_page.overlays_page', 'Overlays'), ('curtain_call.page', 'Curtain Call'), ('subtitle_manager.page', 'Subtitle Manager'), ('nfo.page', 'NFO Files')] if not is_user_system_enabled() or (current_user.is_authenticated and current_user.role == 'admin') else [])
                       + ([] if is_limited_environment() or (is_user_system_enabled() and not (current_user.is_authenticated and current_user.role == 'admin')) else [('upgrade_hub.index', 'Upgrade Hub')])
                 } %}
 
@@ -596,8 +620,7 @@
                     'Phalanx DB': '<svg class="settings-nav-icon" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 12h14M5 12a2 2 0 01-2-2V6a2 2 0 012-2h14a2 2 0 012 2v4a2 2 0 01-2 2M5 12a2 2 0 00-2 2v4a2 2 0 002 2h14a2 2 0 002-2v-4a2 2 0 00-2-2m-2-4h.01M17 16h.01"/></svg>',
                     'Performance Dashboard': '<svg class="settings-nav-icon" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z"/></svg>',
                     'Torrent Status': '<svg class="settings-nav-icon" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M7 16a4 4 0 01-.88-7.903A5 5 0 1115.9 6L16 6a5 5 0 011 9.9M15 13l-3-3m0 0l-3 3m3-3v12"/></svg>',
-                    'Usenet Manager': '<svg class="settings-nav-icon" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 12h14M5 12a2 2 0 01-2-2V6a2 2 0 012-2h14a2 2 0 012 2v4a2 2 0 01-2 2M5 12a2 2 0 00-2 2v4a2 2 0 002 2h14a2 2 0 002-2v-4a2 2 0 00-2-2"/></svg>',
-                    'Debrid Manager': '<svg class="settings-nav-icon" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4"/></svg>',
+                    'Repair Manager': '<svg class="settings-nav-icon" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4"/></svg>',
                     'Upgrade Hub': '<svg class="settings-nav-icon" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 10l7-7m0 0l7 7m-7-7v18"/></svg>',
                     'Connections': '<svg class="settings-nav-icon" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 10V3L4 14h7v7l9-11h-7z"/></svg>',
                     'API Summary': '<svg class="settings-nav-icon" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 9l3 3-3 3m5 0h3M5 20h14a2 2 0 002-2V6a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z"/></svg>',
@@ -614,6 +637,7 @@
                     'Plex User Token M.': '<svg class="settings-nav-icon" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 7a2 2 0 012 2m4 0a6 6 0 01-7.743 5.743L11 17H9v2H7v2H4a1 1 0 01-1-1v-2.586a1 1 0 01.293-.707l5.964-5.964A6 6 0 1121 9z"/></svg>',
                     'Symlink Tools': '<svg class="settings-nav-icon" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13.828 10.172a4 4 0 00-5.656 0l-4 4a4 4 0 105.656 5.656l1.102-1.101m-.758-4.899a4 4 0 005.656 0l4-4a4 4 0 00-5.656-5.656l-1.1 1.1"/></svg>',
                     'Metadata Debug': '<svg class="settings-nav-icon" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M7 7h.01M7 3h5c.512 0 1.024.195 1.414.586l7 7a2 2 0 010 2.828l-7 7a2 2 0 01-2.828 0l-7-7A1.994 1.994 0 013 12V7a4 4 0 014-4z"/></svg>',
+                    'Curtain Call': '<svg class="settings-nav-icon" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4h16M6 4c0 6-2 10-2 16m14-16c0 6 2 10 2 16M12 4v4m-3 12c0-5 1-9 3-12m3 12c0-5-1-9-3-12"/></svg>',
                     'Overlays': '<svg class="settings-nav-icon" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z"/></svg>',
                     'Subtitle Manager': '<svg class="settings-nav-icon" fill="none" stroke="currentColor" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2" stroke-width="2"/><path stroke-linecap="round" stroke-width="2" d="M7 13h4m2 0h4M7 16h7"/></svg>',
                     'Manage Users': '<svg class="settings-nav-icon" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4.354a4 4 0 110 5.292M15 21H3v-1a6 6 0 0112 0v1zm0 0h6v-1a6 6 0 00-9-5.197M13 7a4 4 0 11-8 0 4 4 0 018 0z"/></svg>'
@@ -948,6 +972,10 @@
         </div>
     </div>
     
+    {% if not is_onboarding and not request.args.get('embed') and (not is_user_system_enabled() or (current_user.is_authenticated and current_user.role == 'admin')) %}
+    {% include 'partials/_nfo_snapshot_prompt.html' %}
+    {% endif %}
+
     <!-- Toast Container (will be populated by JavaScript) -->
     <div id="toastContainer" class="toast-container"></div>
 

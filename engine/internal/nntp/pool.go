@@ -23,9 +23,15 @@ const (
 
 // pool hands out up to MaxConns connections to one provider.
 type pool struct {
-	p       Provider
-	mu      sync.Mutex
-	idle    []*conn
+	p    Provider
+	mu   sync.Mutex
+	idle []*conn
+	// ridable: busy connections carrying read-ahead that more read-ahead
+	// requests may share (Provider.Pipeline > 1).
+	ridable []*conn
+	// rideOK: queued read-ahead waiters that may be handed a place on a
+	// shared connection instead of a connection of their own.
+	rideOK  map[chan *slot]bool
 	open    int
 	queues  [3][]chan *slot // indexed by Priority
 	closed  bool
@@ -43,7 +49,11 @@ type pool struct {
 	// Per-provider counters for status pages.
 	articles, bytes, missing, errors atomic.Int64
 	latencyNs                        atomic.Int64 // moving average per fetch
-	lastErr                          atomic.Value // string
+	// msPerMB is a moving average of the time per MB of articles the
+	// provider delivered (float64 bits; 0 = not measured). Balanced uses it.
+	msPerMB atomic.Uint64
+	speedAt atomic.Int64 // when msPerMB was last updated (unix ns)
+	lastErr atomic.Value // string
 }
 
 // reserve is the number of connections only live reads may use, as
@@ -66,8 +76,10 @@ func (pl *pool) prefetchMayTake(busy int) bool {
 	return busy < pl.maxConnsLocked()-pl.reserveLocked()
 }
 
-// record updates the counters after one fetch.
-func (pl *pool) record(start time.Time, n int, found bool, err error) {
+// record updates the counters after one fetch. queued: the fetch shared a
+// connection and its time includes waiting for the answer before it, so
+// it says nothing about the server's speed.
+func (pl *pool) record(start time.Time, n int, found bool, err error, queued bool) {
 	switch {
 	case err == nil && found:
 		pl.articles.Add(1)
@@ -79,6 +91,12 @@ func (pl *pool) record(start time.Time, n int, found bool, err error) {
 		pl.lastErr.Store(err.Error())
 	}
 	d := time.Since(start).Nanoseconds()
+	if err == nil && found && !queued {
+		pl.recordSpeed(n, time.Duration(d))
+	}
+	if queued {
+		return // its wait behind another answer isn't the server's latency
+	}
 	if old := pl.latencyNs.Load(); old == 0 {
 		pl.latencyNs.Store(d)
 	} else {
@@ -87,8 +105,13 @@ func (pl *pool) record(start time.Time, n int, found bool, err error) {
 }
 
 // slot is what a waiter receives: either an idle connection or permission
-// to dial a new one (conn == nil).
-type slot struct{ c *conn }
+// to dial a new one (conn == nil). ride: a place on a shared read-ahead
+// connection (only for waiters in rideOK); the connection stays in use by
+// others.
+type slot struct {
+	c    *conn
+	ride bool
+}
 
 func newPool(p Provider) *pool {
 	if p.MaxConns <= 0 {
@@ -183,6 +206,108 @@ func (pl *pool) dial(ctx context.Context) (*conn, error) {
 	return c, nil
 }
 
+// offer lets more read-ahead requests share c (pipelining), which the
+// caller just took for read-ahead. No-op when pipelining is off.
+func (pl *pool) offer(c *conn) {
+	if pl.p.Pipeline <= 1 {
+		return
+	}
+	pl.mu.Lock()
+	c.riders = 1
+	pl.ridable = append(pl.ridable, c)
+	pl.handRidesLocked(c)
+	pl.mu.Unlock()
+}
+
+// handRidesLocked gives queued read-ahead waiters places on c while it has
+// room (pl.mu held). Without it a waiter queued for a connection of its
+// own would only get c once every request on it was done, and two
+// requests would take turns instead of overlapping.
+func (pl *pool) handRidesLocked(c *conn) {
+	for !c.broken && c.riders < pl.p.Pipeline {
+		c.riders++
+		if !pl.handRideLocked(c) {
+			c.riders--
+			return
+		}
+	}
+}
+
+// handRideLocked passes one place on c (already counted in c.riders) to
+// the first queued waiter that accepts rides (pl.mu held).
+func (pl *pool) handRideLocked(c *conn) bool {
+	q := pl.queues[Prefetch]
+	for i, ch := range q {
+		if pl.rideOK[ch] {
+			pl.queues[Prefetch] = append(q[:i:i], q[i+1:]...)
+			delete(pl.rideOK, ch)
+			ch <- &slot{c: c, ride: true}
+			return true
+		}
+	}
+	return false
+}
+
+// ride joins a busy read-ahead connection with room for one more request,
+// or returns nil.
+func (pl *pool) ride() *conn {
+	if pl.p.Pipeline <= 1 {
+		return nil
+	}
+	pl.mu.Lock()
+	defer pl.mu.Unlock()
+	if pl.closed {
+		return nil
+	}
+	for _, c := range pl.ridable {
+		if !c.broken && c.riders < pl.p.Pipeline {
+			c.riders++
+			return c
+		}
+	}
+	return nil
+}
+
+// put hands c back after one request. A shared connection goes back to the
+// pool (released, or discarded when any request on it broke it) only when
+// the last request on it is done; broken aborts it at once, so requests
+// queued behind fail instead of waiting on a dead stream.
+func (pl *pool) put(c *conn, broken bool) {
+	if broken {
+		c.abort()
+	}
+	pl.mu.Lock()
+	last := true
+	if c.riders > 0 {
+		c.broken = c.broken || broken
+		c.riders--
+		last = c.riders == 0
+		if last || c.broken {
+			for i, r := range pl.ridable {
+				if r == c {
+					pl.ridable = append(pl.ridable[:i:i], pl.ridable[i+1:]...)
+					break
+				}
+			}
+		}
+		broken = c.broken
+		if last {
+			c.broken = false
+		} else {
+			pl.handRidesLocked(c)
+		}
+	}
+	pl.mu.Unlock()
+	if !last {
+		return
+	}
+	if broken {
+		pl.discard(c)
+	} else {
+		pl.release(c)
+	}
+}
+
 // release returns a healthy connection for reuse.
 func (pl *pool) release(c *conn) { pl.passOn(&slot{c: c}) }
 
@@ -197,6 +322,17 @@ func (pl *pool) drop() { pl.passOn(&slot{}) }
 
 // passOn gives a slot to the highest-priority waiter, or parks it.
 func (pl *pool) passOn(s *slot) {
+	if s.ride {
+		// An unused place on a shared connection: the next waiter that
+		// accepts rides takes it, or it is given back.
+		pl.mu.Lock()
+		handed := !s.c.broken && pl.handRideLocked(s.c)
+		pl.mu.Unlock()
+		if !handed {
+			pl.put(s.c, false)
+		}
+		return
+	}
 	pl.mu.Lock()
 	defer pl.mu.Unlock()
 	// While "too many connections" throttles the pool, a freed dial slot
@@ -217,6 +353,7 @@ func (pl *pool) passOn(s *slot) {
 			}
 			ch := q[0]
 			pl.queues[prio] = q[1:]
+			delete(pl.rideOK, ch)
 			ch <- s
 			return
 		}
@@ -237,18 +374,35 @@ func (pl *pool) passOn(s *slot) {
 // enqueue takes a free connection (or a slot to dial) when there is one;
 // otherwise it registers a waiter and returns its channel. ch is nil when
 // ok is true or the pool is closed.
-func (pl *pool) enqueue(prio Priority) (c *conn, dial, ok bool, ch chan *slot) {
+// canRide (read-ahead with pipelining on): a place on a shared connection
+// will do, now (ride true) or handed to the waiter later.
+func (pl *pool) enqueue(prio Priority, canRide bool) (c *conn, dial, ok, ride bool, ch chan *slot) {
 	pl.mu.Lock()
 	defer pl.mu.Unlock()
 	if pl.closed {
-		return nil, false, false, nil
+		return nil, false, false, false, nil
+	}
+	canRide = canRide && prio == Prefetch && pl.p.Pipeline > 1
+	if canRide {
+		for _, r := range pl.ridable {
+			if !r.broken && r.riders < pl.p.Pipeline {
+				r.riders++
+				return r, false, true, true, nil
+			}
+		}
 	}
 	if c, dial, ok := pl.takeLocked(prio); ok {
-		return c, dial, true, nil
+		return c, dial, true, false, nil
 	}
 	ch = make(chan *slot, 1)
 	pl.queues[prio] = append(pl.queues[prio], ch)
-	return nil, false, false, ch
+	if canRide {
+		if pl.rideOK == nil {
+			pl.rideOK = map[chan *slot]bool{}
+		}
+		pl.rideOK[ch] = true
+	}
+	return nil, false, false, false, ch
 }
 
 // leave withdraws a waiter; a slot already handed to it goes to the next.
@@ -264,6 +418,7 @@ func (pl *pool) leave(prio Priority, ch chan *slot) {
 }
 
 func (pl *pool) removeWaiter(prio Priority, ch chan *slot) {
+	delete(pl.rideOK, ch)
 	q := pl.queues[prio]
 	for i, w := range q {
 		if w == ch {

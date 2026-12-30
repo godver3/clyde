@@ -271,6 +271,31 @@ class PlanTests(unittest.TestCase):
                              'tvdb_id': 99}])[0]
         self.assertEqual((plan['mode'], plan['thumb']), ('full', 'https://tvdb/img.jpg'))
 
+    def test_two_parter_one_number_apart_is_moved(self):
+        """Pokémon S08E29/30 (live data): the parts aired on consecutive days and
+        TMDB numbers them one later, so the date alone paired each episode with
+        its neighbour and the minimal NFO showed the wrong title."""
+        tm = {(8, 29): {'name': 'Hi Ho Silver Wind! (1)', 'air_date': '2006-03-11'},
+              (8, 30): {'name': 'Deceit and Assist (2)', 'air_date': '2006-03-11', 'still_path': '/deceit.jpg'},
+              (8, 31): {'name': 'Rhapsody in Drew (3)', 'air_date': '2006-03-11'}}
+        eps = [{'season': 8, 'episode': 29, 'title': 'Deceit and Assist', 'aired': '2006-03-11'},
+               {'season': 8, 'episode': 30, 'title': 'Rhapsody in Drew', 'aired': '2006-03-11'}]
+        p = self._plans(eps, tm=tm)
+        self.assertEqual([p[0]['mode'], p[1]['mode']], ['full', 'full'])
+        self.assertEqual(p[0]['thumb'], 'https://image.tmdb.org/t/p/original/deceit.jpg')
+
+    def test_loose_title_without_a_better_neighbour_stays_aligned(self):
+        """Arc prefixes and generic reunion names differ from cli_debrid's title,
+        yet no other episode that week fits better: still the same episode."""
+        tm = {(2, 3): {'name': 'Neogenic Nightmare: Hydro-Man', 'air_date': '1995-09-30'},
+              (2, 4): {'name': 'Neogenic Nightmare: The Mutant Agenda', 'air_date': '1995-10-01'},
+              (20, 15): {'name': 'Reunion', 'air_date': '2010-05-16'},
+              (20, 14): {'name': 'Anything Can Happen', 'air_date': '2010-05-16'}}
+        p = self._plans([{'season': 2, 'episode': 3, 'title': 'Hydro-Man', 'aired': '1995-09-30'},
+                         {'season': 20, 'episode': 15, 'title': 'Heroes vs. Villains Reunion', 'aired': '2010-05-16'}],
+                        tm=tm)
+        self.assertEqual([p[0]['mode'], p[1]['mode']], ['minimal', 'minimal'])
+
     def test_without_tmdb_everything_is_full(self):
         p = self._plans([{'season': 1, 'episode': 1, 'title': 'Prologue to Battle!'}], tm=None)
         self.assertEqual(p[0], {'mode': 'full'})

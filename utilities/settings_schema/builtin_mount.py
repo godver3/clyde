@@ -25,6 +25,11 @@ SECTIONS = {
             "description": "Built-in mount only. Maximum size of the disk cache in GB (0 disables it).",
             "default": 50
         },
+        "usenet_in_memory": {
+            "type": "boolean",
+            "description": "Built-in mount only. Keep usenet streams in RAM only: the disk cache then holds debrid data alone. Saves SSD wear on a box that streams all day; a segment pushed out of RAM is downloaded again. Raise Buffer memory if you play several streams at once. Leave off if the cache is on a hard drive.",
+            "default": False
+        },
         "read_ahead_mb": {
             "type": "integer",
             "description": "Built-in mount only. Read ahead: megabytes fetched ahead of playback (cli_mount default 16).",
@@ -47,9 +52,14 @@ SECTIONS = {
         },
         "primary_load_mode": {
             "type": "string",
-            "description": "Built-in mount only. Primary server load: Fill first uses your first primary server until all its connections are busy and only then the next one. Balanced spreads every request over all primary servers by how busy each is, so each carries load in proportion to its connections. Backup servers are never part of it: they are still only asked for articles the primaries don't have. A server that keeps missing a file's articles is asked last for that file. Only use Balanced when every primary is an unlimited account: a block (pay per GB) account set as a primary would carry a share of all traffic and burn its data. Put block accounts as Backup instead. Takes effect when the mount restarts.",
+            "description": "Built-in mount only. Primary server load: Fill first uses your first primary server until all its connections are busy and only then the next one. Balanced sends each request to the primary server expected to deliver it soonest, from how busy it is and how fast it has been, so a slow server only gets requests once the fast ones are busy. Backup servers are never part of it: they are still only asked for articles the primaries don't have. A server that keeps missing a file's articles is asked last for that file. Only use Balanced when every primary is an unlimited account: a block (pay per GB) account set as a primary would carry a share of all traffic and burn its data. Put block accounts as Backup instead. Takes effect when the mount restarts.",
             "default": "fill",
             "choices": ["fill", "balanced"]
+        },
+        "pipeline_depth": {
+            "type": "integer",
+            "description": "Built-in mount only. Read-ahead requests per connection: up to this many read-ahead article requests share one connection, each sent while the one before is still arriving, so the connection never sits idle between articles. Measured with the built-in mount: one connection went from about 5 to 15 MB/s at 2, and ten connections from 38-49 to 85-87 MB/s, so read-ahead needs about half the connections for the same speed. Playback and mount reads never share a connection, so seeks and first bytes don't wait behind read-ahead. A missing or slow article delays the one queued behind it on that connection. 1 = off, maximum 8. 2 is a good start. Takes effect when the mount restarts.",
+            "default": 1
         },
         "playback_reserve_percent": {
             "type": "integer",
@@ -142,7 +152,7 @@ SECTIONS = {
         },
         "webdav_enabled": {
             "type": "boolean",
-            "description": "Built-in mount only. Also share the mount over WebDAV (read-only), for a media server on another machine (mount it there with rclone) or Windows without WinFsp. Needs a username and password, and the port published in docker-compose.",
+            "description": "Built-in mount only. Also share the mount over WebDAV (read-only, except that in Plex mode files can be deleted), for a media server on another machine (mount it there with rclone) or Windows without WinFsp. Needs a username and password, and the port published in docker-compose.",
             "default": False
         },
         "webdav_port": {

@@ -15,7 +15,9 @@ from .enrich import add_db_status_and_episode_info, enrich_with_digital_dates
 def index():
     """Main discover page"""
     from utilities.web_scraper import get_available_versions
+    from content_checkers.scrob import get_scrob_config
     from ..utils import is_user_system_enabled
+    from .trakt_lists import trakt_credentials
 
     tmdb_api_key = get_setting('TMDB', 'api_key', '')
     versions = get_available_versions()
@@ -28,6 +30,8 @@ def index():
 
     return render_template('discover.html',
                          tmdb_configured=bool(tmdb_api_key),
+                         trakt_connected=all(trakt_credentials()),
+                         scrob_connected=bool(get_scrob_config()),
                          versions=versions,
                          has_admin_permissions=has_admin_permissions)
 
@@ -356,7 +360,8 @@ def _request_filmography_item(item, versions, source_detail):
 
     tmdb_id = str(item.get('id') or '')
     media_type = (item.get('media_type') or item.get('mediaType') or '').lower()
-    title = item.get('title') or item.get('name') or 'Unknown'
+    selected_title = item.get('title') or item.get('name')
+    title = selected_title or 'Unknown'
     if media_type == 'show':
         media_type = 'tv'
     if not tmdb_id or media_type not in ('movie', 'tv'):
@@ -374,9 +379,10 @@ def _request_filmography_item(item, versions, source_detail):
         'imdb_id': imdb_id,
         'tmdb_id': tmdb_id,
         'media_type': media_type,
-        'title': title,
+        'title': selected_title,
         'year': (item.get('release_date') or item.get('first_air_date') or item.get('year') or '')[:4],
         'versions': versions,
+        'prefer_tmdb_title': True,
     }
     if media_type == 'tv':
         try:

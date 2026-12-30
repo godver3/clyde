@@ -11,6 +11,7 @@ from datetime import datetime, timedelta
 import time # Add time import
 
 from debrid import get_debrid_provider
+from debrid.base import ProviderUnavailableError
 from utilities.settings import get_setting
 from utilities.log_context import logs_for_item
 from .torrent_processor import (
@@ -20,6 +21,7 @@ from .torrent_processor import (
     NZB_ATTEMPT_MADE_KEY,
 )
 from .media_matcher import MediaMatcher
+from database.state_history import state_change_reason
 from database.torrent_tracking import update_adding_error
 from database.scraper_grabs import record_grab, mark_current_grab, queue_grab_trigger
 from debrid.common import resolve_torrent_title
@@ -50,22 +52,9 @@ def accepts_uncached_now(item: Dict[str, Any], item_identifier: str) -> bool:
                         airtime = datetime.strptime("00:00", '%H:%M').time()
                 else:
                     airtime = datetime.strptime("00:00", '%H:%M').time()
-                release_datetime = datetime.combine(release_date, airtime)
-                # Apply offset based on type
-                offset_hours = 0.0
-                if item.get('type') == 'movie':
-                    offset_setting = get_setting("Queue", "movie_airtime_offset", "19")
-                    try:
-                        offset_hours = float(offset_setting)
-                    except (ValueError, TypeError):
-                        offset_hours = 19.0
-                elif item.get('type') == 'episode':
-                    offset_setting = get_setting("Queue", "episode_airtime_offset", "0")
-                    try:
-                        offset_hours = float(offset_setting)
-                    except (ValueError, TypeError):
-                        offset_hours = 0.0
-                release_datetime += timedelta(hours=offset_hours)
+                from queues.release_timing import offset_hours_for
+                release_datetime = datetime.combine(release_date, airtime) + timedelta(
+                    hours=offset_hours_for(item.get('type')))
                 now = datetime.now()
                 hours_since_release = (now - release_datetime).total_seconds() / 3600.0
                 logging.info(f"Hours since release: {hours_since_release}")
@@ -278,6 +267,12 @@ def partition_adding_items(items, downloading_job_ids=None, upgrade_locks=None, 
 _cooldown_wake: Dict[Any, float] = {}
 # item id -> {indexer name: reason} for the Queue page.
 _cooldown_notes: Dict[Any, Dict[str, str]] = {}
+# item id -> time.monotonic() when it first parked in its current unbroken run of
+# cooldown-only ticks. An indexer that answers 429 all day (DMM out of grabs) used to
+# hold its only-result items in Adding indefinitely; after MAX_COOLDOWN_PARK_SECONDS
+# the item takes the normal "no usable result" path instead (Sleeping, rescraped later).
+_cooldown_since: Dict[Any, float] = {}
+MAX_COOLDOWN_PARK_SECONDS = 12 * 60 * 60
 
 
 def park_for_indexer_cooldown(item_id, wait_seconds: float, notes: Optional[Dict[str, str]] = None) -> None:
@@ -288,6 +283,13 @@ def park_for_indexer_cooldown(item_id, wait_seconds: float, notes: Optional[Dict
 def unpark_item(item_id) -> None:
     _cooldown_wake.pop(item_id, None)
     _cooldown_notes.pop(item_id, None)
+    _cooldown_since.pop(item_id, None)
+
+
+def cooldown_parked_too_long(item_id) -> bool:
+    """True once the item has done nothing but wait on indexer cooldowns for too long."""
+    since = _cooldown_since.setdefault(item_id, time.monotonic())
+    return time.monotonic() - since >= MAX_COOLDOWN_PARK_SECONDS
 
 
 def cooldown_note(item_id) -> Optional[str]:
@@ -474,6 +476,63 @@ class AddingQueue:
             removal_reason="Removed due to no matching files for media item"
         )
 
+    @staticmethod
+    def _added_torrent_id(item):
+        """The torrent this attempt added, or None when it reused one that was
+        already on the account (that one may be the user's own)."""
+        if item.get('_torrent_reused'):
+            return None
+        return item.get('torrent_id')
+
+    @staticmethod
+    def _stamp_failed_attempt_torrent(item, torrent_info) -> bool:
+        """Record on the item the torrent/NZB job this attempt added, so
+        _handle_failed_item can clean it up: 'nzb:' prefix for cli_mount jobs
+        (their ids mean nothing to the debrid provider) and _torrent_reused for
+        a torrent that was already on the account (that one may be the user's
+        own — never delete it). Returns True for NZB jobs, to pass as is_nzb
+        to _handle_failed_item."""
+        if not torrent_info or not torrent_info.get('id'):
+            return False
+        torrent_id = torrent_info.get('id')
+        is_nzb = bool(torrent_info.get('_is_nzb'))
+        if is_nzb and not str(torrent_id).startswith('nzb:'):
+            torrent_id = f"nzb:{torrent_id}"
+        item['torrent_id'] = torrent_id
+        item['_torrent_reused'] = bool(torrent_info.get('_reused'))
+        return is_nzb
+
+    def _remove_failed_item_torrent(self, torrent_id, item_id, is_nzb: bool = False):
+        """Remove a torrent this item added but can no longer use, so it isn't
+        orphaned on the debrid account after a failure before move_to_checking.
+
+        Uses the provider's remove_torrent directly (it raises
+        ProviderUnavailableError on failure) rather than remove_unwanted_torrent:
+        a transient processing error is not proof the release itself is bad, so
+        its hash must not be marked not-wanted.
+        """
+        if not torrent_id:
+            return
+        if is_nzb or str(torrent_id).startswith('nzb:'):
+            # NZB jobs are cancelled through the usenet client's own cleanup.
+            return
+        if self._torrent_has_other_active_owner(torrent_id, item_id):
+            logging.info(f"Torrent {torrent_id} still needed by other episode(s) sharing this pack — not removing")
+            return
+        if self.debrid_provider is None:
+            logging.warning(f"Cannot remove torrent {torrent_id} for failed item {item_id}: no debrid provider configured")
+            return
+        try:
+            self.debrid_provider.remove_torrent(
+                torrent_id,
+                removal_reason="Item failed in Adding queue after the torrent was added"
+            )
+            logging.info(f"Removed torrent {torrent_id} added for failed item {item_id}")
+        except ProviderUnavailableError as e:
+            logging.error(f"Failed to remove torrent {torrent_id} for failed item {item_id}: {e}")
+        except Exception as e:
+            logging.error(f"Unexpected error removing torrent {torrent_id} for failed item {item_id}: {e}", exc_info=True)
+
     def process(self, queue_manager: Any, ignore_upgrade_lock: bool = False) -> bool:
         """
         Process items in the queue
@@ -647,6 +706,11 @@ class AddingQueue:
             logging.info(f"Processing item {item_id}: {item_identifier}")
             processed_this_item = False # Flag for applying delay
             _nzb_attempt_made = False  # Flag: NZB item was attempted this tick
+            # Reset per item so a failure before this item's own add can't pick up
+            # the previous item's torrent in the except handler below.
+            torrent_info = None
+            magnet = None
+            chosen_result_info = None
 
             try:
                 # --- Load scrape_results ---
@@ -716,7 +780,7 @@ class AddingQueue:
                 )
                 if (not torrent_info and not magnet and not _nzb_attempt_made
                         and _has_torrent_candidates
-                        and get_setting('Scraping', 'hybrid_mode', True)): # Check hybrid setting explicitly
+                        and get_setting('Scraping', 'hybrid_mode', False)): # default off, as the settings page and the other readers
                     logging.info(f"No cached results found, trying uncached results (Hybrid Mode)")
                     accept_uncached = True # Now accept uncached
                     # Call again, getting all three return values
@@ -729,6 +793,9 @@ class AddingQueue:
                 # on the item into later DB/state updates.
                 _cooldown_wait = item.pop(NZB_COOLDOWN_WAIT_KEY, None)
                 _cooldown_notes_found = item.pop(NZB_COOLDOWN_NOTES_KEY, None)
+                if _cooldown_wait is None:
+                    # Not only waiting on a cooldown this tick: the unbroken run is over.
+                    _cooldown_since.pop(item_id, None)
 
                 updated_item = get_media_item_by_id(item['id']) # Check state after processing
                 if updated_item and updated_item.get('state') == 'Pending Uncached':
@@ -748,10 +815,7 @@ class AddingQueue:
                         log_deferred(item_identifier, 'remaining releases need an acquisition backend that is unavailable')
                         continue
                     logging.error(f"No valid torrent info or magnet found for {item_identifier} after checking cache/uncached modes.")
-                    if torrent_info and torrent_info.get('id'):
-                       item['torrent_id'] = torrent_info.get('id')
-                    elif chosen_result_info:
-                        pass
+                    _failure_is_nzb = self._stamp_failed_attempt_torrent(item, torrent_info)
                     # NZB item: if results remain, stay in Adding and retry next tick.
                     # Re-read from item dict since process_results may have popped result[0].
                     _remaining_sr = item.get('scrape_results', [])
@@ -765,6 +829,20 @@ class AddingQueue:
                         (r.get('protocol') == 'nzb' or r.get('nzb_url'))
                         for r in _remaining_sr
                     ) if _remaining_sr else False
+                    if _is_nzb_item and _cooldown_wait is not None and cooldown_parked_too_long(item_id):
+                        _hours = MAX_COOLDOWN_PARK_SECONDS // 3600
+                        logging.warning(f"[AddingQueue] {item_identifier}: its only usable NZBs come from indexers that "
+                                        f"have refused downloads for {_hours} h; giving up on them for now "
+                                        f"(Sleeping, or back to the collected file for an upgrade; never blacklisted)")
+                        unpark_item(item_id)
+                        _why = f"only NZBs from indexers refusing downloads for {_hours} h"
+                        if item.get('upgrading') or item.get('upgrading_from') is not None:
+                            # An upgrade must go back to its collected file, never to Sleeping.
+                            self._handle_failed_item(item, _why, queue_manager, is_nzb=_failure_is_nzb)
+                            continue
+                        with state_change_reason(_why):
+                            queue_manager.move_to_sleeping(item, "Adding")
+                        continue
                     if _is_nzb_item and _cooldown_wait is not None:
                         # Nothing failed: the NZB(s) are only held back by their indexer's
                         # cooldown. Keep every result, don't touch state, and skip the item
@@ -773,7 +851,12 @@ class AddingQueue:
                         logging.info(f"[AddingQueue] {item_identifier}: {len(_remaining_sr)} NZB result(s) kept, "
                                      f"indexer cooling down — next attempt in {int(_cooldown_wait // 60) + 1} min")
                         continue
-                    if _is_nzb_item:
+                    # An NZB attempt ends the tick (one attempt per item per tick), so the
+                    # results after it were never tried. Retry while any remain, even when
+                    # they are all torrents: blacklisting here dropped a torrent left behind
+                    # the last NZB without trying it (Dar-E-Nijaat S01E17/E19: two copies of
+                    # a not-wanted NZB, then a Comet debrid-account torrent never attempted).
+                    if _is_nzb_item or (_nzb_attempt_made and _remaining_sr):
                         logging.info(f"[AddingQueue] NZB attempt failed for {item_identifier}, {len(_remaining_sr)} result(s) remaining — retrying next tick")
                         # Rotate to end so other items aren't starved by one slow NZB
                         try:
@@ -789,7 +872,7 @@ class AddingQueue:
                         if item.get('_nzb_all_missing_segments')
                         else "No valid results found after cache/uncached processing"
                     )
-                    self._handle_failed_item(item, _nzb_exhausted_error, queue_manager)
+                    self._handle_failed_item(item, _nzb_exhausted_error, queue_manager, is_nzb=_failure_is_nzb)
                     continue
 
                 # --- Apply filename filters ---
@@ -848,7 +931,7 @@ class AddingQueue:
                     original_torrent_filename_lower = original_torrent_filename.lower()
                     if any(filter_term in original_torrent_filename_lower for filter_term in filters):
                         logging.warning(f"Torrent's original_filename '{original_torrent_filename}' matches filter list: {filters}. Rejecting entire torrent.")
-                        item['torrent_id'] = torrent_info.get('id')
+                        self._stamp_failed_attempt_torrent(item, torrent_info)
                         _suppress_filtered_result("filename filter match")
                         self._handle_failed_item(item, f"Torrent's original name '{original_torrent_filename}' matched filter-out list", queue_manager, is_nzb=_is_nzb_result)
                         processed_this_item = True
@@ -863,7 +946,7 @@ class AddingQueue:
                     potential_torrent_title_lower = potential_torrent_title_from_info.lower()
                     if any(filter_term in potential_torrent_title_lower for filter_term in filters):
                         logging.warning(f"Torrent's determined title '{potential_torrent_title_from_info}' matches filter list: {filters}. Rejecting torrent.")
-                        item['torrent_id'] = torrent_info.get('id')
+                        self._stamp_failed_attempt_torrent(item, torrent_info)
                         _suppress_filtered_result("title filter match")
                         self._handle_failed_item(item, f"Torrent's title '{potential_torrent_title_from_info}' matched filter-out list", queue_manager, is_nzb=_is_nzb_result)
                         processed_this_item = True
@@ -961,8 +1044,8 @@ class AddingQueue:
                     # The log here is redundant if the one above captures the content of filtered_raw_files correctly.
                     # If filtered_raw_files was empty, the log above would show that.
                     # If it had files but parsing yielded nothing, the log above shows what was attempted.
-                    item['torrent_id'] = torrent_info.get('id') # Ensure torrent_id is set for removal
-                    self._handle_failed_item(item, "No valid video files found in torrent", queue_manager)
+                    _no_videos_is_nzb = self._stamp_failed_attempt_torrent(item, torrent_info) # Ensure torrent_id is set for removal
+                    self._handle_failed_item(item, "No valid video files found in torrent", queue_manager, is_nzb=_no_videos_is_nzb)
                     continue
 
                 # --- Extract Score and Update DB (Use chosen_result_info directly) ---
@@ -1030,9 +1113,9 @@ class AddingQueue:
 
                 if not match_result:
                     logging.error(f"No matching files found in parsed files for primary item {item_identifier} (XEM used: {xem_mapping is not None})")
-                    item['torrent_id'] = torrent_info.get('id') # Ensure torrent_id is set for removal
+                    _no_match_is_nzb = self._stamp_failed_attempt_torrent(item, torrent_info) # Ensure torrent_id is set for removal
                     # Update error message slightly
-                    self._handle_failed_item(item, f"No matching files found in torrent (parsed, XEM used: {xem_mapping is not None})", queue_manager)
+                    self._handle_failed_item(item, f"No matching files found in torrent (parsed, XEM used: {xem_mapping is not None})", queue_manager, is_nzb=_no_match_is_nzb)
                     continue
 
                 matched_file_basename = match_result[0] # Now contains basename
@@ -1114,9 +1197,9 @@ class AddingQueue:
 
             except Exception as e:
                 logging.error(f"Error processing item {item_identifier}: {str(e)}", exc_info=True)
-                if 'torrent_info' in locals() and torrent_info and torrent_info.get('id'):
-                    item['torrent_id'] = torrent_info.get('id')
-                self._handle_failed_item(item, f"Processing error: {str(e)}", queue_manager)
+                _exc_is_nzb = self._stamp_failed_attempt_torrent(item, torrent_info)
+                self._handle_failed_item(item, f"Processing error: {str(e)}", queue_manager,
+                                         is_nzb=_exc_is_nzb)
 
             finally: # Apply delay if an item was processed (successfully or moved by error handling)
                 if processed_this_item and delay_seconds > 0:
@@ -1203,6 +1286,22 @@ class AddingQueue:
         is_upgrade = item.get('upgrading') or item.get('upgrading_from') is not None
         upgrading_queue = None
         item_id = item.get('id') # Get item ID early
+
+        # A failure raised after the item already advanced — move_to_checking
+        # succeeded, then e.g. record_grab or related-item processing threw — must
+        # not push it back to Scraping/Sleeping/Blacklisted/Wanted: the Checking
+        # queue owns the item now and will verify the file or time it out itself.
+        try:
+            current_item_data = get_media_item_by_id(item_id) if item_id else None
+        except Exception as e_state:
+            logging.debug(f"Could not read current state for {item_identifier}: {e_state}")
+            current_item_data = None
+        current_state = current_item_data.get('state') if current_item_data else None
+        if current_state in ('Checking', 'Collected'):
+            logging.info(f"{item_identifier} is already in {current_state} — leaving failure handling to that queue (error was: {error})")
+            self.remove_item(item)
+            return
+
         mark_current_grab(item_id, 'failed', error)
 
         try:
@@ -1256,6 +1355,11 @@ class AddingQueue:
                         self.remove_unwanted_torrent(item['torrent_id'], is_nzb=is_nzb)
                     elif item.get('torrent_id'):
                         logging.info(f"Torrent {item['torrent_id']} still needed by other episode(s) sharing this pack — not removing")
+                else:
+                    # Only item['torrent_id'] — the torrent added for the failed
+                    # upgrade. filled_by_torrent_id can point at the old collected
+                    # file's torrent after the state restore and must never be removed.
+                    self._remove_failed_item_torrent(self._added_torrent_id(item), item_id, is_nzb=is_nzb)
 
                 # Remove from Adding queue memory regardless of restore success for upgrades
                 self.remove_item(item)
@@ -1270,10 +1374,21 @@ class AddingQueue:
                 logging.info(f"Media matching failed for {item_identifier}, moving back to Wanted queue. Error: {error}")
                 # Remove torrent if ID is present — but only if no sibling episode sharing this
                 # (season-pack-reused) torrent still actively needs it.
+                could_return = is_nzb  # a cancelled NZB job isn't marked not-wanted
                 if item.get('torrent_id') and not self._torrent_has_other_active_owner(item['torrent_id'], item.get('id')):
                     self.remove_unwanted_torrent(item['torrent_id'])
                 elif item.get('torrent_id'):
+                    could_return = True
                     logging.info(f"Torrent {item['torrent_id']} still needed by other episode(s) sharing this pack — not removing")
+                # A show in another episode order can have a pack whose files don't say
+                # which episode they are, or a pack's file can be titled as another episode:
+                # back in Wanted it would pick that pack again at once.
+                if could_return and item.get('type') == 'episode':
+                    from scraper.functions.episode_order_mapping import order_mapping
+                    if item.get('id') in self.media_matcher.title_conflicts or order_mapping(item.get('imdb_id')):
+                        logging.info(f"{item_identifier} has no file it can use in this release and could pick it again; moving to Sleeping")
+                        queue_manager.move_to_sleeping(item, "Adding")
+                        return
                 queue_manager.move_to_wanted(item, "Adding")
                 # move_to_wanted handles removing from self.items
                 return
@@ -1290,7 +1405,6 @@ class AddingQueue:
                 return
 
             # --- Fallback to single scraper logic (Keep existing) ---
-            current_item_data = get_media_item_by_id(item_id) if item_id else None
             fall_back_to_single_scraper = current_item_data.get('fall_back_to_single_scraper') if current_item_data else False
 
             if not fall_back_to_single_scraper and get_setting('Scraping', 'fallback_to_single_enabled', default=True):
@@ -1299,6 +1413,7 @@ class AddingQueue:
                     from database.database_writing import enable_fallback_to_single_scraper
                     enable_fallback_to_single_scraper({**item, 'id': item_id}, reason=f"Adding-queue error: {error}")
 
+                self._remove_failed_item_torrent(self._added_torrent_id(item), item_id, is_nzb=is_nzb)
                 queue_manager.move_to_scraping(item, "Adding")
                 # move_to_scraping handles removal from self.items
                 return
@@ -1321,7 +1436,9 @@ class AddingQueue:
                     release_date = datetime.strptime(release_date_str, '%Y-%m-%d')
                     if release_date < datetime.now() - timedelta(days=get_setting('Queue', 'adding_failure_blacklist_days', 30)):
                         logging.warning(f"Blacklisting old item {item_identifier} due to adding failure: {error}")
-                        queue_manager.move_to_blacklisted(item, "Adding")
+                        with state_change_reason(f"adding failed on an old item: {error}"):
+                            queue_manager.move_to_blacklisted(item, "Adding")
+
 
                         # Blacklist siblings that actually depended on the same dead
                         # torrent/NZB job — not every episode in the season. A per-episode
@@ -1330,22 +1447,30 @@ class AddingQueue:
                         # release) says nothing about episodes with independent releases.
                         failed_torrent_id = item.get('torrent_id') or item.get('filled_by_torrent_id')
                         if item_id and item.get('type') == 'episode' and failed_torrent_id:
-                            from database import stream_all_media_items  # Local import
+                            from database import get_media_items_by_torrent_id  # Local import
 
-                            for candidate in stream_all_media_items(state=None, media_type='episode'):
+                            # Indexed lookup by filled_by_torrent_id — the old full
+                            # episode-table stream scanned every episode row for this.
+                            for candidate in get_media_items_by_torrent_id(failed_torrent_id):
                                 try:
                                     if candidate.get('id') == item_id:
                                         continue
-                                    if candidate.get('filled_by_torrent_id') != failed_torrent_id:
+                                    if candidate.get('type') != 'episode':
                                         continue
                                     if candidate.get('state') in ('Blacklisted', 'Collected'):
                                         continue
 
                                     related_item_state = candidate.get('state', 'Unknown')
                                     logging.info(f"Blacklisting related episode ID: {candidate.get('id')} ({candidate.get('title')}) from state {related_item_state} — shared dead torrent/job {failed_torrent_id} with primary item failure.")
-                                    queue_manager.move_to_blacklisted(candidate, related_item_state)
+                                    with state_change_reason(f"shares dead torrent/job {failed_torrent_id} with item {item_id}"):
+                                        queue_manager.move_to_blacklisted(candidate, related_item_state)
                                 except Exception as iter_err:
-                                    logging.error(f"Error while streaming candidate items for blacklist related: {iter_err}")
+                                    logging.error(f"Error while blacklisting related items for torrent {failed_torrent_id}: {iter_err}")
+
+                        # Remove the torrent this item added before failing, so it isn't
+                        # orphaned on the debrid account. After the siblings above: while
+                        # they were still in Adding/Checking the owner check kept it.
+                        self._remove_failed_item_torrent(self._added_torrent_id(item), item_id, is_nzb=is_nzb)
 
                         # move_to_blacklisted handles removal from self.items
                         return
@@ -1356,7 +1481,9 @@ class AddingQueue:
 
             # --- Default: Move to Sleeping ---
             logging.warning(f"Moving item to Sleeping state due to adding failure: {item_identifier} - {error}")
-            queue_manager.move_to_sleeping(item, "Adding")
+            self._remove_failed_item_torrent(self._added_torrent_id(item), item_id, is_nzb=is_nzb)
+            with state_change_reason(f"adding failed: {error}"):
+                queue_manager.move_to_sleeping(item, "Adding")
             # move_to_sleeping handles removal from self.items
 
         except Exception as e:

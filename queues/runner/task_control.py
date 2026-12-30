@@ -23,6 +23,7 @@ try:
 except ImportError:
     resource = None
 from queues.runner import task_registry
+from usenet.repair_window import REPAIR_TASKS
 
 
 class TaskControlMixin:
@@ -230,7 +231,14 @@ class TaskControlMixin:
             logging.error(f"Error loading custom task intervals from {path}: {e}")
             return
         applied = 0
-        for task_name, seconds in (saved or {}).items():
+        # A renamed task keeps the interval saved under its old name (task_registry.RENAMED_TASKS)
+        from queues.runner.task_registry import RENAMED_TASKS
+        saved = dict(saved or {})
+        for new_name, (old_name, _dropped) in RENAMED_TASKS.items():
+            if old_name in saved:
+                value = saved.pop(old_name)
+                saved.setdefault(new_name, value)
+        for task_name, seconds in saved.items():
             name = self._normalize_task_name(task_name)
             if name not in self.task_intervals or seconds is None:
                 continue
@@ -454,7 +462,14 @@ class TaskControlMixin:
             # survives restarts. Only for regular scheduled tasks (not manual runs).
             _task_interval = self.task_intervals.get(task_name_for_logging, 0)
             if _task_interval >= 1200 and actual_job_id_from_scheduler == task_name_for_logging:
-                self._save_task_schedule(task_name_for_logging, time.time() + _task_interval)
+                if task_name_for_logging in REPAIR_TASKS:
+                    # A closed repair window may have moved the job to an earlier date.
+                    with self.scheduler_lock:
+                        job = self.scheduler.get_job(task_name_for_logging)
+                        if job is not None and job.next_run_time is not None:
+                            self._save_task_schedule(task_name_for_logging, job.next_run_time.timestamp())
+                else:
+                    self._save_task_schedule(task_name_for_logging, time.time() + _task_interval)
 
             # Get memory usage after and log delta if sampling this execution
             # Check available again just before use

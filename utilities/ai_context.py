@@ -38,6 +38,7 @@ _PAGE_HELP_MAP = {
     '/connections': 'connections.md',
     '/torrent_status': 'torrent_status.md',
     '/api_call_summary': 'api_call_summary.md',
+    '/curtain-call': 'curtain-call.md',
 }
 
 # Sections the AI is allowed to suggest changes for

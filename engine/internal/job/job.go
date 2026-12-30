@@ -77,6 +77,13 @@ type Entry struct {
 	// Encryption is set for a member of a password-protected archive:
 	// Pieces then hold AES-CBC ciphertext and Size is the plaintext size.
 	Encryption *stream.Encryption `json:"encryption,omitempty"`
+	// Packed is set for a compressed archive member (music jobs only):
+	// Pieces then cover its whole volumes, in archive order, and reads
+	// decode the member from its start (see packed.go).
+	Packed *Packed `json:"packed,omitempty"`
+	// Prefix is served before the pieces (a track cut from a CD image:
+	// its own FLAC header, then the image's frames). Size includes it.
+	Prefix []byte `json:"prefix,omitempty"`
 
 	// RealName is set on a listed entry whose Name the mount changed (an
 	// extra's "-featurette" suffix): lookups by the real name, e.g. a
@@ -141,6 +148,9 @@ type Options struct {
 	// Password opens password-protected RAR5/7z sets. Empty falls back to
 	// the NZB's <meta type="password">.
 	Password string
+	// Packed makes compressed archive members streamable by decoding them
+	// in order (music jobs: small files). Off, they fail as before.
+	Packed bool
 }
 
 var (
@@ -244,7 +254,9 @@ func Build(ctx context.Context, f stream.Fetcher, cache *stream.Cache, n *nzb.NZ
 	}
 	// Files the PAR2 recovery set lists that the NZB never posted (an
 	// episode missing from a pack). Missing archive volumes already fail
-	// their set; this only says why a plain file is absent.
+	// their set; this says why a plain file is absent, and the largest
+	// absent one counts in the leftover guard (PAR2 gives its length).
+	var absentContent int64
 	if len(descs) > 0 {
 		posted := map[string]bool{}
 		listed := map[string]bool{}
@@ -260,12 +272,20 @@ func Build(ctx context.Context, f stream.Fetcher, cache *stream.Cache, n *nzb.NZ
 			}
 		}
 		var absent []string
+		var absentLargest int64
 		for _, d := range descs {
 			if !posted[strings.ToLower(path.Base(d.Name))] {
 				absent = append(absent, d.Name)
+				if !reSideFile.MatchString(d.Name) {
+					absentLargest = max(absentLargest, int64(d.Length))
+				}
 			}
 		}
 		if len(absent) > unmatched {
+			// The leftover guard below weighs it like failed archive
+			// content: a movie NZB that never posts its main file but
+			// posts the sample must not import the sample.
+			absentContent = absentLargest
 			sort.Strings(absent)
 			if len(absent) > 10 {
 				absent = append(absent[:10], fmt.Sprintf("and %d more", len(absent)-10))
@@ -337,8 +357,10 @@ func Build(ctx context.Context, f stream.Fetcher, cache *stream.Cache, n *nzb.NZ
 	if len(plain)-skippedPar2 > 0 {
 		note("%d plain files", len(plain)-skippedPar2)
 	}
-	var failedArchive int64 // largest failed archive content, for the leftover guard
-	addSet := func(label string, vols []*posted, set *archive.Set, err error) {
+	// Largest failed archive content (or PAR2-listed content the NZB never
+	// posts), for the leftover guard.
+	failedArchive := absentContent
+	addSet := func(kind, label string, vols []*posted, set *archive.Set, err error) {
 		var total int64
 		for _, v := range vols {
 			total += v.layout.Size
@@ -355,6 +377,15 @@ func Build(ctx context.Context, f stream.Fetcher, cache *stream.Cache, n *nzb.NZ
 			byID[v.idx] = v
 		}
 		for _, m := range set.Members {
+			if m.Err != nil && opt.Packed && errors.Is(m.Err, archive.ErrCompressed) {
+				e := Entry{Name: path.Base(m.Name), Size: m.Size, FromArchive: label,
+					Packed: &Packed{Kind: kind, Member: m.Name, Password: opt.Password}}
+				for _, v := range set.Volumes {
+					e.Pieces = append(e.Pieces, Piece{Source: src(byID[v.ID]), Offset: 0, Length: v.Size})
+				}
+				res.Entries = append(res.Entries, e)
+				continue
+			}
 			if m.Err != nil {
 				res.Failures = append(res.Failures, Failure{Name: m.Name, Size: m.Size, Error: m.Err.Error()})
 				failedArchive = max(failedArchive, m.Size)
@@ -376,11 +407,11 @@ func Build(ctx context.Context, f stream.Fetcher, cache *stream.Cache, n *nzb.NZ
 	for _, k := range keys {
 		vols := rarSets[k]
 		set, err := archive.OpenRARPassword(ctx, volumesOf(ctx, vols), opt.Parallel, opt.Password)
-		addSet(setLabel(vols), vols, set, err)
+		addSet(archive.PackedRAR, setLabel(vols), vols, set, err)
 	}
 	if len(sevenZ) > 0 {
 		set, err := archive.OpenSevenZipPassword(volumesOf(ctx, sevenZ), opt.Password)
-		addSet(setLabel(sevenZ), sevenZ, set, err)
+		addSet(archive.Packed7z, setLabel(sevenZ), sevenZ, set, err)
 	}
 	zipKeys := make([]string, 0, len(zipSets))
 	for k := range zipSets {
@@ -390,7 +421,7 @@ func Build(ctx context.Context, f stream.Fetcher, cache *stream.Cache, n *nzb.NZ
 	for _, k := range zipKeys {
 		vols := zipSets[k]
 		set, err := archive.OpenZip(volumesOf(ctx, vols))
-		addSet(setLabel(vols), vols, set, err)
+		addSet(archive.PackedZip, setLabel(vols), vols, set, err)
 	}
 
 	// A RAR set packed inside a 7z (Tulsa King S02E07 BROADCAST: a 7z of
@@ -415,7 +446,7 @@ func Build(ctx context.Context, f stream.Fetcher, cache *stream.Cache, n *nzb.NZ
 		}
 		kept := res.Entries[:0]
 		for _, e := range res.Entries {
-			if e.FromArchive != "" && e.Size >= mediaHeaderLen {
+			if e.FromArchive != "" && e.Packed == nil && e.Size >= mediaHeaderLen { // a packed member would be decoded here
 				head := make([]byte, mediaHeaderLen)
 				if _, err := fs.Entry(e).ReadAtCtx(ctx, nntp.Read, head, 0); err == nil && !mediaHeaderValid(e.Name, head) {
 					res.Failures = append(res.Failures, Failure{Name: e.Name, Size: e.Size,
@@ -462,7 +493,7 @@ func Build(ctx context.Context, f stream.Fetcher, cache *stream.Cache, n *nzb.NZ
 		return res, fmt.Errorf("%w (%s)", ErrNothingStreamable, strings.Join(why, "; "))
 	}
 	if LeftoverOnly(res.Entries[0].Size, failedArchive) {
-		return res, fmt.Errorf("%w: largest file %s is %d bytes, failed archive content %d bytes",
+		return res, fmt.Errorf("%w: largest file %s is %d bytes, failed or unposted content %d bytes",
 			ErrLeftoverOnly, res.Entries[0].Name, res.Entries[0].Size, failedArchive)
 	}
 	return res, nil
@@ -574,6 +605,9 @@ func unnestRAR(ctx context.Context, res *Result, todo []*posted, parallel int, p
 
 // slicePieces returns the pieces covering [off, off+n) of the bytes that
 // pcs describe in order.
+// SlicePieces is the part [off, off+n) of an entry's pieces.
+func SlicePieces(pcs []Piece, off, n int64) []Piece { return slicePieces(pcs, off, n) }
+
 func slicePieces(pcs []Piece, off, n int64) []Piece {
 	var out []Piece
 	pos := int64(0)

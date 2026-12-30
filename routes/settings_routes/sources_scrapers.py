@@ -234,7 +234,7 @@ def add_scraper_route():
 @admin_required
 def scrapers_content():
     try:
-        # Run migration to ensure all scrapers have priority field
+        # Drop the old global scraper priority (priorities are per version now)
         migrate_scraper_priorities()
 
         settings = load_config()
@@ -319,20 +319,6 @@ def reorder_scrapers():
         for scraper_id, scraper_config in scrapers.items():
             if scraper_id not in reordered_scrapers:
                 reordered_scrapers[scraper_id] = scraper_config
-
-        # Recalculate priorities: last enabled = 0, increment by 10 going up
-        enabled_scrapers_in_order = [(sid, cfg) for sid, cfg in reordered_scrapers.items() if cfg.get('enabled', False)]
-
-        # Reset all priorities to 0 first
-        for scraper_id in reordered_scrapers:
-            reordered_scrapers[scraper_id]['priority'] = 0
-
-        # Assign priorities to enabled scrapers
-        if enabled_scrapers_in_order:
-            for index, (scraper_id, _) in enumerate(reversed(enabled_scrapers_in_order)):
-                priority = index * 10
-                reordered_scrapers[scraper_id]['priority'] = priority
-                logging.info(f"Reordered: Assigned priority {priority} to scraper '{scraper_id}'")
 
         # Save the reordered scrapers
         config['Scrapers'] = reordered_scrapers

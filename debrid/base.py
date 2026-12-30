@@ -38,6 +38,16 @@ _PROVIDER_FAULT_HTTP_CODES = {401, 403, 408, 429, 451}
 _PROVIDER_FAULT_MARKERS = ('temporarily unavailable', 'temporary', 'timed out', 'timeout',
                            'connection', 'too_many', 'too many')
 
+
+def has_status(err, code) -> bool:
+    """True when an error (or its text) carries HTTP status `code` as a number of
+    its own: "404 Client Error", "HTTP 429/503". A plain substring test also
+    matched ids inside the message ("Failed to remove torrent 1404077"), which
+    turned a failed delete into "already gone". Neighbouring letters disqualify
+    a match too: "AB404CD" or "f429e" is an id, not a status."""
+    import re
+    return re.search(rf'(?<![A-Za-z0-9]){int(code)}(?![A-Za-z0-9])', str(err or '')) is not None
+
 def is_provider_fault(exc: BaseException) -> bool:
     """True when a cache-check/add error says the provider can't serve the hash
     right now (451 legal block, rate limit, outage, auth, account full) rather
@@ -239,6 +249,11 @@ class DebridProvider(ABC):
         """Get stored torrent ID for a cached hash"""
         pass
 
+    def get_cached_torrent_title(self, hash_value: str) -> Optional[str]:
+        """Stored torrent name for a cached hash, or None. The Adding queue calls
+        this after every cache hit; providers that keep names override it."""
+        return None
+
     @abstractmethod
     def list_active_torrents(self) -> List[Dict]:
         """
@@ -264,6 +279,48 @@ class DebridProvider(ABC):
         active_torrents = self.list_active_torrents()
         active_count, max_downloads = self.get_active_downloads()
         return active_torrents, (active_count, max_downloads)
+
+    # ---- Music (music/worker.py) ------------------------------------------------------------------------------
+
+    MUSIC_READY_WAIT = 20  # seconds a cached torrent may take to show as ready
+
+    def add_music(self, magnet_link: str, on_added, wanted=None) -> Optional[str]:
+        """Add a torrent for its audio files, only if the service has it cached; its id, else None (and it is
+        removed again). For services that cache whole torrents (TorBox, AllDebrid, Premiumize, Debrid-Link): the
+        whole torrent is added, and the built-in mount shows only the audio files of music jobs. wanted(paths)
+        narrows the audio files (one song of a discography): nothing wanted inside, not kept. on_added(id) runs as
+        soon as the id is known, so the mount sync knows the torrent is music. Real-Debrid has its own (it selects
+        files)."""
+        import time
+        from .common import is_audio_file
+        if not getattr(self, 'supports_mount_links', False) or not magnet_link:
+            return None
+        torrent_id = self.add_torrent(magnet_link)
+        if not torrent_id:
+            return None
+        torrent_id, keep = str(torrent_id), False
+        try:
+            on_added(torrent_id)
+            deadline = time.time() + self.MUSIC_READY_WAIT
+            found = None
+            while True:
+                found = self.mount_files(torrent_id)  # None until the service has all of it
+                if found or time.time() >= deadline:
+                    break
+                time.sleep(2)
+            if not found:
+                return None  # still downloading on the service: not cached
+            audio = [f['name'] for f in found[1] if is_audio_file(f.get('name', ''))]
+            if not audio or (wanted and not wanted(audio)):
+                return None
+            keep = True
+            return torrent_id
+        finally:
+            if not keep:
+                try:
+                    self.remove_torrent(torrent_id, 'Music: not cached or not the song')
+                except Exception as exc:
+                    logging.debug(f'Music: removing torrent {torrent_id} failed: {exc}')
 
     def is_cached_sync(self, magnet_link: str, temp_file_path: Optional[str] = None, result_title: Optional[str] = None, result_index: Optional[str] = None, remove_uncached: bool = True, skip_phalanx_db: bool = False, **kwargs) -> Union[bool, Dict[str, bool], None]:
         """Synchronous version of is_cached — passes all kwargs through to the async method."""

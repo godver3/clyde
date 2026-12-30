@@ -2724,13 +2724,7 @@ function bindRecommendationsDropdown() {
         if (isOpen) {
             closeAllDropdowns(btn);
             await loadRecommendationSources();
-            if (window.innerWidth <= 768) {
-                const rect = btn.getBoundingClientRect();
-                menu.style.top = (rect.bottom + 8) + 'px';
-                const menuWidth = menu.offsetWidth || 200;
-                const left = Math.min(rect.left, window.innerWidth - menuWidth - 8);
-                menu.style.left = Math.max(8, left) + 'px';
-            }
+            placeDiscoverDropdown(btn, menu);
         }
     });
 
@@ -4826,12 +4820,31 @@ function hideEmpty() {
 }
 
 /**
- * Show error state
+ * Show error state. Without a message, the text points at the TMDB settings.
  */
-function showError() {
+function showError(message) {
+    const text = document.getElementById('error-state-message');
+    if (text) text.textContent = message || 'Please check your TMDB API configuration and try again';
     if (resultsGrid) resultsGrid.classList.add('hidden-state');
     if (emptyState) emptyState.classList.remove('active');
     if (errorState) errorState.classList.add('active');
+}
+
+/**
+ * Error text for a list that did not load. A 5xx carries the raw exception, which
+ * belongs in the log, not on the page.
+ */
+function listErrorText(response, data, fallback) {
+    return (response.ok && data.error) || fallback;
+}
+
+/**
+ * Whether a tracking account ('trakt' or 'scrob') is connected. Its special lists
+ * need the account, so they are only offered when it is.
+ */
+function trackerConnected(name) {
+    const container = document.querySelector('.discover-container');
+    return !!container && container.dataset[`${name}Connected`] === 'true';
 }
 
 /**
@@ -7377,6 +7390,29 @@ function showMDBListDropdown() {
     }
 }
 
+/**
+ * Place an open Discover tab dropdown. On phones the tab row is a horizontal
+ * touch-scroller, and iOS Safari clips position:fixed children of a scroller
+ * to the scroller's box (one row tall), so the menu opened but was invisible.
+ * Moving the menu to <body> while on a phone avoids that; on desktop it goes
+ * back into its wrapper so the normal absolute positioning applies.
+ */
+function placeDiscoverDropdown(btn, menu) {
+    if (!menu._homeParent) menu._homeParent = menu.parentNode;
+    if (window.innerWidth > 768) {
+        if (menu.parentNode !== menu._homeParent) menu._homeParent.appendChild(menu);
+        menu.style.top = '';
+        menu.style.left = '';
+        return;
+    }
+    if (menu.parentNode !== document.body) document.body.appendChild(menu);
+    const rect = btn.getBoundingClientRect();
+    menu.style.top = (rect.bottom + 8) + 'px';
+    const menuWidth = menu.offsetWidth || 200;
+    const left = Math.min(rect.left, window.innerWidth - menuWidth - 8);
+    menu.style.left = Math.max(8, left) + 'px';
+}
+
 function closeAllDropdowns(except) {
     [
         { btn: 'mdblist-dropdown-btn', menu: 'mdblist-dropdown-menu' },
@@ -7407,13 +7443,7 @@ function bindMDBListEvents() {
             dropdownBtn.classList.toggle('open', isOpen);
             if (isOpen) {
                 closeAllDropdowns(dropdownBtn);
-                if (window.innerWidth <= 768) {
-                    const rect = dropdownBtn.getBoundingClientRect();
-                    dropdownMenu.style.top = (rect.bottom + 8) + 'px';
-                    const menuWidth = dropdownMenu.offsetWidth || 200;
-                    const left = Math.min(rect.left, window.innerWidth - menuWidth - 8);
-                    dropdownMenu.style.left = Math.max(8, left) + 'px';
-                }
+                placeDiscoverDropdown(dropdownBtn, dropdownMenu);
             }
         });
 
@@ -7520,7 +7550,7 @@ async function loadMDBListContent(listKey) {
             if (data.error && data.error.includes('API key not configured')) {
                 showError('MDBList API key not configured. Go to Settings > Tracking accounts to add your API key.');
             } else {
-                showError(data.error || 'Failed to load list');
+                showError(listErrorText(response, data, 'Failed to load list'));
             }
         }
     } catch (error) {
@@ -7666,13 +7696,7 @@ function bindFlixPatrolEvents() {
             dropdownBtn.classList.toggle('open', isOpen);
             if (isOpen) {
                 closeAllDropdowns(dropdownBtn);
-                if (window.innerWidth <= 768) {
-                    const rect = dropdownBtn.getBoundingClientRect();
-                    dropdownMenu.style.top = (rect.bottom + 8) + 'px';
-                    const menuWidth = dropdownMenu.offsetWidth || 200;
-                    const left = Math.min(rect.left, window.innerWidth - menuWidth - 8);
-                    dropdownMenu.style.left = Math.max(8, left) + 'px';
-                }
+                placeDiscoverDropdown(dropdownBtn, dropdownMenu);
             }
         });
 
@@ -7770,7 +7794,7 @@ async function loadFlixPatrolContent(platformId, period = 'today') {
             await applyListFiltersAndRender(data.results);
         } else {
             console.error('[FlixPatrol] API Error:', data.error);
-            showError(data.error || 'Failed to load Top 10');
+            showError(listErrorText(response, data, 'Failed to load Top 10'));
         }
     } catch (error) {
         console.error('[FlixPatrol] Load error:', error);
@@ -7935,9 +7959,9 @@ async function loadSidebarListsData() {
             window.sidebarListsState.mdblistLists = [...(mdbData.lists || []), ...tmdbShowLists];
         }
 
-        // Load Trakt special lists (static, always available)
+        // Load Trakt special lists (static, only with Trakt connected)
         // Mirrors PERSONAL_SPECIAL_LISTS defined later in file — keep in sync if adding items
-        window.sidebarListsState.traktSpecialLists = [
+        window.sidebarListsState.traktSpecialLists = !trackerConnected('trakt') ? [] : [
             { key: 'trending',        name: 'Trending' },
             { key: 'popular',         name: 'Popular' },
             { key: 'recommendations', name: 'Recommendations' },
@@ -7971,9 +7995,9 @@ async function loadSidebarListsData() {
             }
         } catch (_e) {}
 
-        // Load Scrob special lists (static, always available)
+        // Load Scrob special lists (static, only with Scrob connected)
         // Mirrors SCROB_SPECIAL_LISTS defined later in file — keep in sync if adding items
-        window.sidebarListsState.scrobSpecialLists = [
+        window.sidebarListsState.scrobSpecialLists = !trackerConnected('scrob') ? [] : [
             { key: 'Trending',         name: 'Trending' },
             { key: 'Popular',          name: 'Popular' },
             { key: 'Top Rated',        name: 'Top Rated' },
@@ -9673,35 +9697,39 @@ function populatePersonalDropdown(myLists, mdblistPersonalLists, scrobLists) {
     menu.innerHTML = '';
 
     // Special Lists group (Trakt)
-    const specialHeader = document.createElement('div');
-    specialHeader.className = 'mdblist-dropdown-header';
-    specialHeader.textContent = 'Special Lists';
-    menu.appendChild(specialHeader);
+    if (trackerConnected('trakt')) {
+        const specialHeader = document.createElement('div');
+        specialHeader.className = 'mdblist-dropdown-header';
+        specialHeader.textContent = 'Trakt — Special Lists';
+        menu.appendChild(specialHeader);
 
-    PERSONAL_SPECIAL_LISTS.forEach(list => {
-        const item = document.createElement('div');
-        item.className = 'mdblist-dropdown-item';
-        item.dataset.key = list.key;
-        item.innerHTML = `<span class="list-name">${escapeDiscoverText(list.name)}</span>`;
-        item.addEventListener('click', () => selectPersonalList({ type: 'special', key: list.key, name: list.name }));
-        menu.appendChild(item);
-    });
+        PERSONAL_SPECIAL_LISTS.forEach(list => {
+            const item = document.createElement('div');
+            item.className = 'mdblist-dropdown-item';
+            item.dataset.key = list.key;
+            item.innerHTML = `<span class="list-name">${escapeDiscoverText(list.name)}</span>`;
+            item.addEventListener('click', () => selectPersonalList({ type: 'special', key: list.key, name: list.name }));
+            menu.appendChild(item);
+        });
+    }
 
     // Scrob Special Lists group — separate from Trakt's since several names
     // overlap (Trending, Popular) but hit a different backend/results.
-    const scrobSpecialHeader = document.createElement('div');
-    scrobSpecialHeader.className = 'mdblist-dropdown-header';
-    scrobSpecialHeader.textContent = 'Scrob — Special Lists';
-    menu.appendChild(scrobSpecialHeader);
+    if (trackerConnected('scrob')) {
+        const scrobSpecialHeader = document.createElement('div');
+        scrobSpecialHeader.className = 'mdblist-dropdown-header';
+        scrobSpecialHeader.textContent = 'Scrob — Special Lists';
+        menu.appendChild(scrobSpecialHeader);
 
-    SCROB_SPECIAL_LISTS.forEach(list => {
-        const item = document.createElement('div');
-        item.className = 'mdblist-dropdown-item';
-        item.dataset.scrobSpecialKey = list.key;
-        item.innerHTML = `<span class="list-name">${escapeDiscoverText(list.name)}</span>`;
-        item.addEventListener('click', () => selectPersonalList({ type: 'scrob-special', key: list.key, name: list.name }));
-        menu.appendChild(item);
-    });
+        SCROB_SPECIAL_LISTS.forEach(list => {
+            const item = document.createElement('div');
+            item.className = 'mdblist-dropdown-item';
+            item.dataset.scrobSpecialKey = list.key;
+            item.innerHTML = `<span class="list-name">${escapeDiscoverText(list.name)}</span>`;
+            item.addEventListener('click', () => selectPersonalList({ type: 'scrob-special', key: list.key, name: list.name }));
+            menu.appendChild(item);
+        });
+    }
 
     // Trakt My Lists group — only if we have any
     if (myLists && myLists.length > 0) {
@@ -9752,6 +9780,13 @@ function populatePersonalDropdown(myLists, mdblistPersonalLists, scrobLists) {
             item.addEventListener('click', () => selectPersonalList({ type: 'scrob-mylist', key: String(list.id), name: list.name }));
             menu.appendChild(item);
         });
+    }
+
+    if (!menu.children.length && window.personalState.myListsLoaded) {
+        const hint = document.createElement('div');
+        hint.className = 'mdblist-dropdown-header';
+        hint.textContent = 'Connect Trakt, Scrob or MDBList in Settings > Tracking accounts';
+        menu.appendChild(hint);
     }
 }
 
@@ -9896,7 +9931,7 @@ async function loadPersonalContent() {
 
             await applyListFiltersAndRender(data.results);
         } else {
-            showError(data.error || 'Failed to load personal list');
+            showError(listErrorText(resp, data, 'Failed to load personal list'));
         }
     } catch (e) {
         console.error('[Personal] Load error:', e);
@@ -9920,13 +9955,7 @@ function bindPersonalEvents() {
         if (!isOpen) {
             menu.classList.add('open');
             btn.classList.add('open');
-            if (window.innerWidth <= 768) {
-                const rect = btn.getBoundingClientRect();
-                menu.style.top = (rect.bottom + 8) + 'px';
-                const menuWidth = menu.offsetWidth || 200;
-                const left = Math.min(rect.left, window.innerWidth - menuWidth - 8);
-                menu.style.left = Math.max(8, left) + 'px';
-            }
+            placeDiscoverDropdown(btn, menu);
             await loadPersonalMyLists();
         }
     });

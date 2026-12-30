@@ -112,7 +112,8 @@ class ImportTests(unittest.TestCase):
         self.assertEqual(new['Queue']['blacklist_duration'], 30)
         # existing Torrentio keeps its on/off state; options travel
         self.assertFalse(new['Scrapers']['Torrentio_1']['enabled'])
-        self.assertEqual(new['Scrapers']['Torrentio_1']['priority'], 5)
+        # the old global scraper priority doesn't travel (priorities are per version)
+        self.assertNotEqual(new['Scrapers']['Torrentio_1'].get('priority'), 5)
         self.assertFalse(new['Scrapers']['NZBGeek_1']['enabled'])
         self.assertNotIn('needs_setup', new['Scrapers']['NZBGeek_1'])
         # a different MDBList never overwrites the local one

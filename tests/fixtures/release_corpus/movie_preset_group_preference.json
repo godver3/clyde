@@ -1,0 +1,42 @@
+{
+  "why": "1080p BEST prefers known WEB groups (FLUX) over unknown ones and filters x265.",
+  "item": {
+    "imdb_id": "tt9999005",
+    "tmdb_id": "1",
+    "title": "The Holdovers",
+    "year": 2023,
+    "type": "movie",
+    "genres": [
+      "Comedy"
+    ]
+  },
+  "metadata": {
+    "title": "The Holdovers",
+    "year": 2023,
+    "runtime": 133
+  },
+  "version_preset": "1080p BEST",
+  "releases": [
+    {
+      "title": "The.Holdovers.2023.1080p.WEB-DL.DDP5.1.H.264-UNKNOWNGRP",
+      "size": 7,
+      "seeders": 80
+    },
+    {
+      "title": "The.Holdovers.2023.1080p.AMZN.WEB-DL.DDP5.1.H.264-FLUX",
+      "size": 7,
+      "seeders": 20
+    },
+    {
+      "title": "The.Holdovers.2023.1080p.WEB-DL.x265.10bit-GRP",
+      "size": 3,
+      "seeders": 90
+    }
+  ],
+  "expect": {
+    "best": "The.Holdovers.2023.1080p.AMZN.WEB-DL.DDP5.1.H.264-FLUX",
+    "rejected": {
+      "The.Holdovers.2023.1080p.WEB-DL.x265.10bit-GRP": "filter_out"
+    }
+  }
+}

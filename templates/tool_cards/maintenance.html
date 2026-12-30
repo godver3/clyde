@@ -69,6 +69,12 @@
                     </select>
                 </div>
                 {% endif %}
+                <div class="form-group" style="margin-top: 10px;">
+                    <label for="remove_dup_exclude_patterns">Exclude from deletion (optional):</label>
+                    <input type="text" id="remove_dup_exclude_patterns" name="exclude_patterns"
+                           placeholder="e.g., REMUX, IMAX, Director's Cut">
+                    <small style="color: #888; font-size: 0.85em; display: block; margin-top: 5px;">Comma-separated. Duplicates of a file whose name contains one of these are never removed.</small>
+                </div>
                 <button type="submit">Find and Remove Duplicates</button>
                 <div id="remove-duplicates-results" class="results-area" style="margin-top: 15px;"></div>
             </form>

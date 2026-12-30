@@ -638,11 +638,7 @@ function addFilterItem(version, filterType) {
     } else {
         newItem.innerHTML = `
             <input type="text" id="${uniqueId}" class="filter-term" placeholder="Term">
-            <select class="filter-source">
-                <option value="both" selected>Both</option>
-                <option value="nzb">NZB</option>
-                <option value="debrid">Debrid</option>
-            </select>
+            <select class="filter-source">${filterSourceOptionsHtml('both')}</select>
             <button type="button" class="remove-filter">Remove</button>
         `;
     }
@@ -731,3 +727,16 @@ document.removeEventListener('scrapingContentLoaded', initializeScrapingFunction
 // Add new listeners
 document.addEventListener('dashboardInitialized', initializeScrapingFunctionality);
 document.addEventListener('scrapingContentLoaded', initializeScrapingFunctionality);
+
+
+// Filter source options: Both / NZB / Debrid (all) / one configured debrid provider
+// (window.CLYDE_DEBRID_FILTER_PROVIDERS, set by the scraping tab template).
+function filterSourceOptionsHtml(selected) {
+    const esc = (t) => String(t).replace(/[&<>"]/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'}[c]));
+    const opts = [['both', 'Both'], ['nzb', 'NZB'], ['debrid', 'Debrid (all)']];
+    (window.CLYDE_DEBRID_FILTER_PROVIDERS || []).forEach(p => {
+        opts.push([`debrid:${p.key}`, `${p.name} only${p.adds ? '' : ' (streaming only)'}`]);
+    });
+    if (selected && !opts.some(o => o[0] === selected)) opts.push([selected, `${selected} (not configured)`]);
+    return opts.map(([v, l]) => `<option value="${esc(v)}"${v === selected ? ' selected' : ''}>${esc(l)}</option>`).join('');
+}

@@ -1,3 +1,7 @@
+import contextlib
+import contextvars
+import copy
+import json
 import logging
 from typing import List, Dict, Any, Optional
 from concurrent.futures import TimeoutError
@@ -16,6 +20,8 @@ from .old_nyaa import scrape_nyaa_instance as scrape_old_nyaa_instance
 from .newznab import scrape_newznab_instance
 from utilities.settings import get_setting
 import threading
+from .request_dedup import SingleFlightGuard
+from .http_refusal import begin_call, call_outcome, is_public_host, scraper_url
 
 # --- Scraper circuit-breaker: skip repeatedly-timing-out scrapers for a backoff window ---
 # Keyed by scraper instance name. Thread-safe via a single lock.
@@ -56,6 +62,130 @@ def _circuit_is_open(instance: str) -> bool:
     return False
 
 
+# --- Shared answers for ID-only addons --------------------------------------
+# Torrentio, Comet, AIOStreams and MediaFusion build their request from the
+# IMDb/TMDB ID, season/episode and the instance's own settings; the search
+# title never reaches them. scraper.py runs one scrape_all per title variant
+# (original, TMDB/Battery spelling, translated, aliases, ...) in parallel, so a
+# movie with three aliases sent the same request to a public addon four times
+# at once. Public instances read that volume as scraping and block the IP.
+# Requests that are identical share one call (SingleFlightGuard), and a
+# non-empty answer is reused for a few minutes, so the title variants and a
+# quick re-scrape of the same item (Wanted retry) ask once.
+#
+# A public instance (not localhost, a LAN name or a private IP) keeps its
+# answer for 2 hours, a real "no streams" answer included. The same item is
+# scraped again and again: hourly for a day after it is collected (Upgrading)
+# and on every wake while nothing is found (Sleeping). Those repeats were most
+# of what public instances saw, and a stream list barely changes in an hour.
+# Title-based scrapers (Zilean, Jackett, Prowlarr, Newznab) still search every
+# time, and a manual scrape (fresh_id_answers) always asks.
+ID_ONLY_SCRAPERS = frozenset({'Torrentio', 'Comet', 'AIOStreams', 'AIOStreams-API', 'MediaFusion'})
+_ID_RESULT_TTL_SECONDS = 5 * 60
+_ID_PUBLIC_TTL_SECONDS = 2 * 60 * 60
+_ID_RESULT_MAX_ENTRIES = 500
+# How long a title variant waits for an identical request already running.
+_ID_WAIT_SECONDS = 120
+_id_result_cache: Dict[str, tuple] = {}  # key -> (stored_at, ttl, results)
+_id_result_lock = threading.Lock()
+_id_inflight = SingleFlightGuard()
+_fresh_answers = contextvars.ContextVar('clyde_fresh_id_answers', default=False)
+
+
+@contextlib.contextmanager
+def fresh_id_answers():
+    """Within this block ID-only addons are asked again rather than answered
+    from the shared cache: a person clicked scrape and expects current results.
+    The new answer still refreshes the cache. Carried into scrape threads by
+    ContextThreadPoolExecutor."""
+    token = _fresh_answers.set(True)
+    try:
+        yield
+    finally:
+        _fresh_answers.reset(token)
+
+
+def _id_request_key(instance: str, scraper_type: str, settings: Dict[str, Any], args: Dict[str, Any]) -> str:
+    """Everything that can change an ID-only addon's request, and nothing else
+    (not the title, not the year)."""
+    content_type = str(args.get('content_type') or '').lower()
+    return json.dumps([
+        instance, scraper_type, settings,
+        args.get('imdb_id'), args.get('tmdb_id') if scraper_type.startswith('AIOStreams') else None,
+        content_type, args.get('season'), args.get('episode'),
+    ], sort_keys=True, default=str)
+
+
+def _cached_id_results(key: str) -> Optional[List[Dict[str, Any]]]:
+    now = time.monotonic()
+    with _id_result_lock:
+        hit = _id_result_cache.get(key)
+        if hit is None:
+            return None
+        stored_at, ttl, results = hit
+        if now - stored_at > ttl:
+            del _id_result_cache[key]
+            return None
+        return copy.deepcopy(results)
+
+
+def _store_id_results(key: str, results: List[Dict[str, Any]], ttl: float = _ID_RESULT_TTL_SECONDS) -> None:
+    now = time.monotonic()
+    with _id_result_lock:
+        _id_result_cache.pop(key, None)  # re-insert at the end: eviction goes oldest first
+        if len(_id_result_cache) >= _ID_RESULT_MAX_ENTRIES:
+            for k in [k for k, (ts, t, _) in _id_result_cache.items() if now - ts > t]:
+                del _id_result_cache[k]
+            while len(_id_result_cache) >= _ID_RESULT_MAX_ENTRIES:
+                del _id_result_cache[next(iter(_id_result_cache))]
+        _id_result_cache[key] = (now, ttl, copy.deepcopy(results))
+
+
+def call_id_only_scraper(fn, instance: str, scraper_type: str, settings: Dict[str, Any],
+                         args: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """Run an ID-only addon scraper, sharing identical requests (see above).
+    Without an ID the call goes straight through."""
+    if not (args.get('imdb_id') or args.get('tmdb_id')):
+        return fn(**args)
+    key = _id_request_key(instance, scraper_type, settings, args)
+    try:
+        public = is_public_host(scraper_url(scraper_type, settings))
+    except Exception:
+        public = False
+    ttl = _ID_PUBLIC_TTL_SECONDS if public else _ID_RESULT_TTL_SECONDS
+    cached = None if _fresh_answers.get() else _cached_id_results(key)
+    if cached is not None:
+        logging.info(f"Scraper {instance} ({scraper_type}): reusing the answer to an identical "
+                     f"request from the last {ttl // 60} min ({len(cached)} results).")
+        return cached
+
+    def fetch():
+        begin_call()
+        results = fn(**args) or []
+        if results:
+            _store_id_results(key, results, ttl)
+        elif public:
+            # Keep "no streams" only when every request was answered: an empty
+            # list is also what a scraper returns after an error it swallowed,
+            # a skipped (paused/blocked) host or Comet's "scrape in progress".
+            answered, failed = call_outcome()
+            if answered and not failed:
+                _store_id_results(key, results, ttl)
+        return results
+
+    def still_waiting():
+        # The leader is still on it (a slow or hanging host). Asking that host
+        # again from every waiting variant is the burst this guard prevents;
+        # the leader's answer lands in the cache for the next scrape.
+        logging.info(f"Scraper {instance} ({scraper_type}): an identical request is still "
+                     f"running after {_ID_WAIT_SECONDS}s; not sending another.")
+        return []
+
+    # Waiters get their own copy: downstream code edits result dicts in place.
+    return _id_inflight.call(key, fetch, wait_timeout=_ID_WAIT_SECONDS, copy_fn=copy.deepcopy,
+                             on_wait_timeout=still_waiting)
+
+
 class ScraperManager:
     def __init__(self, config: Dict[str, Any]):
         self.config = config
@@ -72,6 +202,16 @@ class ScraperManager:
             'OldNyaa': scrape_old_nyaa_instance,
             'Newznab': scrape_newznab_instance,
         }
+
+    def get_scraper_instance_name(self, scraper_type):
+        """Configured instance name for a scraper type ('Nyaa' -> 'Nyaa_1'), or the type itself."""
+        all_scrapers = get_setting('Scrapers') or {}
+        if scraper_type in all_scrapers:
+            return scraper_type
+        for instance, settings in all_scrapers.items():
+            if isinstance(settings, dict) and settings.get('type') == scraper_type:
+                return instance
+        return scraper_type
 
     def get_scraper_settings(self, scraper_type):
         # Fetch all scraper settings
@@ -179,6 +319,8 @@ class ScraperManager:
                          common_args["is_translated_search"] = is_translated
                     elif scraper_type == 'Prowlarr':
                          common_args["tmdb_id"] = tmdb_id
+                         # Anime: its absolute episode number allows a "<title> 07" search.
+                         common_args["episode_formats"] = episode_formats if is_anime and is_episode else None
                          # Prowlarr's scrape_prowlarr_instance function signature:
                          # (instance, settings, imdb_id, title, year, content_type,
                          #  season, episode, multi, tmdb_id)
@@ -190,9 +332,15 @@ class ScraperManager:
                          # Will use TMDB as fallback when IMDB is not available
                     elif scraper_type == 'Newznab':
                          common_args["tmdb_id"] = tmdb_id
+                         # Anime: its absolute episode number allows a "<title> 07" search.
+                         common_args["episode_formats"] = episode_formats if is_anime and is_episode else None
                     # Add more elif for other scrapers if they need specific args
 
-                    results = self.scrapers[scraper_type](**common_args)
+                    if scraper_type in ID_ONLY_SCRAPERS:
+                        results = call_id_only_scraper(self.scrapers[scraper_type], instance,
+                                                       scraper_type, settings, common_args)
+                    else:
+                        results = self.scrapers[scraper_type](**common_args)
 
                 scraper_call_duration = time.time() - scraper_call_start_time
                 logging.info(f"Scraper {instance} ({scraper_type}) call took {scraper_call_duration:.2f}s, found {len(results)} results.")
@@ -203,6 +351,11 @@ class ScraperManager:
                     if isinstance(r, dict):
                         r.setdefault('scraper_type', scraper_type)
                         r.setdefault('scraper_instance', instance)
+                        # Nyaa scrapers label results with their type ('Nyaa'), not the
+                        # instance ('Nyaa_1'), so the global and per-version scraper
+                        # priorities (looked up by the source's instance name) never applied.
+                        if scraper_type in ('Nyaa', 'OldNyaa') and str(r.get('source', '')).lower() in ('nyaa', 'oldnyaa'):
+                            r['source'] = instance
                 return instance, scraper_type, results
             except Exception as e:
                 if scraper_call_start_time > 0: # Check if timing started
@@ -225,11 +378,12 @@ class ScraperManager:
 
                     if nyaa_enabled:
                         logging.info(f"Trying Nyaa for anime episode without IMDB/TMDB ID: {title}")
-                        instance, scraper_type, results = run_scraper('Nyaa', 'Nyaa', nyaa_settings, is_translated_search)
+                        instance, scraper_type, results = run_scraper(self.get_scraper_instance_name('Nyaa'), 'Nyaa', nyaa_settings, is_translated_search)
                         if results:
                             all_results.extend(results)
                             instance_summary[instance] = {'type': scraper_type, 'count': len(results)}
-                            return all_results
+                            # Enriched like the main path, so scraper priorities apply.
+                            return self._enrich_results(all_results, instance_summary)
 
                 # Try title-based scrapers: Jackett and Zilean
                 for instance, settings in self.config.get('Scrapers', {}).items():
@@ -249,7 +403,7 @@ class ScraperManager:
                         instance_summary[instance] = {'type': scraper_type, 'count': len(results)}
 
                 self._log_scraper_report(title, year, instance_summary)
-                return all_results
+                return self._enrich_results(all_results, instance_summary)
             else:
                 # We have TMDB ID - allow TMDB-capable scrapers (Jackett, Prowlarr, AIOStreams) + title-based (Zilean)
                 logging.info(f"No IMDB ID but TMDB ID available ({tmdb_id}) - allowing TMDB-capable and title-based scrapers")
@@ -273,11 +427,11 @@ class ScraperManager:
                 future_instance_map = {}
                 try:
                     if old_nyaa_enabled:
-                        fut = executor.submit(run_scraper, 'OldNyaa', 'OldNyaa', old_nyaa_settings, is_translated_search)
+                        fut = executor.submit(run_scraper, self.get_scraper_instance_name('OldNyaa'), 'OldNyaa', old_nyaa_settings, is_translated_search)
                         anime_scraper_tasks.append(fut)
                         future_instance_map[fut] = ('OldNyaa', 'OldNyaa')
                     if nyaa_enabled:
-                        fut = executor.submit(run_scraper, 'Nyaa', 'Nyaa', nyaa_settings, is_translated_search)
+                        fut = executor.submit(run_scraper, self.get_scraper_instance_name('Nyaa'), 'Nyaa', nyaa_settings, is_translated_search)
                         anime_scraper_tasks.append(fut)
                         future_instance_map[fut] = ('Nyaa', 'Nyaa')
 
@@ -450,10 +604,8 @@ class ScraperManager:
             scraper_type = instance_to_type.get(instance_name)
             parsed_info = result.get('parsed_info', {}) # Get parsed_info once
 
-            # Add scraper priority to result (using instance_name to get the settings)
-            scraper_settings = self.config.get('Scrapers', {}).get(instance_name, {})
-            scraper_priority = scraper_settings.get('priority', 0)
-            result['scraper_priority'] = scraper_priority
+            # Scraper priority is set per version only (rank_results / dedup read
+            # it from version settings); the Scrapers page no longer sets one.
 
             if scraper_type == 'MediaFusion':
                 filename = parsed_info.get('filename')

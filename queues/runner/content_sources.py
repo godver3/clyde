@@ -166,8 +166,9 @@ class ContentSourceTasks:
             logging.debug(f"Initial cache state for {source}: {len(source_cache)} entries")
             cache_skipped = 0
             items_processed = 0
-            total_items = 0
-            report = SourceRunReport(source, source_type)  # no-op except for Plex watchlist sources
+            total_items = 0  # entries (movies/episodes) that passed the source filters
+            total_added = 0  # entries add_wanted_items really inserted
+            report = SourceRunReport(source, source_type)  # no-op except for Plex watchlist and Trakt sources
             media_type_skipped = 0
             genre_skipped = 0
             cutoff_date_skipped = 0
@@ -419,7 +420,9 @@ class ContentSourceTasks:
                                 from database import add_wanted_items
                                 # Pass the CONVERTED versions dict to add_wanted_items
                                 report.filters_done(all_items)
-                                report.added(len(all_items), add_wanted_items(all_items, versions_to_inject or versions_dict, unblacklist=unblacklist_on_source_run))
+                                added_result = add_wanted_items(all_items, versions_to_inject or versions_dict, unblacklist=unblacklist_on_source_run)
+                                report.added(len(all_items), added_result)
+                                total_added += added_result if isinstance(added_result, int) else 0
                                 
                                 # Update cache for all items that were processed (regardless of whether they made it through filtering)
                                 # This prevents reprocessing the same items repeatedly
@@ -543,7 +546,9 @@ class ContentSourceTasks:
                             from database import add_wanted_items
                             # Pass the CONVERTED versions_dict to add_wanted_items
                             report.filters_done(all_items)
-                            report.added(len(all_items), add_wanted_items(all_items, versions_dict, unblacklist=unblacklist_on_source_run))
+                            added_result = add_wanted_items(all_items, versions_dict, unblacklist=unblacklist_on_source_run)
+                            report.added(len(all_items), added_result)
+                            total_added += added_result if isinstance(added_result, int) else 0
                             
                             # Update cache for all items that were processed (regardless of whether they made it through filtering)
                             # This prevents reprocessing the same items repeatedly
@@ -559,7 +564,7 @@ class ContentSourceTasks:
                 save_source_cache(source, source_cache)
                 logging.debug(f"Final cache state for {source}: {len(source_cache)} entries")
                 
-                stats_msg = f"Added {total_items} wanted items from {source} (processed {items_processed} items"
+                stats_msg = f"Added {total_added} new wanted items from {source} ({total_items} entries passed filters, processed {items_processed} titles"
                 if cache_skipped > 0:
                     stats_msg += f", skipped {cache_skipped} cached items"
                 if media_type_skipped > 0:
@@ -580,7 +585,8 @@ class ContentSourceTasks:
             # Use config 'type' field for matching — source_type is split on '_' which
             # truncates multi-word types like 'Trakt Lists' to just 'Trakt'
             _source_config_type = data.get('type', source_type)
-            if _source_config_type in ('MDBList', 'Trakt Lists', 'Scrob Lists', 'Floppy Lists', 'Adaptive List'):
+            from database.plex_collections import source_type_supports_collection
+            if source_type_supports_collection(_source_config_type):
                 # Always read live settings — cached source_data may be stale if plex_collection
                 # was enabled after startup without a full restart
                 try:
@@ -594,28 +600,24 @@ class ContentSourceTasks:
                     try:
                         # Extract ordered (imdb_id, tmdb_id) pairs from the raw fetched list
                         # Some sources (Adaptive List) may return None imdb_id with tmdb_id fallback
-                        _raw_pairs = []
                         _plex_media_type = data.get('media_type', 'All')
+                        _all_items = []
                         if isinstance(wanted_content, list) and wanted_content:
                             if isinstance(wanted_content[0], tuple):
                                 for _batch, _ in wanted_content:
-                                    for _item in _batch:
-                                        _item_mt = _item.get('media_type', '')
-                                        if _plex_media_type not in ('All', '') and _item_mt:
-                                            if _plex_media_type in ('Movies', 'movie') and _item_mt != 'movie':
-                                                continue
-                                            if _plex_media_type in ('Shows', 'tv') and _item_mt not in ('tv', 'episode'):
-                                                continue
-                                        _raw_pairs.append((_item.get('imdb_id'), _item.get('tmdb_id')))
+                                    _all_items.extend(_batch)
                             else:
-                                for _item in wanted_content:
-                                    _item_mt = _item.get('media_type', '')
-                                    if _plex_media_type not in ('All', '') and _item_mt:
-                                        if _plex_media_type in ('Movies', 'movie') and _item_mt != 'movie':
-                                            continue
-                                        if _plex_media_type in ('Shows', 'tv') and _item_mt not in ('tv', 'episode'):
-                                            continue
-                                    _raw_pairs.append((_item.get('imdb_id'), _item.get('tmdb_id')))
+                                _all_items = list(wanted_content)
+                        _raw_items = []
+                        for _item in _all_items:
+                            _item_mt = _item.get('media_type', '')
+                            if _plex_media_type not in ('All', '') and _item_mt:
+                                if _plex_media_type in ('Movies', 'movie') and _item_mt != 'movie':
+                                    continue
+                                if _plex_media_type in ('Shows', 'tv') and _item_mt not in ('tv', 'episode'):
+                                    continue
+                            _raw_items.append(_item)
+                        _raw_pairs = [(_item.get('imdb_id'), _item.get('tmdb_id')) for _item in _raw_items]
                         # Deduplicate preserving order, using imdb_id as key when available else tmdb_id
                         _seen_keys = set()
                         ordered_pairs = []
@@ -626,17 +628,24 @@ class ContentSourceTasks:
                                 ordered_pairs.append((_imdb, _tmdb))
                         ordered_ids = [p[0] for p in ordered_pairs if p[0]]  # IMDb IDs for fingerprint
 
-                        from database.plex_collections import check_and_sync_if_needed
+                        from database.plex_collections import check_and_sync_if_needed, sync_per_friend
+                        from utilities.settings_schema.content_source_plex_collection import PER_FRIEND_TYPES
                         import threading as _threading
+                        if _source_config_type in PER_FRIEND_TYPES and _plex_coll_cfg.get('per_friend'):
+                            from database.plex_collections import friend_pairs_from_items
+                            _target, _args, _kwargs = sync_per_friend, (source, data, friend_pairs_from_items(_raw_items)), {}
+                        else:
+                            _target, _args = check_and_sync_if_needed, (source, data)
+                            _kwargs = {'ordered_imdb_ids': ordered_ids, 'ordered_pairs': ordered_pairs}
                         _t = _threading.Thread(
-                            target=check_and_sync_if_needed,
-                            args=(source, data),
-                            kwargs={'ordered_imdb_ids': ordered_ids, 'ordered_pairs': ordered_pairs},
+                            target=_target,
+                            args=_args,
+                            kwargs=_kwargs,
                             daemon=True,
                             name=f'plex-coll-{source}'
                         )
                         _t.start()
-                        logging.info(f"[PlexCollections] Sync thread started for {source} ({len(ordered_pairs)} items in list)")
+                        logging.info(f"[PlexCollections] Sync thread started for {source} ({len(ordered_pairs)} items in source)")
                         try:
                             from database.plex_collections import refresh_saved_person_collections
                             refresh_saved_person_collections()

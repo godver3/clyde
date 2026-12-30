@@ -4,10 +4,14 @@ from difflib import SequenceMatcher
 import unicodedata
 from scraper.functions import *
 from functools import lru_cache
+from typing import Optional, Tuple
+
+from scraper.functions.anime_utils import is_latin_script
 
 # Pre-compiled regex patterns for better performance
 _SHIELD_PATTERN = re.compile(r'S\.H\.I\.E\.L\.D\.?|S\s+H\s+I\s+E\s+L\s+D', re.IGNORECASE)
 _SWAT_PATTERN = re.compile(r'S\.W\.A\.T\.?|S\s+W\s+A\s+T', re.IGNORECASE)
+_DASHES = str.maketrans({c: '-' for c in '\u2010\u2011\u2012\u2013\u2014\u2015\u2212'})
 _PUNCTUATION_PATTERN = re.compile(r"[':()\[\]{}]")
 _SPACE_PATTERN = re.compile(r'[\s_]+')
 _MULTI_PERIOD_PATTERN = re.compile(r'\.+')
@@ -48,6 +52,10 @@ def normalize_title(title: str) -> str:
     
     # Replace slashes with spaces before normalization
     title = title.replace('/', ' ')
+    # Unicode dashes count as '-': the ASCII-only filter below dropped them, so
+    # 'Terrace House: Tokyo 2019–2020' became 'tokyo.20192020', a title number
+    # no release has, and every release scored 0.
+    title = title.translate(_DASHES)
     
     # Normalize Unicode characters
     normalized = unicodedata.normalize('NFKD', title)
@@ -83,3 +91,16 @@ def normalize_title(title: str) -> str:
     normalized = ''.join(chars).strip('.').lower()
     
     return normalized
+
+
+def provider_title_search_key(title: str, year: Optional[int]) -> Tuple[str, ...]:
+    """Ignore punctuation, leading 'The' and release-year labels in search titles."""
+    title = re.sub(r'\s*\((?:19|20)\d{2}\)\s*$', '', title).strip() or title
+    # The similarity normalizer removes non-Latin letters. Keep them in query keys.
+    normalized = normalize_title(title) if is_latin_script(title) else title.casefold()
+    words = normalized.replace('&', ' and ').replace('.', ' ').replace('-', ' ').split()
+    if len(words) > 1 and words[-1] == str(year):
+        words.pop()
+    if len(words) > 1 and words[0] == 'the':
+        words.pop(0)
+    return tuple(words) or (title.casefold(),)

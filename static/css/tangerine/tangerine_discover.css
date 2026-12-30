@@ -3559,6 +3559,11 @@ body[data-theme="tangerine"] .discover-subtitle {
     border-radius: 10px;
     width: 320px;
     max-width: calc(100vw - 32px);
+    /* Long season lists scroll inside the body; the Request/Cancel footer stays on screen (phones). */
+    max-height: calc(100vh - 32px);
+    max-height: calc(100dvh - 32px);
+    display: flex;
+    flex-direction: column;
     box-shadow: 0 20px 60px rgba(0, 0, 0, 0.6);
     font-family: 'Inter', system-ui, sans-serif;
 }
@@ -3566,6 +3571,16 @@ body[data-theme="tangerine"] .discover-subtitle {
 .version-modal-content h3 { display: none; }
 
 .dialog-body { padding: 20px; }
+.version-modal-content > .dialog-body {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+}
+.version-modal-content > .dialog-footer {
+    flex-shrink: 0;
+    border-top: 1px solid #2d2d2d;
+}
 
 .dialog-title {
     font-size: 17px;

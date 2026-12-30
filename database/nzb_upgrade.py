@@ -18,7 +18,6 @@ the year (2020 vs 2022) and strict title threshold would reject it.
 
 import logging
 import xml.etree.ElementTree as ET
-from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Dict, List, Optional, Tuple
 
 from utilities.settings import load_config
@@ -237,6 +236,63 @@ def _norm(s: str) -> str:
     return _NORM_RE.sub('', (s or '').lower()).strip()
 
 
+def _year_or_none(value) -> Optional[int]:
+    try:
+        return int(value) if value else None
+    except (TypeError, ValueError):
+        return None
+
+
+class PoolIndex:
+    """The feed history, indexed so a library item isn't compared with every release.
+
+    A large library times a 90-day history is billions of comparisons, which kept
+    the whole app busy for hours. Releases are grouped by title, so each different
+    title is compared once, and the answer is kept: a show's episodes all ask for
+    the same title, year and IMDb id.
+    """
+
+    def __init__(self, pool: List[Dict]):
+        self.pool = pool
+        self._by_title: Dict[str, List[int]] = {}
+        self._by_imdb: Dict[str, List[int]] = {}
+        self._matches: Dict[tuple, List[Dict]] = {}
+        for i, r in enumerate(pool):
+            pi = r.get('parsed_info') or {}
+            self._by_title.setdefault(_norm(pi.get('title') or r.get('title', '')), []).append(i)
+            if pi.get('newznab_imdb'):
+                self._by_imdb.setdefault(pi['newznab_imdb'], []).append(i)
+        self._titles = list(self._by_title)
+
+    def __len__(self):
+        return len(self.pool)
+
+    def match(self, title: str, year, title_threshold: float, want_imdb: str, trust_imdb: bool) -> List[Dict]:
+        key = (_norm(title), _year_or_none(year), title_threshold, want_imdb, trust_imdb)
+        found = self._matches.get(key)
+        if found is None:
+            found = self._matches[key] = self._find(*key)
+        return list(found)
+
+    def _find(self, norm_query, year, title_threshold, want_imdb, trust_imdb) -> List[Dict]:
+        from rapidfuzz import fuzz as _fuzz, process as _process
+        hits = set(self._by_imdb.get(want_imdb, ())) if want_imdb else set()
+        for release_title, _score, _i in _process.extract(
+                norm_query, self._titles, scorer=_fuzz.token_sort_ratio, processor=None,
+                score_cutoff=title_threshold * 100, limit=None):
+            for i in self._by_title[release_title]:
+                pi = self.pool[i].get('parsed_info') or {}
+                release_imdb = pi.get('newznab_imdb') or ''
+                if trust_imdb and want_imdb and release_imdb and release_imdb != want_imdb:
+                    continue
+                # Year gate: reject if both have a year and they don't match
+                release_year = _year_or_none(pi.get('year'))
+                if year and release_year and abs(release_year - year) > 1:
+                    continue
+                hits.add(i)
+        return [self.pool[i] for i in sorted(hits)]
+
+
 def _filter_pool_for_item(pool: List[Dict], title: str, year: Optional[int],
                            title_threshold: float = 0.90, imdb_id: str = '',
                            trust_imdb: bool = True) -> List[Dict]:
@@ -256,32 +312,9 @@ def _filter_pool_for_item(pool: List[Dict], title: str, year: Optional[int],
     token_sort_ratio handles word-order differences and is strict enough at
     0.90 to reject unrelated titles that share only common words like "The".
     """
-    from rapidfuzz import fuzz as _fuzz
     from scraper.newznab import _normalize_imdb
-    norm_query = _norm(title)
-    want_imdb = _normalize_imdb(imdb_id or '')
-    candidates = []
-    for r in pool:
-        pi = r.get('parsed_info') or {}
-        release_imdb = pi.get('newznab_imdb') or ''
-        if release_imdb and want_imdb:
-            if release_imdb == want_imdb:
-                candidates.append(r)
-                continue
-            if trust_imdb:
-                continue
-        nzb_title = pi.get('title') or r.get('title', '')
-        nzb_year  = pi.get('year')
-
-        # Year gate: reject if both have a year and they don't match
-        if year and nzb_year and abs(int(nzb_year) - int(year)) > 1:
-            continue
-
-        sim = _fuzz.token_sort_ratio(_norm(nzb_title), norm_query) / 100.0
-        if sim >= title_threshold:
-            candidates.append(r)
-
-    return candidates
+    index = pool if isinstance(pool, PoolIndex) else PoolIndex(pool)
+    return index.match(title, year, title_threshold, _normalize_imdb(imdb_id or ''), trust_imdb)
 
 
 def _filter_pool_for_episode(pool: List[Dict], season: int, episode: int) -> List[Dict]:
@@ -319,7 +352,7 @@ def scan_nzb_movie(item: Dict, pool_movie: List[Dict],
                    not_wanted_hashes: Optional[frozenset] = None) -> Optional[Dict]:
     from database.zilean_upgrade import (
         _get_version_settings, _score_results_with_current,
-        _item_size_gb, _item_filename, _is_upgrade,
+        _item_size_gb, _item_filename, _is_upgrade, _item_runtime,
     )
     current_filename = _item_filename(item)
     if not current_filename:
@@ -338,6 +371,7 @@ def scan_nzb_movie(item: Dict, pool_movie: List[Dict],
         item['title'], item.get('year'), None, None, 'movie', False, vs,
         size_bytes=_item_size_gb(item),
         genres_raw=item.get('genres') or '',
+        runtime_minutes=_item_runtime(item),
     )
     if not candidate_scored:
         return None
@@ -385,7 +419,7 @@ def scan_nzb_episode(item: Dict, pool_tv: List[Dict],
                      not_wanted_hashes: Optional[frozenset] = None) -> Optional[Dict]:
     from database.zilean_upgrade import (
         _get_version_settings, _score_results_with_current,
-        _item_size_gb, _item_filename, _is_upgrade,
+        _item_size_gb, _item_filename, _is_upgrade, _item_runtime,
     )
     current_filename = _item_filename(item)
     if not current_filename:
@@ -408,6 +442,7 @@ def scan_nzb_episode(item: Dict, pool_tv: List[Dict],
         item['title'], item.get('year'), season, episode, 'episode', False, vs,
         size_bytes=_item_size_gb(item),
         genres_raw=item.get('genres') or '',
+        runtime_minutes=_item_runtime(item),
     )
     if not candidate_scored:
         return None
@@ -417,6 +452,10 @@ def scan_nzb_episode(item: Dict, pool_tv: List[Dict],
         if (r.get('parsed_info') or {}).get('episodes')
         and episode in (r.get('parsed_info') or {}).get('episodes', [])
     ]
+    if not candidate_scored:
+        return None
+    from scraper.functions.episode_order_mapping import drop_other_episodes
+    candidate_scored = drop_other_episodes(candidate_scored, item.get('imdb_id'), season, episode)
     if not candidate_scored:
         return None
 
@@ -467,6 +506,7 @@ def scan_nzb_season_pack(imdb_id: str, season_num: int, season_eps: List[Dict],
         _get_version_settings,
         _score_results_with_current,
         _item_size_gb,
+        _item_runtime,
         _item_filename,
         _is_single_season_pack,
     )
@@ -507,12 +547,18 @@ def scan_nzb_season_pack(imdb_id: str, season_num: int, season_eps: List[Dict],
         season_num, None, 'episode', True, vs,
         size_bytes=_item_size_gb(sample),
         genres_raw=sample.get('genres') or '',
+        runtime_minutes=_item_runtime(sample),
+        pack_episodes=total_in_db,
     )
     if not scored_candidates:
         return None
 
     scored_candidates = [(s, r) for s, r in scored_candidates
                          if _is_single_season_pack(r.get('title', ''), season_num)]
+    from scraper.functions.episode_order_mapping import drop_other_episodes
+    scored_candidates = drop_other_episodes(scored_candidates, imdb_id, season_num, None)
+    if not scored_candidates:
+        return None
     scored_candidates = [(s, r) for s, r in scored_candidates
                          if not (r.get('title', '') or '').lower().startswith('www')]
     if not_wanted_hashes:
@@ -584,40 +630,39 @@ def scan_nzb_upgrades(
         logger.info('[NZB_UPGRADE] NZB feed history has nothing for the library yet — skipping NZB scan')
         return [], []
 
+    pool_movie, pool_tv = PoolIndex(pool_movie), PoolIndex(pool_tv)
+
     upgrade_candidates: List[Dict] = []
     pack_candidates:    List[Dict] = []
     total = len(movies) + len(episodes) + len(season_groups)
-    futures: Dict = {}
+    done = 0
 
-    with ThreadPoolExecutor(max_workers=min(max_workers, max(1, total))) as pool_ex:
+    def _jobs():
         for m in movies:
-            f = pool_ex.submit(scan_nzb_movie, m, pool_movie, threshold,
-                               default_version, not_wanted_hashes)
-            futures[f] = ('movie', m)
+            yield False, 'movie', scan_nzb_movie, (
+                m, pool_movie, threshold, default_version, not_wanted_hashes)
         for ep in episodes:
-            f = pool_ex.submit(scan_nzb_episode, ep, pool_tv, threshold,
-                               default_version, not_wanted_hashes)
-            futures[f] = ('episode', ep)
+            yield False, 'episode', scan_nzb_episode, (
+                ep, pool_tv, threshold, default_version, not_wanted_hashes)
         for (imdb_id, season_num), eps in season_groups.items():
-            f = pool_ex.submit(scan_nzb_season_pack, imdb_id, season_num, eps,
-                               pool_tv, pack_threshold, default_version, not_wanted_hashes)
-            futures[f] = ('pack', (imdb_id, season_num))
+            yield False, 'pack', scan_nzb_season_pack, (
+                imdb_id, season_num, eps, pool_tv, pack_threshold, default_version, not_wanted_hashes)
 
-        done = 0
-        for future in as_completed(futures):
-            ftype, item = futures[future]
-            try:
-                r = future.result()
-                if r:
-                    if ftype == 'pack':
-                        pack_candidates.append(r)
-                    else:
-                        upgrade_candidates.append(r)
-            except Exception as e:
-                logger.debug(f'[NZB_UPGRADE] Worker error ({ftype}): {e}')
-            done += 1
-            if progress_callback:
-                progress_callback(done, total)
+    def _on_done(ftype, future):
+        nonlocal done
+        try:
+            r = future.result()
+            if r:
+                (pack_candidates if ftype == 'pack' else upgrade_candidates).append(r)
+        except Exception as e:
+            logger.debug(f'[NZB_UPGRADE] Worker error ({ftype}): {e}')
+        done += 1
+        if progress_callback:
+            progress_callback(done, total)
+
+    # The pool is already in memory, so this is scoring only (see _run_scoring).
+    from database.zilean_upgrade import _run_scoring
+    _run_scoring(_jobs(), max_workers, _on_done)
 
     logger.info(f'[NZB_UPGRADE] Scan complete: {len(upgrade_candidates)} upgrade(s), '
                 f'{len(pack_candidates)} pack(s)')

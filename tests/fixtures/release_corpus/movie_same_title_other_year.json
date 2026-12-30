@@ -1,0 +1,44 @@
+{
+  "why": "Dune (2021) is not Dune (1984).",
+  "item": {
+    "imdb_id": "tt1160419",
+    "tmdb_id": "1",
+    "title": "Dune",
+    "year": 2021,
+    "type": "movie",
+    "genres": [
+      "Science Fiction"
+    ]
+  },
+  "metadata": {
+    "title": "Dune",
+    "year": 2021,
+    "runtime": 155
+  },
+  "releases": [
+    {
+      "title": "Dune.2021.1080p.WEB-DL.DDP5.1.Atmos.H.264-EVO",
+      "size": 9,
+      "seeders": 50
+    },
+    {
+      "title": "Dune.1984.1080p.BluRay.x264-GRP",
+      "size": 10,
+      "seeders": 50
+    },
+    {
+      "title": "Dune.Part.Two.2024.1080p.WEB-DL.DDP5.1.Atmos.H.264-FLUX",
+      "size": 9,
+      "seeders": 50
+    }
+  ],
+  "expect": {
+    "accepted": [
+      "Dune.2021.1080p.WEB-DL.DDP5.1.Atmos.H.264-EVO"
+    ],
+    "rejected": {
+      "Dune.1984.1080p.BluRay.x264-GRP": "Year mismatch",
+      "Dune.Part.Two.2024.1080p.WEB-DL.DDP5.1.Atmos.H.264-FLUX": ""
+    }
+  }
+}

@@ -18,6 +18,7 @@ so a stats problem can never break the grab pipeline.
 
 import json
 import logging
+import threading
 from datetime import datetime, timedelta
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -79,6 +80,10 @@ def create_scraper_grabs_table() -> None:
             CREATE INDEX IF NOT EXISTS idx_scraper_grabs_hash ON scraper_grabs (info_hash);
             CREATE INDEX IF NOT EXISTS idx_scraper_grabs_guid ON scraper_grabs (nzb_guid);
         """)
+        # Why the release won (decision_summary below); added after the table
+        columns = {row[1] for row in conn.execute("PRAGMA table_info(scraper_grabs)")}
+        if 'decision' not in columns:
+            conn.execute("ALTER TABLE scraper_grabs ADD COLUMN decision TEXT")
         # Settle a grab the moment its item enters the library, whichever of the
         # many code paths (queues, Plex/local scans, raw SQL) sets the state, so
         # a file deleted before anyone opens the stats page still counts as
@@ -188,6 +193,123 @@ def _size(result: Dict[str, Any]) -> Optional[float]:
         return None
 
 
+# -- why a release won ------------------------------------------------------
+#
+# Each grab keeps a short decision record (scraper_grabs.decision, JSON): the
+# winner's score parts, the next releases in rank order and the releases the
+# filters rejected, with their reasons. The rejected ones only exist while the
+# item is scraped, so the scraping queue notes them (note_scrape) and
+# record_grab picks the note up; a restart in between just leaves them out.
+
+RUNNERS_UP = 5
+REJECTED_KEPT = 10
+_NOTE_TTL = timedelta(hours=6)
+_NOTES_MAX = 2000
+_notes: Dict[Any, Tuple[datetime, Dict[str, Any]]] = {}
+_notes_lock = threading.Lock()
+
+
+def _release_name(result: Dict[str, Any]) -> str:
+    return str(result.get('original_title') or result.get('title') or '')
+
+
+def _runner_up(result: Dict[str, Any]) -> Dict[str, Any]:
+    source = result_source(result)
+    return {'title': _release_name(result), 'score': _score(result), 'size_gb': _size(result),
+            'source': source[1] or None}
+
+
+def _score_parts(result: Dict[str, Any]) -> Dict[str, Any]:
+    """The winner's non-zero score parts and the preferred filters it matched."""
+    breakdown = result.get('score_breakdown') or {}
+    parts = {k: v for k, v in breakdown.items()
+             if isinstance(v, (int, float)) and not isinstance(v, bool) and v and k != 'num_items'}
+    for key in ('preferred_filter_in_breakdown', 'preferred_filter_out_breakdown'):
+        if breakdown.get(key):
+            parts[key] = breakdown[key]
+    return parts
+
+
+def note_scrape(item_id, kept: Optional[List[Dict[str, Any]]], rejected: Optional[List[Dict[str, Any]]]) -> None:
+    """Remember a scrape's ranked and rejected releases for the item's next grab. Never raises."""
+    try:
+        if item_id is None:
+            return
+        note = {
+            # Adding may skip the top ones (not cached, failed): ranked relative to the winner later
+            'ranked': [_runner_up(r) for r in (kept or [])[:RUNNERS_UP * 2] if isinstance(r, dict)],
+            'considered': len(kept or []) + len(rejected or []),
+            'rejected_total': len(rejected or []),
+            'rejected': [{'title': _release_name(r), 'reason': r.get('filter_reason') or ''}
+                         for r in (rejected or [])[:REJECTED_KEPT] if isinstance(r, dict)],
+        }
+        now = datetime.now()
+        with _notes_lock:
+            if len(_notes) >= _NOTES_MAX:
+                for key in [k for k, (at, _) in _notes.items() if now - at > _NOTE_TTL] or list(_notes)[:_NOTES_MAX // 4]:
+                    _notes.pop(key, None)
+            _notes[item_id] = (now, note)
+    except Exception as e:
+        logger.debug(f"[ScraperStats] note_scrape failed (non-fatal): {e}")
+
+
+def _take_note(item_id) -> Optional[Dict[str, Any]]:
+    with _notes_lock:
+        hit = _notes.pop(item_id, None)
+    if hit and datetime.now() - hit[0] <= _NOTE_TTL:
+        return hit[1]
+    return None
+
+
+def decision_summary(item: Dict[str, Any], result: Dict[str, Any]) -> Optional[str]:
+    """The decision record (JSON) for a grab of `result` for `item`."""
+    note = _take_note(item.get('id')) or {}
+    ranked = note.pop('ranked', None)
+    if ranked is None:
+        # No scrape note (upgrade, reused pack, restart): rank order from the item's results
+        kept = item.get('scrape_results')
+        if isinstance(kept, str):
+            try:
+                kept = json.loads(kept)
+            except ValueError:
+                kept = None
+        ranked = [_runner_up(r) for r in (kept or [])[:RUNNERS_UP * 2] if isinstance(r, dict)]
+    winner = _release_name(result)
+    titles = [r['title'] for r in ranked]
+    decision = {'score_parts': _score_parts(result), **note}
+    if winner in titles:
+        decision['winner_rank'] = titles.index(winner) + 1   # > 1: higher-ranked ones were passed over
+    others = [r for r in ranked if r['title'] != winner][:RUNNERS_UP]
+    if others:
+        decision['runners_up'] = others
+    if len(decision) == 1 and not decision['score_parts']:
+        return None
+    return json.dumps(decision, default=str)
+
+
+def get_item_grabs(item_id, limit: int = 20) -> List[Dict[str, Any]]:
+    """The item's grabs, newest first, with their decision records."""
+    conn = get_db_connection()
+    try:
+        rows = conn.execute(
+            "SELECT grabbed_at, release_title, scraper_instance, indexer, size_gb, score, trigger, "
+            "outcome, outcome_reason, decision FROM scraper_grabs WHERE item_id = ? ORDER BY id DESC LIMIT ?",
+            (item_id, int(limit))).fetchall()
+    finally:
+        conn.close()
+    keys = ('grabbed_at', 'release_title', 'source', 'indexer', 'size_gb', 'score', 'trigger',
+            'outcome', 'outcome_reason', 'decision')
+    grabs = []
+    for row in rows:
+        grab = dict(zip(keys, tuple(row)))
+        try:
+            grab['decision'] = json.loads(grab['decision']) if grab['decision'] else None
+        except ValueError:
+            grab['decision'] = None
+        grabs.append(grab)
+    return grabs
+
+
 # -- writers -----------------------------------------------------------------
 
 def queue_grab_trigger(item: Dict[str, Any]) -> str:
@@ -257,6 +379,12 @@ def record_grab(
         if result.get('episode_sources'):
             source_detail = json.dumps({str(k): v for k, v in result['episode_sources'].items()})
 
+        try:
+            decision = decision_summary(item, result)
+        except Exception as e:
+            logger.debug(f"[ScraperStats] decision record failed (non-fatal): {e}")
+            decision = None
+
         now = _ts()
         conn = get_db_connection()
         try:
@@ -311,14 +439,14 @@ def record_grab(
                        grabbed_at, item_id, media_type, imdb_id, title, season, episode,
                        version, kind, scraper_type, scraper_instance, indexer,
                        release_title, info_hash, nzb_guid, size_gb, score, trigger,
-                       outcome, source_detail
-                   ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?)""",
+                       outcome, source_detail, decision
+                   ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)""",
                 (
                     now, item_id, item.get('type'), item.get('imdb_id'), item.get('title'),
                     item.get('season_number'), item.get('episode_number'), item.get('version'),
                     _result_kind(result, kind), scraper_type or None, instance, indexer or None,
                     release_title, info_hash, nzb_guid, _size(result), _score(result), trigger,
-                    source_detail,
+                    source_detail, decision,
                 ),
             )
             conn.commit()

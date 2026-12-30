@@ -5,7 +5,7 @@ and addition to debrid service accounts.
 
 import logging
 import time
-from typing import Dict, Optional, Tuple
+from typing import Dict, List, Optional, Tuple
 from urllib.parse import urlparse
 import tempfile
 import requests
@@ -468,6 +468,50 @@ class TorrentProcessor:
         logging.warning(f"[{item_identifier}] {prefix} Skipping: its video files are "
                         f"{', '.join('.' + e for e in exts)}, which the built-in mount doesn't list "
                         "(Built-in Mount > Allowed file extensions)")
+        self._drop_added_release(info, item_identifier, prefix, "Built-in mount hides its video files")
+        return True
+
+    def _skip_hidden_language(self, info: Dict, result: Dict, item: Optional[Dict],
+                              item_identifier: str, prefix: str) -> bool:
+        """True when the torrent's own file names show only an audio language the
+        version penalises and its scraped name showed none (an indexer that trims
+        names: LimeTorrents' 'My Name Is Earl S01 Web Dl 1080p AC3' was Italian).
+        Marked not wanted and the next result is tried, as ranking would have
+        put it behind the others had the name said so."""
+        if not item or (item or {}).get('disable_not_wanted_check'):
+            return False
+        try:
+            from debrid.common.utils import is_unwanted_file, is_video_file
+            from scraper.functions.rank_results import hidden_foreign_audio
+            from queues.config_manager import apply_version_defaults
+            version = (item.get('version') or '').rstrip('*')
+            settings = apply_version_defaults(dict((get_setting('Scraping', 'versions', {}) or {}).get(version) or {}))
+            names = [f.get('path') or f.get('name') or f.get('filename') or ''
+                     for f in info.get('files') or [] if isinstance(f, dict)]
+            # Samples and extras aren't the release's audio
+            videos = [n for n in names if n and is_video_file(n)
+                      and not is_unwanted_file(os.path.basename(n.replace('\\', '/')))]
+            original = None
+            if settings.get('language_code'):
+                from utilities.anime_detection import original_language
+                original = original_language(item.get('tmdb_id'), item.get('type'))
+            title = result.get('original_title') or result.get('title') or ''
+            langs = hidden_foreign_audio(videos, title, settings, original)
+        except Exception as e:
+            logging.debug(f"[{item_identifier}] {prefix} Hidden-language check skipped: {e}")
+            return False
+        if not langs:
+            return False
+        logging.warning(f"[{item_identifier}] {prefix} Skipping '{title}': its files are "
+                        f"{'/'.join(langs)} audio, which its name didn't say "
+                        f"(version '{item.get('version')}' prefers {settings.get('language_code')})")
+        self._drop_added_release(info, item_identifier, prefix,
+                                 f"Files are {'/'.join(langs)} audio; the release name didn't say")
+        return True
+
+    def _drop_added_release(self, info: Dict, item_identifier: str, prefix: str, reason: str) -> None:
+        """Mark a just-added torrent not wanted and remove it from the account,
+        unless an item already uses it or it was on the account before."""
         h, tid = (info.get('hash') or '').lower(), info.get('id')
         if h:
             add_to_not_wanted(h)
@@ -489,12 +533,12 @@ class TorrentProcessor:
                     # provider), not whichever one self.debrid_provider is now
                     from debrid import provider_for_item
                     provider = provider_for_item(info.get('_provider'), self.debrid_provider)
-                    provider.remove_torrent(tid, removal_reason="Built-in mount hides its video files")
+                    provider.remove_torrent(tid, removal_reason=reason)
             except Exception as e:
-                logging.error(f"[{item_identifier}] {prefix} Error removing hidden-extension torrent {tid}: {e}")
-        return True
+                logging.error(f"[{item_identifier}] {prefix} Error removing skipped torrent {tid}: {e}")
 
-    def add_to_account(self, magnet_or_url: str, preferred_provider: Optional[DebridProvider] = None) -> Optional[Dict]:
+    def add_to_account(self, magnet_or_url: str, preferred_provider: Optional[DebridProvider] = None,
+                       blocked_providers: Optional[List[str]] = None) -> Optional[Dict]:
         """Add a magnet/torrent to the debrid account, trying each provider in order.
 
         Tries the primary provider first with 429 retry logic, or preferred_provider when
@@ -525,6 +569,13 @@ class TorrentProcessor:
                 return None
 
             providers = self._providers
+            if blocked_providers:
+                # A version filter scoped to these providers blocks this release on them.
+                from scraper.functions.provider_filters import allowed as _provider_allowed
+                providers = [p for p in providers if _provider_allowed(p.PROVIDER_NAME, blocked_providers)]
+                if not providers:
+                    logging.info(f"add_to_account: provider filters block every provider ({blocked_providers}); not adding.")
+                    return None
             if preferred_provider is not None and preferred_provider in providers:
                 providers = [preferred_provider] + [p for p in providers if p is not preferred_provider]
             last_error = None
@@ -643,7 +694,7 @@ class TorrentProcessor:
             return None
 
         import re as _re_sib
-        from debrid.common import is_likely_season_pack
+        from debrid.common import is_likely_season_pack, is_video_file
         _item_version = (item.get('version') or '').rstrip('*')
 
         _episode = item.get('episode_number')
@@ -682,12 +733,15 @@ class TorrentProcessor:
                     _matched_file = None
                     for f in _files:
                         _fpath = f.get('path') or f.get('filename') or ''
-                        if _ep_pattern.search(_fpath):
+                        # Only a video counts: the matcher skips everything else, so a
+                        # pack with just this episode's .srt (or its video without an
+                        # extension) sent the item back to Wanted every minute.
+                        if _ep_pattern.search(_fpath) and is_video_file(_fpath):
                             _matched_file = _fpath
                             break
                     if _matched_file is None:
                         logging.info(f"[{item.get('title', 'Unknown')}] Sibling pack {torrent_id} does not "
-                                     f"contain S{_season:02d}E{_episode:02d} — not reusing, trying next candidate")
+                                     f"contain a video for S{_season:02d}E{_episode:02d} — not reusing, trying next candidate")
                         return None
                     # Per-file, not per-torrent: a season pack can be a mix of playable
                     # and broken files, so only skip the specific file already proven
@@ -1261,8 +1315,27 @@ class TorrentProcessor:
                 logging.info(f'[{item_identifier}] Skipping NZB {title!r} — guid in not-wanted list')
                 return None
 
+        # Jobs holding a release this item is being moved away from (Replace, a
+        # repair, a Plex report): their files wait in replaced_files until the new
+        # one is Collected. Reusing one would bring the replaced release back.
+        _replaced_jobs = set()
+        try:
+            import json as _json_rf
+            for _old in _json_rf.loads((item or {}).get('replaced_files') or '[]'):
+                _tid = str((_old or {}).get('filled_by_torrent_id') or '')
+                if _tid.startswith('nzb:'):
+                    _replaced_jobs.add(_tid[4:])
+        except (TypeError, ValueError):
+            pass
+
         def _blocked_nzb_job_reuse(existing_hash: str) -> bool:
             """True when an existing cli_mount job must not be reused for this result."""
+            if existing_hash in _replaced_jobs:
+                logging.info(
+                    f'[{item_identifier}] Matched job {existing_hash} holds the release being '
+                    f'replaced - not reusing'
+                )
+                return True
             if is_magnet_not_wanted(existing_hash):
                 logging.warning(
                     f'[{item_identifier}] Matched job {existing_hash} is in not-wanted list - not reusing'
@@ -1290,13 +1363,13 @@ class TorrentProcessor:
             # Matches SQL's REPLACE(COALESCE(version,''),'*','') exactly.
             _item_ver = ((item or {}).get('version') or '').rstrip('*')
             if _item_imdb and _item_type:
-                _dd_q = ("SELECT filled_by_torrent_id FROM media_items "
+                _dd_q = ("SELECT filled_by_torrent_id, filled_by_file FROM media_items "
                          "WHERE imdb_id=? AND type=? AND state IN ('Adding','Checking') "
                          "AND filled_by_torrent_id LIKE 'nzb:%' "
                          "AND REPLACE(COALESCE(version,''),'*','')=? AND id!=?")
                 _dd_p = (_item_imdb, _item_type, _item_ver, _item_id)
                 if _item_type == 'episode':
-                    _dd_q = ("SELECT filled_by_torrent_id FROM media_items "
+                    _dd_q = ("SELECT filled_by_torrent_id, filled_by_file FROM media_items "
                              "WHERE imdb_id=? AND type=? AND season_number=? AND episode_number=? "
                              "AND state IN ('Adding','Checking') AND filled_by_torrent_id LIKE 'nzb:%' "
                              "AND REPLACE(COALESCE(version,''),'*','')=? AND id!=?")
@@ -1311,7 +1384,10 @@ class TorrentProcessor:
                         pass  # fall through to fresh submission / title match
                     else:
                         logging.info(f'[{item_identifier}] NZB already in-flight (DB dedup): {_existing_nzb_id} — reusing job')
-                        return {'id': _existing_nzb_id, 'filename': job_title, 'original_title': job_title,
+                        # The job's own name, as the other row has it (Checking finds
+                        # the job's folder by it).
+                        _reused_name = _dd_row[1] or job_title
+                        return {'id': _existing_nzb_id, 'filename': _reused_name, 'original_title': _reused_name,
                                 'status': 'downloading', 'files': [], 'progress': 0,
                                 '_provider': 'Usenet', '_is_nzb': True, '_nzb_url': nzb_url}, nzb_url, result
         except Exception:
@@ -1354,7 +1430,10 @@ class TorrentProcessor:
                         continue
                     _match_type = 'exact' if _exact else 'prefix'
                     logging.info(f'[{item_identifier}] NZB already in cli_mount ({_match_type} match): {_t_name} (hash={_existing_hash}) — reusing job')
-                    return {'id': _existing_hash, 'filename': job_title, 'original_title': job_title,
+                    # The job's own name: a prefix match is another release of the
+                    # item, and Checking looks for the job's folder by this name.
+                    _reused_name = _t_name or job_title
+                    return {'id': _existing_hash, 'filename': _reused_name, 'original_title': _reused_name,
                             'status': _t.get('status', 'downloading'), 'files': [], 'progress': 0,
                             '_provider': 'cli_mount', '_is_nzb': True, '_nzb_url': nzb_url}, nzb_url, result
         except Exception:
@@ -1693,9 +1772,19 @@ class TorrentProcessor:
                 from concurrent.futures import as_completed as _as_completed
                 from utilities.log_context import ContextThreadPoolExecutor
                 providers = self._providers
+                # Version filters scoped to one provider (scraper/functions/provider_filters.py)
+                # put it on blocked_providers: skip it for this release.
+                _blocked = result.get('blocked_providers') or []
+                if _blocked:
+                    from scraper.functions.provider_filters import allowed as _provider_allowed
+                    providers = [p for p in providers if _provider_allowed(p.PROVIDER_NAME, _blocked)]
+                    if not providers:
+                        logging.info(f"[{item_identifier}] [Result {idx}/{len(results)}] Skipping: provider filters block "
+                                     f"every provider for this release ({', '.join(_blocked)})")
+                        continue
                 is_cached = False
                 cache_source = 'direct_check'
-                winning_provider = self.debrid_provider  # default to primary
+                winning_provider = providers[0] if providers else self.debrid_provider  # default to first allowed
 
                 def _check_one(prov):
                     if getattr(prov, 'CACHE_CHECK_ADDS_TO_ACCOUNT', False):
@@ -1856,7 +1945,8 @@ class TorrentProcessor:
                                 except Exception as remove_err:
                                     logging.warning(f"[{item_identifier}] Could not remove errored torrent {existing_torrent_id}: {remove_err}")
                                 logging.info(f"[{item_identifier}] [Result {idx}/{len(results)}] PHASE: Addition - Adding to debrid service (after removing errored torrent)")
-                                info = self.add_to_account(original_link, preferred_provider=winning_provider if is_cached else None)
+                                info = self.add_to_account(original_link, preferred_provider=winning_provider if is_cached else None,
+                                                     blocked_providers=result.get('blocked_providers'))
                             else:
                                 logging.info(f"[{item_identifier}] [Result {idx}/{len(results)}] Reusing existing torrent ID: {existing_torrent_id}")
                                 info = existing_info
@@ -1869,7 +1959,8 @@ class TorrentProcessor:
                                     info['_reused'] = True
                         else:
                             logging.info(f"[{item_identifier}] [Result {idx}/{len(results)}] PHASE: Addition - Adding to debrid service")
-                            info = self.add_to_account(original_link, preferred_provider=winning_provider if is_cached else None)
+                            info = self.add_to_account(original_link, preferred_provider=winning_provider if is_cached else None,
+                                                     blocked_providers=result.get('blocked_providers'))
                         
                         if info:
                             # Extract hash after successful addition
@@ -1947,6 +2038,8 @@ class TorrentProcessor:
                     info['downloading'] = not is_cached
                     logging.debug(f"[{item_identifier}] [Result {idx}/{len(results)}] Full torrent info response: {info}")
                     if self._skip_hidden_release(info, item_identifier, f"[Result {idx}/{len(results)}]"):
+                        continue
+                    if self._skip_hidden_language(info, result, item, item_identifier, f"[Result {idx}/{len(results)}]"):
                         continue
                     if len(info.get('files', [])) > 0:
                         definitive_hash = info.get('hash')
@@ -2057,8 +2150,8 @@ class TorrentProcessor:
                                             import time as _t
                                             logging.info(f'[DebridNaming] Thread started for {ident!r} hash={h!r}')
                                             try:
-                                                from usenet import get_usenet_client
-                                                _dc = get_usenet_client()
+                                                from usenet import get_mount_client_for
+                                                _dc = get_mount_client_for(h)  # a debrid-only built-in mount holds the torrent
                                                 from usenet.base import supports, RENAME
                                                 if not supports(_dc, RENAME):
                                                     logging.info(f'[DebridNaming] Client has no rename_nzb for {ident!r}')

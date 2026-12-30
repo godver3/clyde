@@ -115,10 +115,10 @@ def _run_scenario(mp, template, tmp_path):
     def statuses():
         return {r['report_id']: r['status'] for r in conn.execute("SELECT * FROM plex_reported_issues").fetchall()}
 
-    def land_replacement():
+    def land_replacement(file='The.Conjuring.2.2016.1080p.BluRay.x264-NEW.mkv'):
         conn.execute("UPDATE media_items SET state = 'Collected', location_on_disk = ?, "
-                     "filled_by_file = 'conjuring2-1080p.mkv', replaced_files = NULL WHERE id = ?",
-                     (MOVIE_FILE, ids['movie']))
+                     "filled_by_file = ?, replaced_files = NULL WHERE id = ?",
+                     (MOVIE_FILE, file, ids['movie']))
         conn.commit()
 
     out = {'ids': ids, 'synced': synced}
@@ -154,9 +154,25 @@ def _run_scenario(mp, template, tmp_path):
         inbox.insert(0, node(rid, '100'))
         replies.clear()
         out['cap'].append(pri.process_reported_issues())
-        land_replacement()
+        land_replacement(f'The.Conjuring.2.2016.1080p.BluRay.x264-{rid.upper()}.mkv')
     out['cap_statuses'] = statuses()
     out['cap_replies'] = list(replies)
+
+    # The same release comes back (another indexer's copy of it): not "replaced".
+    # (the repeat reports above fall outside the 24-hour limit)
+    conn.execute("UPDATE plex_reported_issues SET handled_at = '2000-01-01 00:00:00' WHERE report_id LIKE 'again%'")
+    conn.commit()
+    land_replacement('The.Conjuring.2.2016.1080p.WEB-DL.x264-PLAYS.mkv')
+    inbox.insert(0, node('same', '100'))
+    replies.clear()
+    notes.clear()
+    pri.process_reported_issues()
+    out['same_names'] = json.loads(rows()[ids['movie']]['excluded_release_names'])
+    land_replacement('The.Conjuring.2.2016.1080p.WEB-DL.x264-PLAYS.mkv')  # what it had before the report
+    pri.process_reported_issues()
+    out['same_status'] = statuses()['same']
+    out['same_replies'] = list(replies)
+    out['same_notes'] = list(notes)
 
     # Quiet check: nothing new is one page request, and nothing is handled.
     list_calls.clear()
@@ -245,6 +261,18 @@ def test_repeat_reports_stop_after_three_replacements_a_day(out):
     assert out['cap'] == [{'replacing': 1}, {'replacing': 1}, {'needs_review': 1}]
     assert out['cap_statuses']['again3'] == 'needs_review'
     assert 'server owner has been asked' in dict(out['cap_replies'])['again3']
+
+
+def test_reported_release_is_excluded_by_name(out):
+    """Every indexer lists a release under its own link, so its names are excluded too."""
+    assert row(out, 'run2', 'movie')['excluded_release_names'] == json.dumps(['conjuring2-1080p.mkv'])
+    assert 'The.Conjuring.2.2016.1080p.WEB-DL.x264-PLAYS.mkv' in out['same_names']
+
+
+def test_same_release_coming_back_is_not_replaced(out):
+    assert out['same_status'] == 'needs_review'
+    assert 'no different copy' in dict(out['same_replies'])['same']
+    assert any('came back with the same release' in n for n in out['same_notes'])
 
 
 def test_quiet_check_is_one_request(out):

@@ -102,15 +102,19 @@ async function loadShowData() {
 
     try {
 
+        const hasUserPermissions = document.getElementById('has_user_permissions')?.value === 'True';
+
         // Fetch show data, broken files, and settings in parallel
         const [showResponse, brokenResponse, configResponse] = await Promise.all([
             fetch(`/library/show/${mediaId}/data`),
-            fetch('/library/check_broken_files', { method: 'POST' }),
+            hasUserPermissions ? fetch('/library/check_broken_files', { method: 'POST' }) : Promise.resolve(null),
             fetch('/settings/api/config')
         ]);
 
         const data = await showResponse.json();
-        const brokenData = await brokenResponse.json();
+        const brokenData = (brokenResponse && brokenResponse.ok && !brokenResponse.redirected)
+            ? await brokenResponse.json()
+            : {};
         const configData = configResponse.ok ? await configResponse.json() : {};
         const lm = configData['Library Manager'] || {};
         window._hideSeasonZero = lm.hide_season_zero !== undefined ? lm.hide_season_zero : true;
@@ -1376,6 +1380,16 @@ function createEpisodeRow(episodes, seasonNumber) {
         `;
     }
 
+    // State history of every version of this episode (static/js/item_history.js)
+    const historyIds = isPhantom ? [] : episodes.map(ep => ep.id).filter(Boolean);
+    const historyIcon = hasUserPermissions && historyIds.length ? `
+        <button class="history-episode-btn refresh-btn" type="button" title="State history"
+                data-item-ids="${historyIds.join(',')}"
+                data-label="S${String(seasonNumber).padStart(2, '0')}E${String(firstEp.episode_number || 0).padStart(2, '0')}">
+            <i class="fa-solid fa-clock-rotate-left"></i>
+        </button>
+    ` : '';
+
     // Files - show all files in popup
     // Show action icons for collected episodes OR blacklisted episodes OR unknown state OR final_scrape state OR final_check state OR sleeping state
     let filesHtml = '';
@@ -1433,6 +1447,7 @@ function createEpisodeRow(episodes, seasonNumber) {
             ${magnetIcon}
             ${notWantedMagnetIcon}
             ${deleteIcon}
+            ${historyIcon}
             ${filesButtonHtml}
         `;
     }
@@ -1479,6 +1494,15 @@ function createEpisodeRow(episodes, seasonNumber) {
             const epVersion = (getHighestQualityEpisode(episodes).version || '').replace(/\*/g, '').trim();
             if (epVersion) params.set('prefill_version', epVersion);
             window.location.href = `/magnet/assign_magnet?${params.toString()}`;
+        });
+    }
+
+    const historyEpisodeBtn = row.querySelector('.history-episode-btn');
+    if (historyEpisodeBtn) {
+        historyEpisodeBtn.addEventListener('click', () => {
+            const title = document.querySelector('.show-title, h1')?.textContent?.trim();
+            window.showItemHistory(historyEpisodeBtn.dataset.itemIds.split(','),
+                                   [title, historyEpisodeBtn.dataset.label].filter(Boolean).join(' '));
         });
     }
 

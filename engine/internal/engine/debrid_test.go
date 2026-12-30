@@ -321,3 +321,35 @@ func TestUnreachableLinkCallbackIncludesFailedURL(t *testing.T) {
 		t.Fatalf("replacement link = %q, %v", u, err)
 	}
 }
+
+// Tags arrive from cli_debrid after a debrid job is published (Checking
+// pushes them); a tag folder shows the job straight away, not after a restart.
+func TestTagFolderFollowsSetTags(t *testing.T) {
+	s := nntptest.Start(t)
+	e := newEngine(t, s, func(c *Config) {
+		c.VirtualFolders = map[string]VirtualFolder{"new-movies": {"tags": "new movies"}}
+	})
+	if _, err := e.AddDebrid("rd-T1", "Film.2024", "movies", "", []DebridFile{{Name: "f.mkv", Size: 10, Ref: "T1:1"}}); err != nil {
+		t.Fatal(err)
+	}
+	names := func() string {
+		var out []string
+		for _, f := range e.Folders("new-movies") {
+			out = append(out, f.Name)
+		}
+		return strings.Join(out, ",")
+	}
+	if got := names(); got != "" {
+		t.Fatalf("before tags: %q", got)
+	}
+	if _, err := e.SetTags("rd-T1", []string{"new movies"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := names(); got != "Film.2024" {
+		t.Fatalf("after SetTags: %q", got)
+	}
+	e.SetTags("rd-T1", nil)
+	if got := names(); got != "" {
+		t.Fatalf("after clearing tags: %q", got)
+	}
+}

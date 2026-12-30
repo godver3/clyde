@@ -41,6 +41,8 @@ class RealDebridRulesThroughApiPost(unittest.TestCase):
             if status >= 400:
                 raise requests.HTTPError(f'{status} Server Error for url: {url}', response=r)
             return r
+        rdc._mount_info_cache.clear()
+        self.addCleanup(rdc._mount_info_cache.clear)
         rd = rdc.RealDebridProvider.__new__(rdc.RealDebridProvider)
         for x in (mock.patch.object(rdc, 'make_request', return_value=self.INFO),
                   mock.patch.object(api_tracker.api, 'post', side_effect=post),
@@ -77,6 +79,8 @@ class RealDebridRules(unittest.TestCase):
 
     def rd(self, post):
         from debrid.real_debrid import client as rdc
+        rdc._mount_info_cache.clear()
+        self.addCleanup(rdc._mount_info_cache.clear)
         rd = rdc.RealDebridProvider.__new__(rdc.RealDebridProvider)
         p = [mock.patch.object(rdc, 'make_request', return_value=self.INFO),
              mock.patch.object(rd, '_mount_rd_post', side_effect=post),
@@ -85,6 +89,21 @@ class RealDebridRules(unittest.TestCase):
             x.start()
             self.addCleanup(x.stop)
         return rd
+
+    def test_repair_checks_of_a_pack_fetch_its_torrent_info_once(self):
+        """A repair scan checks a pack file by file; each check fetched the whole
+        torrent info again (one complete-series pack: 4,466 times in a night)."""
+        from debrid.real_debrid import client as rdc
+        rd = self.rd(lambda ep, d, **kw: (200, {}))
+        for _ in range(5):
+            self.assertEqual(rd.mount_check('T', '2'), ('healthy', ''))
+        self.assertEqual(rdc.make_request.call_count, 1)
+        rd.mount_check('OTHER', '2')
+        self.assertEqual(rdc.make_request.call_count, 2)
+        # A download link still reads fresh info
+        rd._mount_rd_post.side_effect = lambda ep, d, **kw: (200, {'download': 'https://dl/x'})
+        rd.mount_link('T', '2')
+        self.assertEqual(rdc.make_request.call_count, 3)
 
     def test_link_error_codes_19_24_35_are_proof(self):
         for code in (19, 24, 35):
@@ -139,6 +158,7 @@ class RealDebridRules(unittest.TestCase):
 
     def test_torrent_lookup_failure_is_unknown(self):
         from debrid.real_debrid import client as rdc
+        rdc._mount_info_cache.clear()
         rd = rdc.RealDebridProvider.__new__(rdc.RealDebridProvider)
         with mock.patch.object(rdc, 'make_request', side_effect=RuntimeError('429')), \
                 mock.patch.object(type(rd), 'api_key', new_callable=lambda: KEY):

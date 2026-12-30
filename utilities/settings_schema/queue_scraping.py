@@ -26,9 +26,9 @@ SECTIONS = {
         },
         "sleep_duration_minutes": {
              "type": "integer",
-             "description": "Duration in minutes an item sleeps before the next wake attempt",
+             "description": "Duration in minutes an item sleeps before the next wake attempt (minimum 10; it grows after repeated wakes)",
              "default": 30,
-             "min": 1
+             "min": 10
          },
         "blacklist_final_scrape_delay_hours": {
             "type": "integer",
@@ -43,7 +43,7 @@ SECTIONS = {
         },
         "episode_airtime_offset": {
             "type": "string",
-            "description": "Offset from the show's airtime to start scraping for new episodes. Positive values are to delay scraping, negative values are to scrape early. Requires Trakt login for accurate airtime, otherwise default of 19:00 will be used.",
+            "description": "Hours from an episode's airtime to start scraping for it. Positive values delay scraping, negative values scrape early. The airtime comes from the metadata provider (the episode's air date and time, or the show's usual air time in its network's timezone, converted to your local time); 19:00 is only used when neither is known.",
             "default": "0"
         },
         "blacklist_duration": {
@@ -109,6 +109,12 @@ SECTIONS = {
             "default": "None",
             "choices": ["None", "Full"]
         },
+        "stalled_download_timeout_minutes": {
+            "type": "integer",
+            "description": "DEBRID ONLY. How long a downloading torrent can go without its progress % changing before Clyde removes it from your debrid service and tries the next result. Raise this if slow uncached downloads get dropped while still moving. Default: 5.",
+            "default": 5,
+            "min": 5
+        },
         "filter_trash_releases": {
             "type": "boolean",
             "description": "Filter out releases marked as trash by the parser. These are typically low-quality or badly formatted releases.",
@@ -170,9 +176,19 @@ SECTIONS = {
             "description": "For anime, prefer the release SeaDex (releases.moe) has confirmed as best for that title over Clyde's own scoring. Only applies to items detected as anime, and only within versions whose Anime Filter Mode is not 'Non-Anime Only'. Requires an internet connection to releases.moe and api.ani.zip during scraping.",
             "default": False
         },
+        "search_debrid_account": {
+            "type": "boolean",
+            "description": "Also look through the torrents already in your debrid account(s) when scraping, and score the ones that match alongside the scraper results. Catches releases you uploaded yourself (e.g. from a private tracker) or added through DMM, which public scrapers never return. Matches go through the same title, version and score filters as any other result; if one wins, Clyde reuses the copy already in your account instead of adding another. The account list is fetched at most every 5 minutes.",
+            "default": False
+        },
         "trakt_early_releases": {
             "type": "boolean",
             "description": "Check Trakt for early releases",
+            "default": False
+        },
+        "predb_early_releases": {
+            "type": "boolean",
+            "description": "Check predb.net for early releases: when a scene release of a movie or episode that is still waiting for its release date shows up on predb.net, scrape it right away. Only WEB, BluRay, HDTV and DVD releases count, never CAM, telesync or screener copies. Checks every 15 minutes.",
             "default": False
         },
         "trakt_rate_limit_enabled": {

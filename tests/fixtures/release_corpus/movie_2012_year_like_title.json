@@ -1,0 +1,44 @@
+{
+  "why": "A title that looks like a year (2012, released 2009).",
+  "item": {
+    "imdb_id": "tt1190080",
+    "tmdb_id": "1",
+    "title": "2012",
+    "year": 2009,
+    "type": "movie",
+    "genres": [
+      "Drama"
+    ]
+  },
+  "metadata": {
+    "title": "2012",
+    "year": 2009,
+    "runtime": 158
+  },
+  "releases": [
+    {
+      "title": "2012.2009.1080p.BluRay.x265-RARBG",
+      "size": 6,
+      "seeders": 50
+    },
+    {
+      "title": "2012.2009.720p.BluRay.x264-SiNNERS",
+      "size": 4,
+      "seeders": 50
+    },
+    {
+      "title": "Aftershock.2012.1080p.BluRay.x264-GRP",
+      "size": 7,
+      "seeders": 50
+    }
+  ],
+  "expect": {
+    "accepted": [
+      "2012.2009.1080p.BluRay.x265-RARBG"
+    ],
+    "rejected": {
+      "2012.2009.720p.BluRay.x264-SiNNERS": "Resolution mismatch",
+      "Aftershock.2012.1080p.BluRay.x264-GRP": "similarity"
+    }
+  }
+}

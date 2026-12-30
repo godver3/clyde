@@ -36,7 +36,6 @@ def _load():
     if 'requests' not in sys.modules:
         sys.modules['requests'] = _permissive_module('requests')
     for n in ['database', 'database.core', 'database.nzb_repair_activity',
-              'database.nzb_playback_repair',
               'database.not_wanted_magnets']:
         sys.modules[n] = _permissive_module(n)
     if 'utilities' not in sys.modules:
@@ -45,8 +44,13 @@ def _load():
     uss.get_setting = lambda *a, **k: (a[2] if len(a) > 2 else None)
     sys.modules['utilities.settings'] = uss
     import importlib.util
-    path = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
-                        'usenet', 'repair_engine.py')
+    root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    # The real shared repair action: it imports only the standard library at load.
+    rspec = importlib.util.spec_from_file_location('utilities.repair', os.path.join(root, 'utilities', 'repair.py'))
+    rmod = importlib.util.module_from_spec(rspec)
+    rspec.loader.exec_module(rmod)
+    sys.modules['utilities.repair'] = rmod
+    path = os.path.join(root, 'usenet', 'repair_engine.py')
     spec = importlib.util.spec_from_file_location('repair_engine_under_test', path)
     m = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(m)
@@ -135,187 +139,128 @@ class TestVerifyFileReadable(unittest.TestCase):
         self.assertEqual(self.offsets, [None])  # start-read (no offset)
 
 
-class TestReplacementSubmission(unittest.TestCase):
-    def test_exact_active_repair_suppresses_duplicate_not_found(self):
-        original = re_mod.has_active_exact_repair
+class _Sweep(unittest.TestCase):
+    """_run_repair_inner with the database and mount stubbed out."""
+
+    ROW = {'id': 42, 'state': 'Collected', 'filled_by_torrent_id': 'nzb:old-uuid', 'title': 'Old Show',
+           'location_on_disk': '', 'debrid_folder_name': 'Old.Release'}
+
+    def setUp(self):
+        self.sent, self.logged, self.deleted, self.acks = [], [], [], []
+        self.waiting = []
+        self.patch('send_broken_to_wanted', lambda rows, **kw: self.sent.append((rows, kw)) or [r['id'] for r in rows])
+        self.patch('log_once', lambda **kw: self.logged.append(kw) or True)
+        self.patch('rows_waiting_on', lambda release, file_name='': list(self.waiting))
+        self.patch('_delete_from_provider', lambda h, n: self.deleted.append(h) or True)
+        self.patch('acknowledge_stale_target', lambda t: self.acks.append(t) or True)
+        self.patch('_find_db_item_by_id', lambda item_id: dict(self.ROW) if item_id == 42 else None)
+        self.patch('_resolve_broken_file', lambda entry, h: None)
+        self.patch('_find_db_item_by_info_hash', lambda h: None)
+        self.patch('_count_live_items_for_hash', lambda h: 0)
+        self.patch('_junk_nzb_source_reason', lambda item, loc: None)
+        self.patch('_verify_file_readable', lambda *a, **k: False)
+        self.patch('_with_rows_on_the_same_file', lambda rows, *a, **k: rows)
+
+    def patch(self, name, value):
+        original = getattr(re_mod, name)
+        setattr(re_mod, name, value)
+        self.addCleanup(setattr, re_mod, name, original)
+
+    @staticmethod
+    def exact(**extra):
+        entry = {'entry_name': 'Old.Release', 'file_name': 'old.mkv', 'info_hash': 'old-uuid',
+                 'cli_debrid_id': 42, 'reason': 'usenet_segment_missing'}
+        entry.update(extra)
+        return entry
+
+
+class TestSweepSendsToWanted(_Sweep):
+    def test_broken_file_goes_back_to_wanted_and_nothing_is_deleted(self):
+        summary = re_mod._run_repair_inner(triggered_by='auto_detected', broken_entries=[self.exact()])
+        self.assertEqual(summary['sent_to_wanted'], 1)
+        rows, kw = self.sent[0]
+        self.assertEqual([r['id'] for r in rows], [42])
+        self.assertEqual(kw['broken_id'], 'old-uuid')
+        self.assertEqual(kw['reason'], 'missing usenet articles')
+        self.assertEqual(self.deleted, [])
+        self.assertEqual(self.acks, [])
+
+    def test_release_already_sent_back_is_left_waiting(self):
+        self.waiting = [42]
+        summary = re_mod._run_repair_inner(triggered_by='auto_detected', broken_entries=[self.exact()])
+        self.assertEqual(summary['waiting'], 1)
+        self.assertEqual(self.sent, [])
+        self.assertEqual(self.deleted, [])
+        self.assertEqual(self.logged, [])
+
+    def test_row_now_on_another_job_is_not_repaired(self):
+        self.patch('_find_db_item_by_id', lambda item_id: dict(self.ROW, filled_by_torrent_id='nzb:new-uuid'))
+        summary = re_mod._run_repair_inner(triggered_by='auto_detected', broken_entries=[self.exact()])
+        self.assertEqual(self.sent, [])
+        # Nothing plays the old job any more: it is cleared from the mount once.
+        self.assertEqual(self.deleted, ['old-uuid'])
+        self.assertEqual(len(self.acks), 1)
+        self.assertEqual(summary['not_found'], 1)
+
+    def test_orphan_job_another_file_of_which_is_waiting_is_kept(self):
+        self.patch('_find_db_item_by_id', lambda item_id: None)
         calls = []
-        re_mod.has_active_exact_repair = lambda item_id, old_uuid, filename: (
-            calls.append((item_id, old_uuid, filename)) or True
-        )
-        self.addCleanup(lambda: setattr(re_mod, 'has_active_exact_repair', original))
+        self.patch('rows_waiting_on', lambda release, file_name='': calls.append(file_name) or ([] if file_name else [7]))
+        summary = re_mod._run_repair_inner(triggered_by='auto_detected', broken_entries=[self.exact()])
+        self.assertEqual(self.deleted, [])
+        self.assertEqual(summary['waiting'], 1)
 
-        target = {'cli_debrid_id': 7, 'file_name': 'old.mkv'}
-        self.assertTrue(re_mod._has_pending_exact_playback_repair(target, 'old-uuid'))
-        self.assertEqual(calls, [(7, 'old-uuid', 'old.mkv')])
-        self.assertFalse(re_mod._has_pending_exact_playback_repair(None, 'old-uuid'))
+    def test_job_shared_with_live_rows_is_not_deleted(self):
+        self.patch('_find_db_item_by_id', lambda item_id: None)
+        self.patch('_count_live_items_for_hash', lambda h: 3)
+        summary = re_mod._run_repair_inner(triggered_by='auto_detected', broken_entries=[self.exact()])
+        self.assertEqual(self.deleted, [])
+        self.assertEqual(summary['ambiguous'], 1)
+        self.assertEqual([k['outcome'] for k in self.logged], ['ambiguous'])
 
-    def test_general_repair_skips_item_with_active_exact_repair(self):
-        """The general repair engine must not launch a second, competing
-        repair for an item the minimal exact-playback-repair system is
-        already actively working — even though the item still has a live,
-        matching DB row (not an orphan). Regression test for the race where
-        two independent candidates got submitted for the same broken file."""
-        original_reasons = re_mod.PLAYBACK_REPAIR_REASONS
-        re_mod.PLAYBACK_REPAIR_REASONS = {'usenet_segment_missing', 'media_probe_failed', 'media_no_playable_stream'}
-        self.addCleanup(lambda: setattr(re_mod, 'PLAYBACK_REPAIR_REASONS', original_reasons))
+    def test_plain_health_mark_on_a_file_that_reads_is_not_repaired(self):
+        entry = {'entry_name': 'Old.Release', 'info_hash': 'old-uuid', 'failure_reason': 'media_header_invalid'}
+        self.patch('_find_db_item_by_info_hash',
+                   lambda h: dict(self.ROW, location_on_disk='/mnt/Old.Release/old.mkv'))
+        self.patch('_verify_file_readable', lambda *a, **k: True)
+        summary = re_mod._run_repair_inner(triggered_by='scheduled', broken_entries=[entry])
+        self.assertEqual(self.sent, [])
+        self.assertEqual(summary['skipped_playable'], 1)
 
-        original_has_active = re_mod.has_active_exact_repair
-        re_mod.has_active_exact_repair = lambda item_id, old_uuid, filename: True
-        self.addCleanup(lambda: setattr(re_mod, 'has_active_exact_repair', original_has_active))
+    def test_junk_source_is_logged_not_repaired(self):
+        self.patch('_junk_nzb_source_reason', lambda item, loc: 'sample/trailer filename')
+        summary = re_mod._run_repair_inner(triggered_by='auto_detected', broken_entries=[self.exact()])
+        self.assertEqual(self.sent, [])
+        self.assertEqual(summary['skipped_junk_source'], 1)
+        self.assertEqual([k['outcome'] for k in self.logged], ['skipped_junk_source'])
 
-        original_fetch = re_mod.fetch_broken_items
-        re_mod.fetch_broken_items = lambda *a, **k: [{
-            'entry_name': 'Old.Release', 'file_name': 'old.mkv', 'info_hash': 'old-uuid',
-            'cli_debrid_id': 42, 'reason': 'usenet_segment_missing',
-        }]
-        self.addCleanup(lambda: setattr(re_mod, 'fetch_broken_items', original_fetch))
+    def test_name_match_on_a_pack_sends_only_the_broken_files_items(self):
+        pack = [dict(self.ROW, id=n, episode_number=n, filled_by_file=f'Show.S01E{n:02d}.mkv') for n in (1, 2, 3)]
+        self.patch('_find_db_items_by_entry_name', lambda name: [dict(r) for r in pack])
+        self.patch('_row_plays_file', lambda row, name: row['filled_by_file'] == name)
+        entry = {'entry_name': 'Show.S01', 'info_hash': 'old-uuid', 'file_name': 'Show.S01E02.mkv',
+                 'failure_reason': 'usenet_segment_missing'}
+        re_mod._run_repair_inner(triggered_by='scheduled', broken_entries=[entry])
+        self.assertEqual([[r['id'] for r in rows] for rows, _ in self.sent], [[2]])
 
-        original_find = re_mod._find_db_item_by_id
-        re_mod._find_db_item_by_id = lambda item_id: {
-            'id': 42, 'state': 'Collected', 'filled_by_torrent_id': 'nzb:old-uuid', 'title': 'Old Show',
-        }
-        self.addCleanup(lambda: setattr(re_mod, '_find_db_item_by_id', original_find))
+    def test_name_match_on_a_pack_without_a_file_name_sends_nothing(self):
+        pack = [dict(self.ROW, id=n, episode_number=n, filled_by_file=f'Show.S01E{n:02d}.mkv') for n in (1, 2, 3)]
+        self.patch('_find_db_items_by_entry_name', lambda name: [dict(r) for r in pack])
+        entry = {'entry_name': 'Show.S01', 'info_hash': 'old-uuid', 'failure_reason': 'usenet_segment_missing'}
+        summary = re_mod._run_repair_inner(triggered_by='scheduled', broken_entries=[entry])
+        self.assertEqual(self.sent, [])
+        self.assertEqual(summary['ambiguous'], 1)
 
-        activity_calls = []
-        original_log = re_mod.log_repair_activity
-        re_mod.log_repair_activity = lambda **kwargs: activity_calls.append(kwargs)
-        self.addCleanup(lambda: setattr(re_mod, 'log_repair_activity', original_log))
-
-        summary = re_mod._run_repair_inner(triggered_by='test')
-
-        # No repair activity logged, no replacement/not_found counted — the
-        # item was skipped entirely and left for the minimal repair to
-        # finish, not double-handled.
-        self.assertEqual(activity_calls, [])
-        self.assertEqual(summary.get('replaced', 0), 0)
-        self.assertEqual(summary.get('not_found', 0), 0)
-        self.assertEqual(summary.get('errors', 0), 0)
-
-    def _setup_ended_exact_repair_sweep(self):
-        original_reasons = re_mod.PLAYBACK_REPAIR_REASONS
-        re_mod.PLAYBACK_REPAIR_REASONS = {'usenet_segment_missing'}
-        self.addCleanup(lambda: setattr(re_mod, 'PLAYBACK_REPAIR_REASONS', original_reasons))
-        stubs = {
-            'has_active_exact_repair': lambda *a: False,
-            'has_ended_exact_repair': lambda *a: True,
-            'fetch_broken_items': lambda *a, **k: [{
-                'entry_name': 'Old.Release', 'file_name': 'old.mkv', 'info_hash': 'old-uuid',
-                'cli_debrid_id': 42, 'reason': 'usenet_segment_missing',
-            }],
-            '_find_db_item_by_id': lambda item_id: {
-                'id': 42, 'state': 'Collected', 'filled_by_torrent_id': 'nzb:old-uuid', 'title': 'Old Movie',
-            },
-            'log_repair_activity': lambda **kwargs: None,
-            '_blacklist_broken_nzb': lambda *a, **k: None,
-            '_scrape_for_replacement': lambda *a, **k: self.scrapes.append(a) or [],
-            'begin_playback_repair': lambda *a, **k: None,
-        }
-        self.scrapes = []
-        for name, value in stubs.items():
-            original = getattr(re_mod, name)
-            setattr(re_mod, name, value)
-            self.addCleanup(setattr, re_mod, name, original)
-
-    def test_scheduled_sweep_does_not_restart_ended_exact_repair(self):
-        """A repair of this exact file already ended with no replacement.
-        Playback targets bypass the sweep's attempt cap and backoff, so
-        restarting it would re-search the indexers on every sweep."""
-        self._setup_ended_exact_repair_sweep()
-        summary = re_mod._run_repair_inner(triggered_by='scheduled')
-        self.assertEqual(self.scrapes, [])
-        self.assertEqual(summary.get('skipped_max_attempts', 0), 1)
-
-    def test_manual_sweep_may_retry_ended_exact_repair(self):
-        self._setup_ended_exact_repair_sweep()
-        re_mod._run_repair_inner(triggered_by='manual')
-        self.assertEqual(len(self.scrapes), 1)
-
-    def test_sweep_ends_new_repair_when_every_result_already_failed(self):
-        """The sweep's own first search found only excluded releases: end
-        the repair now instead of leaving it for the worker to re-search."""
-        self._setup_ended_exact_repair_sweep()
-        ended = []
-        stubs = {
-            'has_ended_exact_repair': lambda *a: False,
-            'begin_playback_repair': lambda *a, **k: 5,
-            '_scrape_for_replacement': lambda *a, **k: [{'title': 'Failed.Release', 'protocol': 'nzb'}],
-            'candidate_keys': lambda r: {'t:failedrelease'},
-            'candidate_is_excluded': lambda item_id, r: True,
-            'end_repair_all_excluded': ended.append,
-        }
-        for name, value in stubs.items():
-            original = getattr(re_mod, name)
-            setattr(re_mod, name, value)
-            self.addCleanup(setattr, re_mod, name, original)
-        summary = re_mod._run_repair_inner(triggered_by='scheduled')
-        self.assertEqual(ended, [5])
-        self.assertEqual(summary.get('no_replacement', 0), 1)
-
-    def test_stale_superseded_entry_deleted_once_then_acked_until_cleared(self):
-        """cli_mount keeps a superseded old UUID's broken-health record after
-        the provider delete, so the sweep re-reported it every cycle and
-        re-deleted it each time. Delete once, then ack until it clears."""
-        self._setup_ended_exact_repair_sweep()
-
-        class Conn:
-            def execute(self, *a):
-                return self
-
-            def fetchone(self):
-                return [0]
-
-            def close(self):
-                pass
-
-        deletes, acks = [], []
-        ack_results = [False, True]
-        stubs = {
-            '_find_db_item_by_id': lambda item_id: {
-                'id': 42, 'state': 'Collected', 'filled_by_torrent_id': 'nzb:new-uuid', 'title': 'Old Movie',
-            },
-            'get_db_connection': lambda: Conn(),
-            '_delete_from_provider': lambda h, n: deletes.append(h) or True,
-            'acknowledge_stale_target': lambda t: acks.append(t['info_hash']) or ack_results.pop(0),
-        }
-        for name, value in stubs.items():
-            original = getattr(re_mod, name)
-            setattr(re_mod, name, value)
-            self.addCleanup(setattr, re_mod, name, original)
-        self.addCleanup(re_mod._stale_provider_deleted.clear)
-
-        re_mod._run_repair_inner(triggered_by='scheduled')
-        re_mod._run_repair_inner(triggered_by='scheduled')
-        self.assertEqual(deletes, ['old-uuid'])
-        self.assertEqual(acks, ['old-uuid', 'old-uuid'])
-        self.assertNotIn('old-uuid', re_mod._stale_provider_deleted)
-        self.assertEqual(self.scrapes, [])
-
-    def test_explicit_failed_job_is_not_accepted(self):
-        class Client:
-            last_failed_job_id = ''
-
-            def add_nzb_content(self, **kwargs):
-                return 'failed-uuid'
-
-            def get_job_status(self, job_id):
-                return {'state': 'failed'}
-
-        client = Client()
-        usenet_mod = types.ModuleType('usenet')
-        usenet_mod.reset_usenet_client = lambda: None
-        usenet_mod.get_usenet_client = lambda: client
-        old = sys.modules.get('usenet')
-        sys.modules['usenet'] = usenet_mod
-        self.addCleanup(lambda: sys.modules.__setitem__('usenet', old) if old else sys.modules.pop('usenet', None))
-        import time
-        old_sleep = time.sleep
-        time.sleep = lambda *_: None
-        self.addCleanup(lambda: setattr(time, 'sleep', old_sleep))
-
-        job_id, title, disposition = re_mod._submit_and_confirm_replacement(
-            {'title': 'Bad.Release', '_prefetched_nzb': '<nzb />'}, 'Title')
-        self.assertEqual((job_id, title, disposition),
-                         ('failed-uuid', 'Bad.Release', 'failed'))
+    def test_playback_failure_is_proof_without_a_read_check(self):
+        reads = []
+        self.patch('_verify_file_readable', lambda *a, **k: reads.append(a) or True)
+        entry = {'entry_name': 'Old.Release', 'info_hash': 'old-uuid', 'failure_reason': 'media_header_invalid',
+                 'via': 'playback'}
+        self.patch('_find_db_item_by_info_hash',
+                   lambda h: dict(self.ROW, location_on_disk='/mnt/Old.Release/old.mkv'))
+        re_mod._run_repair_inner(triggered_by='auto_detected', broken_entries=[entry])
+        self.assertEqual(reads, [])
+        self.assertEqual(self.sent[0][1]['reason'], 'media header invalid during playback')
 
 
 if __name__ == '__main__':

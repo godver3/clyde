@@ -280,8 +280,10 @@ class TestEditEndpoints(unittest.TestCase):
             response = routes.update_onboarding_scraper()
         self.assertEqual(response.get_json(), {'success': True})
         scraper = fake.config['Scrapers']['Geek_1']
-        self.assertEqual((scraper['type'], scraper['enabled'], scraper['url'], scraper['api_key'], scraper['priority']),
-                         ('Newznab', False, 'b', 'new', 4))
+        self.assertEqual((scraper['type'], scraper['enabled'], scraper['url'], scraper['api_key']),
+                         ('Newznab', False, 'b', 'new'))
+        # Scraper priority is per version now: a 'priority' form value isn't a scraper setting
+        self.assertEqual(scraper.get('priority'), 0)
         self.assertFalse(scraper['auto_renew'])  # unticked checkbox is left out of the form
 
     def test_content_source_update_sets_versions_and_display_name(self):

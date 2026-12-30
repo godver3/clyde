@@ -84,6 +84,18 @@ def snapshots() -> List[Dict]:
 
 # ─── Plex ────────────────────────────────────────────────────────────────────
 
+def _library_ordering(plex, key) -> Optional[str]:
+    """The TV library's default episode ordering ('aired' = TheTVDB's aired
+    order before Plex dropped TheTVDB on 2026-12-03)."""
+    from utilities.plex_nfo_agent import _q
+    try:
+        root = _q(plex, f'/library/sections/{key}/prefs')
+        return next((el.get('value') for el in root.iter('Setting') if el.get('id') == 'showOrdering'), None)
+    except Exception as e:
+        logging.debug(f"{_LOG} library {key} ordering: {e}")
+        return None
+
+
 def _int(value) -> Optional[int]:
     try:
         return int(value)
@@ -256,9 +268,14 @@ def _take() -> int:
     seen = unmatched = ambiguous = 0
     for s in sections:
         _job['step'] = f"reading shows of '{s.title}'"
+        library_ordering = _library_ordering(plex, s.key)
         for el in _section_items(plex, s.key, 2):
+            # Plex's episode ordering when the snapshot was taken: the show's
+            # own (None: it follows the library's) and the library's default
             shows[el.get('ratingKey')] = {'title': el.get('title'), 'year': _int(el.get('year')),
-                                          'summary': el.get('summary'), 'guids': _guids(el)}
+                                          'summary': el.get('summary'), 'guids': _guids(el),
+                                          'show_ordering': el.get('showOrdering') or None,
+                                          'library_ordering': library_ordering}
         _job['step'] = f"reading episodes of '{s.title}'"
         for el in _section_items(plex, s.key, 4):
             seen += 1
@@ -345,7 +362,8 @@ def _show_xml(imdb_id: str, show: Dict) -> str:
     return nfo_writer.build_tvshow_nfo({'ids': ids}, marker=nfo_writer.SNAPSHOT_MARKER)
 
 
-def _write_show_nfo(folder: str, imdb_id: str, show: Optional[Dict], counts: Dict) -> None:
+def _write_show_nfo(folder: str, imdb_id: str, show: Optional[Dict], counts: Dict,
+                    replace: Tuple[str, ...] = ('snapshot',)) -> None:
     from utilities import nfo_writer
     if show is None:
         return
@@ -354,7 +372,7 @@ def _write_show_nfo(folder: str, imdb_id: str, show: Optional[Dict], counts: Dic
         counts['skipped_folders'] += 1
         return
     counts[nfo_writer._write(os.path.join(folder, nfo_writer.SHOW_NFO), _show_xml(imdb_id, show),
-                             replace=(nfo_writer.SNAPSHOT,))] += 1
+                             replace=replace)] += 1
 
 
 def _write_all(snapshot_id: int, imdb_id: Optional[str] = None, *, track_job: bool = True) -> Dict[str, int]:
@@ -387,9 +405,13 @@ def _write_all(snapshot_id: int, imdb_id: Optional[str] = None, *, track_job: bo
     for n, (imdb, files) in enumerate(sorted(by_show.items())):
         if track_job:
             _job['step'] = f'writing NFO files ({n + 1}/{len(by_show)} shows)'
-        if imdb and nfo_writer.wants_show(imdb):
+        # 'All shows' leaves a default-order show's snapshot NFOs in place (and
+        # puts them back over Clyde's); other shows the writer covers are its own
+        keep = bool(imdb) and nfo_writer.keeps_snapshot(imdb)
+        if imdb and nfo_writer.wants_show(imdb) and not keep:
             counts['writer_shows'] += 1
             continue
+        replace = (nfo_writer.SNAPSHOT, nfo_writer.WRITER) if keep else (nfo_writer.SNAPSHOT,)
         show = shows.get(imdb)
         title = (show or {}).get('title') or (files[0][2][0].get('show_title') if files[0][2] else '') or ''
         folders = set()
@@ -398,12 +420,12 @@ def _write_all(snapshot_id: int, imdb_id: Optional[str] = None, *, track_job: bo
                 counts['gone'] += 1
                 continue
             counts[nfo_writer._write(nfo_writer.episode_nfo_path(path), _episode_xml(numbers, eps, title),
-                                     replace=(nfo_writer.SNAPSHOT,))] += 1
+                                     replace=replace)] += 1
             folder = nfo_writer.show_folder(path, root)
             if folder:
                 folders.add(folder)
         for folder in folders:
-            _write_show_nfo(folder, imdb, show, counts)
+            _write_show_nfo(folder, imdb, show, counts, replace)
     logging.info(f"{_LOG} snapshot {snapshot_id} NFO files"
                  + (f' for {imdb_id}' if imdb_id else '') + f": {counts}")
     return counts
@@ -498,7 +520,9 @@ def carry_to_symlink(media_item_id: int, new_path: str) -> bool:
             # Clyde's NFO writer covers the show: its NFO is the one on disk, but
             # the snapshot still follows the file, so turning NFO files off (or
             # the writer dropping the show) restores it at the new path
-            writer_covers = bool(imdb_id and nfo_writer.wants_show(imdb_id))
+            # ('All shows' on a default-order show keeps the snapshot's: it's written)
+            keep = bool(imdb_id) and nfo_writer.keeps_snapshot(imdb_id)
+            writer_covers = bool(imdb_id and nfo_writer.wants_show(imdb_id)) and not keep
             # Every episode of the old file the new file holds too (a
             # multi-episode file keeps all of them, whichever item came first)
             kept = _kept_episodes(numbers, data, in_file)
@@ -519,7 +543,7 @@ def carry_to_symlink(media_item_id: int, new_path: str) -> bool:
             result = 'moved' if writer_covers else nfo_writer._write(
                 nfo_writer.episode_nfo_path(new_path),
                 _episode_xml(new_numbers, eps, (show or {}).get('title') or eps[0].get('show_title') or ''),
-                replace=(nfo_writer.SNAPSHOT,))
+                replace=(nfo_writer.SNAPSHOT, nfo_writer.WRITER) if keep else (nfo_writer.SNAPSHOT,))
             if not same_path:
                 conn.execute("INSERT OR REPLACE INTO files (snapshot_id, path, imdb_id, numbers, data) VALUES (?, ?, ?, ?, ?)",
                              (sid, new_path, imdb_id, json.dumps(new_numbers), json.dumps(eps)))

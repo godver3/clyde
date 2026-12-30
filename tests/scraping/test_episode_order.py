@@ -212,9 +212,10 @@ class PreviewOrderChangeTests(unittest.TestCase):
         import utilities.episode_order_change as oc
         self.eo, self.oc = eo, oc
 
-    def _row(self, rid, s, e, version='1080p', state='Wanted', file=None):
+    def _row(self, rid, s, e, version='1080p', state='Wanted', file=None, tvdb=None, tmdb=None):
         return {'id': rid, 'season_number': s, 'episode_number': e, 'version': version, 'state': state,
-                'episode_title': '', 'filled_by_file': file, 'location_on_disk': None, 'ms_item_id': None}
+                'episode_title': '', 'filled_by_file': file, 'location_on_disk': None, 'ms_item_id': None,
+                'episode_tvdb_id': tvdb, 'episode_tmdb_id': tmdb}
 
     def _preview(self, rows, order='tvdb:dvd', current=None):
         orders = {'default': self.AIRED, 'tvdb:dvd': self.DVD}
@@ -244,6 +245,28 @@ class PreviewOrderChangeTests(unittest.TestCase):
         # DVD S01E02 "B" has no library entry before or after the change
         self.assertEqual(p['missing_episodes'], 1)
         self.assertEqual([(m['season'], m['episode'], m['title']) for m in p['missing']], [(1, 2, 'B')])
+
+    def test_row_episode_id_places_the_row(self):
+        # The row's numbers say aired S01E02 ("B"), but it is episode 4 ("C")
+        rows = [self._row(1, 1, 2, state='Collected', file='c.mkv', tvdb='4')]
+        p = self._preview(rows)
+        self.assertEqual([(m['id'], m['new']) for m in p['moves']], [(1, [2, 1])])
+        self.assertEqual(p['joined_by']['row_episode_id'], 1)
+
+    def test_row_episode_id_absent_from_new_order_is_removed_when_only_wanted(self):
+        # Episode 3 ("Movie") has no place in the DVD order; the row sits at an odd position
+        rows = [self._row(1, 9, 9, tvdb='3'), self._row(2, 9, 8, state='Collected', file='m.mkv', tvdb='3')]
+        p = self._preview(rows)
+        self.assertEqual([r['id'] for r in p['removes']], [1])
+        self.assertEqual([u['id'] for u in p['unmappable']], [2])
+
+    def test_position_map_wins_over_an_unknown_row_id(self):
+        # A merged two-parter can get a new ID: the map still places S01E01
+        rows = [self._row(1, 1, 1, tvdb='99')]
+        p = self._preview(rows)
+        self.assertEqual(p['unchanged'], 1)
+        self.assertEqual(p['removes'], [])
+        self.assertNotIn('row_episode_id', p['joined_by'])
 
     def test_missing_skips_specials_and_occupied(self):
         target = {0: {'episodes': {1: _ep('Special')}},
@@ -278,7 +301,7 @@ class PreviewOrderChangeTests(unittest.TestCase):
 
 
 
-    def _apply_plex(self, nfo, plex_ordering, sync_note):
+    def _apply_plex(self, nfo, plex_ordering, sync_note, pinned=(False, False)):
         preview = {'success': True, 'conflicts': [], 'new_order': 'tvdb:alternate', 'current_order': 'tvdb:dvd',
                    'moves': [], 'removes': [], 'unmappable': [], 'missing_episodes': 0, 'missing_positions': [],
                    'plex_ordering': plex_ordering, 'plex_note': None if plex_ordering else 'Plex has no matching episode ordering'}
@@ -291,9 +314,18 @@ class PreviewOrderChangeTests(unittest.TestCase):
                 mock.patch('cli_battery.app.direct_api.DirectAPI.force_refresh_metadata', return_value=({}, None)), \
                 mock.patch('utilities.nfo_writer.refresh_show', return_value=''), \
                 mock.patch('utilities.plex_order_metadata.sync_show', return_value=''), \
+                mock.patch('utilities.plex_order_metadata.is_pinned', side_effect=list(pinned)), \
                 mock.patch.object(self.oc, 'sync_plex_ordering', return_value=sync_note) as sync:
             self.oc.apply_order_change('tt1', 'tvdb:alternate', sync_plex=True)
         return [c.args[1] for c in sync.call_args_list]
+
+    def test_ordering_put_back_by_the_nfo_clean_up_stays(self):
+        """Live 2026-11-30 (Fawlty Towers absolute -> default): the NFO clean-up
+        put the show back on the library's ordering, then the default order's
+        TheTVDB ordering was set over it."""
+        self.assertEqual(self._apply_plex(False, ['tvdbAiring'], '', pinned=(True, False)), [])
+        # Still pinned (NFO files kept): unchanged behaviour
+        self.assertEqual(self._apply_plex(False, ['tvdbAiring'], '', pinned=(True, True)), [['tvdbAiring']])
 
     def test_nfo_shows_leave_plex_ordering_to_the_nfo_hand_over(self):
         # sync_show (plex_order_metadata.release_for_nfo) numbers an NFO show

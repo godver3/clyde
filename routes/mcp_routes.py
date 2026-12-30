@@ -60,8 +60,13 @@ def endpoint():
     if (request.content_length or 0) > MAX_BODY:
         return jsonify({'error': 'request too large'}), 413
     from utilities import mcp_server
+    # Content-Length can be absent (chunked) or wrong, so cap the bytes actually
+    # read: read one past the limit and refuse if it was used.
+    raw = request.stream.read(MAX_BODY + 1)
+    if len(raw) > MAX_BODY:
+        return jsonify({'error': 'request too large'}), 413
     try:
-        body = json.loads(request.get_data(as_text=True) or 'null')
+        body = json.loads(raw.decode('utf-8') or 'null')
     except ValueError:
         return jsonify(mcp_server._error(None, -32700, 'Parse error')), 400
     version = _version()

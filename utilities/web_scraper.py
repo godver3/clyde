@@ -1698,7 +1698,9 @@ def process_media_selection(media_id: str, title: str, year: str, media_type: st
     # Call the scraper function with the version parameter
     # scrape_results here are the "passed" torrents from the scrape function
     # filtered_out_results are those filtered by the scrape function
-    passed_results_from_scrape, filtered_out_results_from_scrape = scrape(imdb_id, str(tmdb_id), title, year_int, movie_or_episode, version, season, episode, multi, genres)
+    from scraper.scraper_manager import fresh_id_answers
+    with fresh_id_answers():  # a person asked: current results, not the 2 h shared cache
+        passed_results_from_scrape, filtered_out_results_from_scrape = scrape(imdb_id, str(tmdb_id), title, year_int, movie_or_episode, version, season, episode, multi, genres)
     logging.debug(f"[process_media_selection] scraper.scrape for '{title}' returned: passed={len(passed_results_from_scrape)}, filtered_out={len(filtered_out_results_from_scrape if filtered_out_results_from_scrape else [])}")
 
     # Process the passed results (e.g., for cache status, hash extraction)

@@ -113,6 +113,7 @@ class CliMountClient:
         self.enabled = cfg.get('enabled', False)
         self.last_missing_segments = False  # set True by add_nzb_content on ARTICLE_NOT_FOUND
         self.last_failed_job_id = ''
+        self.last_health_status: Optional[int] = None
 
     def _headers(self) -> Dict[str, str]:
         h = {'Accept': 'application/json'}
@@ -831,7 +832,15 @@ class CliMountClient:
     # repair_engine delegate instead of issuing raw HTTP itself.
 
     def _parse_health_entries(self, data) -> list:
-        return data if isinstance(data, list) else data.get('entries', data.get('items', []))
+        if isinstance(data, list):
+            return data
+        if not isinstance(data, dict):
+            return []
+        if 'entries' in data or 'items' in data:
+            return data.get('entries', data.get('items', []))
+        if 'entry_name' in data or 'name' in data or 'status' in data:
+            return [data]
+        return []
 
     def _debrid_naming_enabled(self) -> bool:
         try:
@@ -848,7 +857,9 @@ class CliMountClient:
         if not self.is_enabled():
             return []
         try:
-            r = api.get(f'{self.base_url}/api/repair/health', headers=self._headers(), timeout=60)
+            # Broken records only: the full list is tens of MB on a large mount.
+            r = api.get(f'{self.base_url}/api/repair/health', params={'status': 'broken'},
+                        headers=self._headers(), timeout=60)
             if r.status_code != 200:
                 logging.warning(f'[cli_mount] /api/repair/health HTTP {r.status_code}')
                 return []
@@ -871,6 +882,7 @@ class CliMountClient:
                     item['info_hash'] = broken_file.get('info_hash') or health.get('info_hash') or ''
                     item['cli_debrid_id'] = broken_file.get('cli_debrid_id')
                     item['failure_reason'] = broken_file.get('reason') or health.get('failure_reason') or ''
+                    item['via'] = broken_file.get('via') or ''
                     item['hash_is_authoritative'] = bool(item['info_hash'])
                     broken.append(item)
             if self._debrid_naming_enabled():
@@ -958,8 +970,8 @@ class CliMountClient:
         return r.status_code, body
 
     def list_repair_health(self, timeout: int = 60, status: str = '') -> Optional[list]:
-        """Health records (both protocols; optionally only ``status``), or None when the call fails."""
-        params = {'status': status} if status else None
+        """Health records for both protocols. The rolling inventory uses status='all'."""
+        params = {'status': status} if status and status != 'all' else None
         status, body = self._call('get', '/api/repair/health', params=params, timeout=timeout)
         if status != 200 or body is None:
             if status is not None:
@@ -967,11 +979,28 @@ class CliMountClient:
             return None
         return self._parse_health_entries(body)
 
+    def get_entry_health(self, entry_name: str, timeout: int = 10, job_id: str = '') -> Optional[dict]:
+        """Single health record from GET /api/repair/health/{name}, or None."""
+        self.last_health_status = None
+        if not entry_name:
+            self.last_health_status = 404
+            return None
+        encoded = urllib.parse.quote(entry_name, safe='')
+        status, body = self._call('get', f'/api/repair/health/{encoded}', timeout=timeout)
+        self.last_health_status = status
+        if status != 200 or body is None:
+            if status not in (None, 404):
+                logging.warning(f'[cli_mount] /api/repair/health/{encoded} HTTP {status}')
+            return None
+        entries = self._parse_health_entries(body)
+        return entries[0] if entries and isinstance(entries[0], dict) else None
+
     def delete_repair_health(self, entry_name: str) -> Optional[int]:
         encoded = urllib.parse.quote(entry_name, safe='')
         return self._call('delete', f'/api/repair/health/{encoded}', timeout=15)[0]
 
-    def recheck_entry_health(self, entry_name: str, timeout: int = 30) -> Optional[int]:
+    def recheck_entry_health(self, entry_name: str, timeout: int = 30, job_id: str = '') -> Optional[int]:
+        # cli_mount health is keyed by entry name; job_id is accepted for parity.
         encoded = urllib.parse.quote(entry_name, safe='')
         return self._call('post', f'/api/repair/health/{encoded}/check', timeout=timeout)[0]
 
@@ -990,8 +1019,27 @@ class CliMountClient:
     def delete_mount_torrent(self, info_hash: str) -> Optional[int]:
         return self._call('delete', f'/api/browse/torrents/{info_hash}', timeout=15)[0]
 
-    def iter_mount_torrents(self, page_size: int = 500, timeout: int = 30):
-        """Yield entries from /api/browse/torrents (only those present in the mount)."""
+    def missing_mount_torrents(self, names) -> set:
+        """The names with no folder on the mount, asked one by one. Listing the
+        whole mount instead took minutes on a large one: cli_mount rebuilds and
+        sorts the full list for every page of at most 100. Only a 404 counts as
+        missing, so an unreachable mount never makes a release look gone."""
+        names = {n for n in names if n}
+        if not names:
+            return set()
+
+        def missing(name):
+            encoded = urllib.parse.quote(name, safe='')
+            return self._call('get', f'/api/browse/torrents/{encoded}', params={'limit': 1}, timeout=10)[0] == 404
+
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            names = list(names)
+            return {n for n, gone in zip(names, pool.map(missing, names)) if gone}
+
+    def iter_mount_torrents(self, page_size: int = 100, timeout: int = 30):
+        """Yield entries from /api/browse/torrents (only those present in the mount).
+        cli_mount serves at most 100 per page; asking for more gives 50."""
         page = 1
         while True:
             status, body = self._call('get', '/api/browse/torrents',
@@ -1079,6 +1127,24 @@ class CliMountClient:
         if not url:
             raise Exception('cli_mount did not return a share URL')
         return url
+
+    # ---- volume order of old imports (capability VOLUME_ORDER) --------------
+    # cli_mount could join a RAR set's volumes in the wrong order until October
+    # 2026. Each call returns (status, body); the bodies are the same for
+    # cli_mount and the built-in mount.
+
+    def volume_order_status(self, estimate: bool = False):
+        return self._call('get', '/api/volume-order', timeout=60, params={'estimate': '1'} if estimate else None)
+
+    def volume_order_run(self, again: bool = False):
+        return self._call('post', '/api/volume-order/run', timeout=60, params={'again': '1'} if again else None)
+
+    def volume_order_stop(self):
+        return self._call('post', '/api/volume-order/stop')
+
+    def volume_order_action(self, action: str, job_id: str):
+        """action: fix, undo or replace (hand a file with missing data to repair)."""
+        return self._call('post', f'/api/volume-order/{action}/{urllib.parse.quote(job_id, safe="")}', timeout=60)
 
     # ---- stats (capability STATS) -----------------------------------------
 

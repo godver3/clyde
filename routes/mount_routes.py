@@ -48,13 +48,13 @@ GROUPS = [
     ('WebDAV share', ['webdav_enabled', 'webdav_port', 'webdav_username', 'webdav_password']),
     ('Files', ['allowed_extensions', 'deobfuscate_mode']),
     ('Media servers', ['plex_url', 'plex_token', 'jellyfin_url', 'jellyfin_token']),
-    ('Streaming', ['read_ahead_mb', 'max_connections_per_file', 'precache_mb', 'warm_connections', 'primary_load_mode',
+    ('Streaming', ['read_ahead_mb', 'max_connections_per_file', 'precache_mb', 'warm_connections', 'primary_load_mode', 'pipeline_depth',
                    'playback_reserve_percent', 'playback_reserve_min', 'playback_reserve_max', 'plex_playback_protection', 'buffer_memory_mb', 'idle_timeout_minutes',
                    'plex_prewarm', 'prewarm_trigger_percent', 'prewarm_percent', 'prewarm_max_mb']),
     ('Debrid streaming', ['debrid_chunk_mb', 'debrid_connections_per_file', 'debrid_read_ahead_mb',
                           'debrid_sync_seconds', 'debrid_link_lifetime_hours', 'debrid_download_api_keys',
                           'debrid_proxy', 'debrid_user_agent']),
-    ('Disk cache', ['cache_dir', 'cache_size_gb', 'cache_expiry_hours', 'cache_cleanup_minutes']),
+    ('Disk cache', ['cache_dir', 'cache_size_gb', 'usenet_in_memory', 'cache_expiry_hours', 'cache_cleanup_minutes']),
     ('Importing & health checks', ['import_workers', 'processing_connections', 'processing_timeout_minutes',
                                    'import_sample_percent', 'health_sample_percent', 'media_probe']),
     ('Advanced', ['debug_logging', 'api_port', 'api_token']),
@@ -65,13 +65,14 @@ LABELS = {
     'gid': 'Group ID (GID)', 'umask': 'UMASK', 'read_ahead_mb': 'Read ahead (MB)',
     'max_connections_per_file': 'Max connections per file', 'buffer_memory_mb': 'Buffer memory (MB)',
     'idle_timeout_minutes': 'Connection idle timeout (minutes)', 'precache_mb': 'Pre-cache on open (MB)',
-    'warm_connections': 'Warm connections per server', 'primary_load_mode': 'Primary server load', 'webdav_enabled': 'Share the mount over WebDAV',
+    'warm_connections': 'Warm connections per server', 'primary_load_mode': 'Primary server load', 'pipeline_depth': 'Read-ahead requests per connection', 'webdav_enabled': 'Share the mount over WebDAV',
     'webdav_port': 'WebDAV port', 'webdav_username': 'WebDAV username', 'webdav_password': 'WebDAV password', 'plex_prewarm': 'Show precache (fetch the start of the next episode while one plays)',
     'prewarm_trigger_percent': 'Start at (% watched)', 'prewarm_percent': 'Fetch (% of next episode)',
     'prewarm_max_mb': 'Fetch at most (MB)', 'playback_reserve_percent': 'Playback connection reserve %',
     'playback_reserve_min': 'Reserve at least (connections)', 'playback_reserve_max': 'Reserve at most (connections)',
     'plex_playback_protection': 'Stream protection (reserve only for what your media server is playing)', 'cache_dir': 'Cache directory',
-    'cache_size_gb': 'Disk cache size (GB)', 'cache_expiry_hours': 'Cache expiry (hours)',
+    'cache_size_gb': 'Disk cache size (GB)', 'usenet_in_memory': 'Keep usenet streams in RAM only',
+    'cache_expiry_hours': 'Cache expiry (hours)',
     'cache_cleanup_minutes': 'Cache cleanup interval (minutes)', 'processing_connections': 'Processing connections per file',
     'import_workers': 'Concurrent NZB imports', 'processing_timeout_minutes': 'Processing timeout (minutes)', 'import_sample_percent': 'NZB import availability sample %',
     'health_sample_percent': 'Repair availability sample %', 'media_probe': 'Check playability with ffprobe',
@@ -336,6 +337,8 @@ def status():
             if code == 200:
                 out['stats'] = body
             out['streams'] = c.get_streams()
+            open_files = {(x.get('folder'), x.get('file')) for x in out['streams'] or []}
+            out['songs'] = [x for x in _playing_songs(c.mount_path) if (x['folder'], x['file']) not in open_files]
             out['debrid_plans'] = _debrid_plans()
             from utilities import mount_debrid as md
             out['debrid_keys'] = [md.provider_key(p) for p in md.providers()]
@@ -469,6 +472,24 @@ def silo_test():
     return jsonify({'ok': not err, 'error': err, 'url': url, 'server': 'Silo', 'sessions': len(sessions)})
 
 
+_songs = {'at': 0.0, 'rows': []}
+
+
+def _playing_songs(mount_path: str) -> list:
+    """Songs playing from the mount as rows for the open streams table (asked at most every 5 seconds)."""
+    from music import playing
+    if not playing.enabled():
+        return []
+    if time.time() - _songs['at'] > 5:
+        from utilities import media_sessions as ms, mount_now_playing as np
+        got = [s for s in ms.sessions(get_setting) if playing.is_music(s)]
+        rows = np.now_playing(got, [], mount_path, ms.lookup(get_setting), True) if got else []
+        _songs.update(at=time.time(), rows=[
+            {'file': r['file'], 'folder': r['source'], 'protocol': r['protocol'], 'song': f"{r['title']} · {r['subtitle']}", 'user': r['user'],
+             'state': r['state'], 'progress': r['progress']} for r in rows])
+    return _songs['rows']
+
+
 @mount_bp.route('/api/now_playing')
 @admin_required
 def now_playing():
@@ -483,9 +504,11 @@ def now_playing():
     sessions = []
     # Nothing open and nothing remembered (a fully cached file is closed by
     # the player while it still plays): nothing to ask the servers about.
-    if streams or np.has_remembered():
+    from music import playing
+    music = playing.enabled()  # songs are closed while they play, so the servers are always asked
+    if streams or music or np.has_remembered():
         from utilities import media_sessions as ms
-        sessions = np.now_playing(ms.sessions(get_setting), streams, client.mount_path, ms.lookup(get_setting))
+        sessions = np.now_playing(ms.sessions(get_setting), streams, client.mount_path, ms.lookup(get_setting), music)
     return jsonify({'selected': True, 'sessions': sessions, 'open_files': len(streams)})
 
 

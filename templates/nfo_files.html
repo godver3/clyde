@@ -12,6 +12,7 @@
 .nfo .btn:disabled{opacity:.5;cursor:default}
 .nfo .muted{color:#999;font-size:.9em}
 .nfo .ok{color:#6c6}.nfo .warn{color:#e0a040}.nfo .bad{color:#e66}
+.nfo a{color:#e17c52}.nfo a:visited{color:#e17c52}.nfo a.pick{text-decoration:none;font-weight:500}.nfo a.pick:hover{text-decoration:underline}
 .nfo table{width:100%;border-collapse:collapse;font-size:.92em}
 .nfo td,.nfo th{padding:4px 6px;border-bottom:1px solid #2a2a2a;text-align:left;vertical-align:top}
 .nfo ul{margin:6px 0 0 18px;padding:0}
@@ -55,11 +56,17 @@
         (custom orders, many anime) will show Plex's episode details from 3 December.</span></label>
       <label><input type="radio" name="nfoMode" value="changed"> <b>Shows with a changed episode order</b>
         <span class="muted">NFO files only for shows you set to another order (Show options or Manual Assign), written
-        automatically when you change it. Every other show looks exactly as Plex makes it.</span></label>
+        automatically when you change it. Every other show looks exactly as Plex makes it.
+        <span class="warn">From 3 December Plex gives ongoing shows TMDB's episode details, and this mode leaves those
+        shows to Plex. A Plex snapshot keeps the episodes you have now, but episodes added later show what TMDB has at
+        that number, which is a different episode where TMDB numbers the show differently. To keep TheTVDB's order
+        for every show, use All shows.</span></span></label>
       <label><input type="radio" name="nfoMode" value="all"> <b>All shows</b>
         <span class="muted">Every show gets NFO files. Where Plex already numbers an episode the same way it's a minimal
         file, so Plex still supplies its title, description, thumbnail and cast; only episodes Plex would mix up get
-        Clyde's details. Also fixes default-order shows that TMDB numbers differently.</span></label>
+        Clyde's details. Also fixes default-order shows that TMDB numbers differently. With a Plex snapshot in the
+        library, shows on their default order keep the snapshot's NFO files (exactly what Plex showed when it was
+        taken) and only episodes or shows added later get Clyde's.</span></label>
     </div>
     <label style="display:block;margin:4px 0 8px"><input type="checkbox" id="plexAgentSwitch">
       Switch my Plex TV library to the NFO agent when NFO files are turned on
@@ -120,6 +127,7 @@
       ? `Writing… ${j.shows_done || 0}/${j.shows_total || 0} shows <span class="muted">${esc(j.current)}</span>`
       : (j.shows_total ? `Done: ${j.shows_done}/${j.shows_total} shows` : '');
     if (j.shows_total) html += ` — ${c.written || 0} written, ${c.unchanged || 0} unchanged, ${c.removed || 0} old removed`
+      + (c.snapshot_kept ? `, ${c.snapshot_kept} Plex snapshot NFO files kept` : '')
       + (c.foreign ? `, ${c.foreign} left alone (not written by Clyde)` : '')
       + (c.skipped_folders ? `, ${c.skipped_folders} shared folder(s) skipped` : '')
       + (c.error ? `, <span class="bad">${c.error} errors</span>` : '');

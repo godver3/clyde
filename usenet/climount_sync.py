@@ -555,7 +555,8 @@ def sync_changes_from_climount(force_full: bool = False) -> dict:
                             from usenet.climount_client import get_climount_client as _get_dc_sync
                             _dc_sync = _get_dc_sync()
                             if _dc_sync and _dc_sync.is_enabled():
-                                _dc_sync.register_cli_ids(_info_hash, _cli_ids_to_register)
+                                # The built-in engine keys debrid jobs by job id, not hash.
+                                _dc_sync.register_cli_ids(entry.get('job_id') or _info_hash, _cli_ids_to_register)
                         except Exception as _reg_err:
                             logger.debug(f'[CMSync] cli_ids registration error for {_info_hash}: {_reg_err}')
 
@@ -579,7 +580,7 @@ def sync_changes_from_climount(force_full: bool = False) -> dict:
                                 from usenet.climount_client import get_climount_client as _get_dc_tags
                                 _dc_tags = _get_dc_tags()
                                 if _dc_tags and _dc_tags.is_enabled():
-                                    _tag_ok = _dc_tags.push_tags(_info_hash, _tags_row[0])
+                                    _tag_ok = _dc_tags.push_tags(entry.get('job_id') or _info_hash, _tags_row[0])
                                     if _tag_ok:
                                         summary['tags_pushed'] = summary.get('tags_pushed', 0) + 1
                                         logger.info(f"[CMSync] Pushed tags '{_tags_row[0]}' for {_info_hash}")
@@ -714,8 +715,15 @@ def push_pending_tags() -> dict:
         from usenet.climount_client import get_climount_client
         from datetime import datetime as _dt
 
+        from usenet import get_mount_client_for
+        from utilities.mount_debrid import engine_holds_debrid
+        from utilities.settings import get_setting as _gs
+        if _gs('File Management', 'file_collection_management', 'Plex') != 'Plex':
+            return summary  # tags are Plex-mode only: every push would fail and log a warning
         client = get_climount_client()
-        if not client or not client.is_enabled():
+        # A debrid-only built-in mount holds the torrents even when no usenet
+        # provider is on: their tags go to it (get_mount_client_for).
+        if not (client and client.is_enabled()) and not engine_holds_debrid(_gs):
             return summary
 
         conn = get_db_connection()
@@ -742,8 +750,12 @@ def push_pending_tags() -> dict:
                     summary['skipped_no_hash'] += 1
                     continue
 
+                row_client = get_mount_client_for(info_hash)
+                if not (row_client and row_client.is_enabled()):
+                    summary['skipped_no_hash'] += 1
+                    continue
                 try:
-                    if client.push_tags(info_hash, row['tags']):
+                    if row_client.push_tags(info_hash, row['tags']):
                         conn.execute(
                             'UPDATE media_items SET tags_pushed_at = ? WHERE id = ?',
                             (_dt.now(), row['id'])

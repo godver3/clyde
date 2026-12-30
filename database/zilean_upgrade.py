@@ -18,11 +18,13 @@ Upgrade types supported:
 """
 
 import functools
+import itertools
 import json
 import logging
 import re
 import threading
-from collections import defaultdict
+import time
+from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime
 from typing import Any, Dict, List, Optional, Tuple
@@ -440,7 +442,98 @@ def _ensure_parsed_info(results: List[Dict]) -> None:
             r['parsed_info'] = parse_torrent_info(r.get('title', ''), size=r.get('size'))
 
 
-def _apply_version_hard_filters(candidates: List[Dict], version_settings: Dict) -> List[Dict]:
+_runtime_cache: Dict[Tuple[str, str], Optional[int]] = {}
+
+
+def _item_runtime(item: Dict) -> Optional[int]:
+    """Runtime in minutes for an item's bitrate check, found the way a normal scrape
+    finds it (scraper/functions/file_processing.get_media_info_for_bitrate): the
+    item's own runtime, else the library's (a movie's row / the show's average
+    episode runtime), else metadata, else TMDB. None when nothing knows it: a guessed runtime
+    would reject good releases at one end, so the bitrate limit is skipped instead.
+    Cached per (type, tmdb_id); the scan clears the cache when it starts.
+    """
+    from scraper.functions.file_processing import _plausible_runtime
+    own = _plausible_runtime(item.get('runtime'))
+    if own:
+        return own
+    is_episode = item.get('type') == 'episode'
+    tmdb_id = str(item.get('tmdb_id') or '')
+    imdb_id = item.get('imdb_id') or ''
+    key = ('episode' if is_episode else 'movie', tmdb_id or imdb_id)
+    if not key[1]:
+        return None
+    if key in _runtime_cache:
+        return _runtime_cache[key]
+    runtime = None
+    try:
+        from database.database_reading import get_movie_runtime, get_episode_runtime
+        if tmdb_id:
+            runtime = _plausible_runtime(get_episode_runtime(tmdb_id) if is_episode else get_movie_runtime(tmdb_id))
+        if runtime is None:
+            from metadata.metadata import get_metadata
+            from scraper.functions.file_processing import tmdb_runtime
+            meta = get_metadata(tmdb_id=tmdb_id or None, imdb_id=imdb_id or None,
+                                item_media_type='tv' if is_episode else 'movie') or {}
+            runtime = (_plausible_runtime(meta.get('runtime'))
+                       or tmdb_runtime(tmdb_id or meta.get('tmdb_id'), 'tv' if is_episode else 'movie'))
+    except Exception as e:
+        logger.debug(f"[UPGRADE_HUB] Runtime lookup failed for '{item.get('title')}': {e}")
+    _runtime_cache[key] = runtime
+    return runtime
+
+
+def _setting_float(version_settings: Dict, key: str, unlimited: float) -> float:
+    """A numeric version setting; blank / None / 'inf' means `unlimited`."""
+    value = version_settings.get(key)
+    if value in (None, ''):
+        return unlimited
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return unlimited
+
+
+def _item_label(title: str, season: Optional[int], episode: Optional[int]) -> str:
+    label = title or ''
+    if season is not None:
+        label += f' S{season}'
+        if episode is not None:
+            label += f'E{episode}'
+    return label
+
+
+# Scoring is pure Python, so more threads don't make it faster. With 100 of them, every
+# other thread also queued behind them for each log line it wrote, and scheduled jobs
+# ran minutes late.
+_SCORING_WORKERS = 2
+_SCORING_BATCH = 200
+_SCORING_PAUSE_SECONDS = 0.05
+
+
+def _run_scoring(jobs, network_workers: int, on_done) -> None:
+    """Run (needs_network, key, fn, args) jobs, a batch at a time with a short pause
+    between batches. Jobs that must ask Zilean themselves get their own, larger pool.
+    Calls on_done(key, future) for each finished job, on the calling thread.
+    """
+    jobs = iter(jobs)
+    with ThreadPoolExecutor(max_workers=_SCORING_WORKERS) as cpu_pool, \
+            ThreadPoolExecutor(max_workers=max(1, network_workers)) as network_pool:
+        while True:
+            batch = list(itertools.islice(jobs, _SCORING_BATCH))
+            if not batch:
+                return
+            futures = {(network_pool if needs_network else cpu_pool).submit(fn, *args): key
+                       for needs_network, key, fn, args in batch}
+            for future in as_completed(futures):
+                on_done(futures[future], future)
+            time.sleep(_SCORING_PAUSE_SECONDS)
+
+
+def _apply_version_hard_filters(candidates: List[Dict], version_settings: Dict,
+                                runtime_minutes: Optional[float] = None,
+                                pack_episodes: Optional[int] = None,
+                                label: str = '') -> List[Dict]:
     """
     Apply hard gates from version settings to upgrade candidates.
 
@@ -450,6 +543,9 @@ def _apply_version_hard_filters(candidates: List[Dict], version_settings: Dict) 
       - filter_out: reject candidates whose title/filename matches any excluded term.
       - filter_in: reject candidates whose title/filename matches none of the
         required terms.
+      - min/max size (per episode for a season pack: size / pack_episodes) and
+        min/max bitrate (from that size and runtime_minutes, when known), the same
+        limits a normal scrape enforces.
 
     preferred_filter_in / preferred_filter_out are *scoring* adjustments, not hard
     gates — they are already handled by rank_result_key() and are not applied here.
@@ -483,12 +579,30 @@ def _apply_version_hard_filters(candidates: List[Dict], version_settings: Dict) 
     filter_out_all = _pats(version_settings.get('filter_out'))
     filter_in_patterns  = [p for p, _ in filter_in_all]
     filter_out_patterns = [p for p, _ in filter_out_all]
+    # Filters scoped to one debrid provider ('debrid:<key>'), as in filter_results.
+    from scraper.functions import provider_filters as _pf
+    _scoped_in = [{'pattern': p, 'source': s} for p, s in filter_in_all if s.startswith('debrid:')]
+    _scoped_out = [{'pattern': p, 'source': s} for p, s in filter_out_all if s.startswith('debrid:')]
+    _adding_keys = set(_pf.adding_provider_keys()) if (_scoped_in or _scoped_out) else set()
+
+    min_size_gb = _setting_float(version_settings, 'min_size_gb', 0.0)
+    max_size_gb = _setting_float(version_settings, 'max_size_gb', float('inf'))
+    min_bitrate = _setting_float(version_settings, 'min_bitrate_mbps', 0.0)
+    max_bitrate = _setting_float(version_settings, 'max_bitrate_mbps', float('inf'))
+    try:
+        runtime = float(runtime_minutes or 0)
+    except (TypeError, ValueError):
+        runtime = 0.0
+    size_limited = min_size_gb > 0 or max_size_gb != float('inf')
+    bitrate_limited = runtime > 0 and (min_bitrate > 0 or max_bitrate != float('inf'))
 
     # Nothing to filter — skip the loop entirely (2160p/<= is the most permissive combination)
-    if not filter_in_patterns and not filter_out_patterns and max_resolution == '2160p' and resolution_wanted == '<=':
+    if (not filter_in_patterns and not filter_out_patterns and max_resolution == '2160p'
+            and resolution_wanted == '<=' and not size_limited and not bitrate_limited):
         return candidates
 
     kept = []
+    dropped: Counter = Counter()  # reason -> releases; logged once, not per release
     for r in candidates:
         title_str    = r.get('title', '') or ''
         filename_str = (r.get('additional_metadata') or {}).get('filename') or title_str
@@ -499,10 +613,7 @@ def _apply_version_hard_filters(candidates: List[Dict], version_settings: Dict) 
         # 1. Resolution ceiling
         detected_res = (r.get('parsed_info') or {}).get('resolution', 'Unknown')
         if not resolution_filter(detected_res, max_resolution, resolution_wanted):
-            logger.debug(
-                f"[UPGRADE_HUB] Hard filter: resolution '{detected_res}' rejected "
-                f"(want {resolution_wanted} {max_resolution}) for '{title_str}'"
-            )
+            dropped[f"resolution {detected_res}"] += 1
             continue
 
         # 2. filter_out — hard reject on raw title/filename (pre-normalization)
@@ -510,9 +621,7 @@ def _apply_version_hard_filters(candidates: List[Dict], version_settings: Dict) 
             rejected = False
             for pattern in filter_out_patterns:
                 if smart_search(pattern, title_str) or smart_search(pattern, filename_str):
-                    logger.debug(
-                        f"[UPGRADE_HUB] Hard filter: filter_out '{pattern}' matched '{title_str}'"
-                    )
+                    dropped[f"filter_out '{pattern}'"] += 1
                     rejected = True
                     break
             if rejected:
@@ -527,13 +636,46 @@ def _apply_version_hard_filters(candidates: List[Dict], version_settings: Dict) 
                 for p in filter_in_patterns
             )
             if not matched:
-                logger.debug(
-                    f"[UPGRADE_HUB] Hard filter: no filter_in pattern matched '{title_str}'"
-                )
+                dropped['no filter_in match'] += 1
                 continue
+
+        # 4. Size and bitrate limits (per episode for a season pack)
+        if size_limited or bitrate_limited:
+            try:
+                item_size = float(r.get('size') or 0)
+            except (TypeError, ValueError):
+                item_size = 0.0
+            if pack_episodes and pack_episodes > 1:
+                item_size /= pack_episodes
+            if size_limited and not (min_size_gb <= item_size <= max_size_gb):
+                dropped['size'] += 1
+                continue
+            if bitrate_limited and item_size > 0:
+                from scraper.functions.file_processing import calculate_bitrate
+                mbps = calculate_bitrate(item_size, runtime) / 1000  # returns kbps, as in filter_results
+                if not (min_bitrate <= mbps <= max_bitrate):
+                    dropped['bitrate'] += 1
+                    continue
+
+        # 5. Provider-scoped filters: block those providers for this release; drop it
+        # only when every provider that takes new releases is blocked.
+        if (_scoped_in or _scoped_out) and not is_nzb:
+            _blocked = _pf.blocked_providers(
+                _scoped_in, _scoped_out,
+                lambda pat: smart_search(pat, title_str) or smart_search(pat, filename_str))
+            if _blocked:
+                if _adding_keys and _adding_keys <= _blocked:
+                    dropped['provider filters'] += 1
+                    continue
+                r['blocked_providers'] = sorted(_blocked)
 
         kept.append(r)
 
+    if dropped:
+        logger.debug(
+            f"[UPGRADE_HUB] Hard filters dropped {sum(dropped.values())} of {len(candidates)} "
+            f"release(s) for '{label}': " + ', '.join(f'{k} x{n}' for k, n in dropped.most_common())
+        )
     return kept
 
 
@@ -623,6 +765,8 @@ def _score_results_with_current(
     version_settings: Dict,
     size_bytes: float = 0,
     genres_raw: str = '',
+    runtime_minutes: Optional[float] = None,
+    pack_episodes: Optional[int] = None,
 ) -> Tuple[float, List[Tuple[float, Dict]]]:
     """
     Score the current file AND all candidates in a single pool using the same
@@ -638,11 +782,13 @@ def _score_results_with_current(
     # Parse candidates first so resolution is available for hard filters.
     _ensure_parsed_info(list(candidates))
 
-    # Apply hard version filters before scoring: max_resolution, filter_in, filter_out.
+    # Apply hard version filters before scoring: resolution, filter_in/out, size, bitrate.
     # The current file is not a candidate so it is never filtered out.
     # preferred_filter_in / preferred_filter_out are scoring adjustments handled by
     # rank_result_key() and are intentionally not hard gates.
-    candidates = _apply_version_hard_filters(list(candidates), version_settings)
+    candidates = _apply_version_hard_filters(list(candidates), version_settings,
+                                             runtime_minutes=runtime_minutes, pack_episodes=pack_episodes,
+                                             label=_item_label(title, season, episode))
 
     # Reject candidates that are the same release as the current file.
     # Normalize by lowercasing and stripping non-alphanumeric chars so that
@@ -663,15 +809,13 @@ def _score_results_with_current(
 
     _ensure_parsed_info(pool)  # no-op for candidates already parsed above
 
-    # Scraper priorities (both global scraper_priority and per-version version_scraper_priority)
-    # exist to prefer certain sources when picking NEW downloads.  They must not influence
-    # upgrade quality comparisons — every Zilean result would otherwise get a fixed +1000
-    # (or whatever the configured priority is) making the current file always look worse
-    # by a constant offset regardless of actual quality difference.
+    # Per-version scraper priorities exist to prefer certain sources when picking NEW
+    # downloads.  They must not influence upgrade quality comparisons — every Zilean
+    # result would otherwise get a fixed +1000 (or whatever the configured priority is)
+    # making the current file always look worse by a constant offset regardless of
+    # actual quality difference.
     vs_no_priority = dict(version_settings)
     vs_no_priority['enable_scraper_priorities'] = False
-    for r in pool:
-        r['scraper_priority'] = 0
 
     scored = _score_results(pool, title, year, season, episode, content_type, is_multi, vs_no_priority)
 
@@ -1062,6 +1206,7 @@ def _scan_movie(item: Dict, zilean_instance: str, zilean_settings: Dict,
         item['title'], item.get('year'), None, None, 'movie', False, vs,
         size_bytes=_item_size_gb(item),
         genres_raw=item.get('genres') or '',
+        runtime_minutes=_item_runtime(item),
     )
     if not candidate_scored:
         return None
@@ -1096,6 +1241,7 @@ def _scan_movie(item: Dict, zilean_instance: str, zilean_settings: Dict,
         'current_size_gb': current_size_gb,
         'new_title': best_result.get('title', ''), 'new_size_gb': best_result.get('size', 0),
         'new_magnet': best_result.get('magnet', ''),
+        'new_blocked_providers': best_result.get('blocked_providers') or [],
         '_alts': qualifying,
         '_phalanx_only': phalanx_only,
     }
@@ -1138,6 +1284,7 @@ def _scan_episode(item: Dict, zilean_instance: str, zilean_settings: Dict,
         item['title'], item.get('year'), season, episode, 'episode', False, vs,
         size_bytes=_item_size_gb(item),
         genres_raw=item.get('genres') or '',
+        runtime_minutes=_item_runtime(item),
     )
     if not candidate_scored:
         return None
@@ -1149,6 +1296,10 @@ def _scan_episode(item: Dict, zilean_instance: str, zilean_settings: Dict,
         if (r.get('parsed_info') or {}).get('episodes')
         and episode in (r.get('parsed_info') or {}).get('episodes', [])
     ]
+    if not candidate_scored:
+        return None
+    from scraper.functions.episode_order_mapping import drop_other_episodes
+    candidate_scored = drop_other_episodes(candidate_scored, item.get('imdb_id'), season, episode)
     if not candidate_scored:
         return None
     # Filter www-spam and not-wanted
@@ -1183,6 +1334,7 @@ def _scan_episode(item: Dict, zilean_instance: str, zilean_settings: Dict,
         'current_size_gb': current_size_gb,
         'new_title': best_result.get('title', ''), 'new_size_gb': best_result.get('size', 0),
         'new_magnet': best_result.get('magnet', ''),
+        'new_blocked_providers': best_result.get('blocked_providers') or [],
         '_alts': qualifying,
         '_phalanx_only': phalanx_only,
     }
@@ -1239,11 +1391,17 @@ def _scan_season_pack(imdb_id: str, season_num: int, season_eps: List[Dict],
         season_num, None, 'episode', True, vs,
         size_bytes=_item_size_gb(sample),
         genres_raw=sample.get('genres') or '',
+        runtime_minutes=_item_runtime(sample),
+        pack_episodes=total_in_db,
     )
     if not scored_candidates:
         return None
     scored_candidates = [(s, r) for s, r in scored_candidates
                          if _is_single_season_pack(r.get('title', ''), season_num)]
+    from scraper.functions.episode_order_mapping import drop_other_episodes
+    scored_candidates = drop_other_episodes(scored_candidates, imdb_id, season_num, None)
+    if not scored_candidates:
+        return None
     if not scored_candidates:
         return None
     # Filter www-spam and not-wanted
@@ -1270,6 +1428,7 @@ def _scan_season_pack(imdb_id: str, season_num: int, season_eps: List[Dict],
         'current_protocol': 'nzb' if str(sample.get('filled_by_torrent_id') or '').startswith('nzb:') else 'torrent',
         'new_title': best_result.get('title', ''), 'new_size_gb': best_result.get('size', 0),
         'new_magnet': best_result.get('magnet', ''),
+        'new_blocked_providers': best_result.get('blocked_providers') or [],
         '_alts': scored_candidates[:3],
         '_phalanx_only': phalanx_only,
         'current_files': sorted([
@@ -1388,7 +1547,8 @@ def scan_for_upgrades(max_workers: int = 20, scan_limit: Optional[int] = None,
                    'season_number', 'episode_number', 'version',
                    'current_score', 'filled_by_file', 'location_on_disk', 'location_basename',
                    'state', 'genres', 'size', 'filled_by_torrent_id', 'release_date',
-                   'original_scraped_torrent_title', 'filled_by_title']
+                   'original_scraped_torrent_title', 'filled_by_title', 'runtime', 'tmdb_id']
+        _runtime_cache.clear()  # runtimes can appear after a premiere; look again each scan
         all_collected = [
             dict(row) for row in get_all_media_items(state='Collected', columns=columns)
             if row['imdb_id']
@@ -1652,9 +1812,8 @@ def scan_for_upgrades(max_workers: int = 20, scan_limit: Optional[int] = None,
             _scan_progress.update({'phase': 'scoring', 'done': 0, 'total': ep_pack_total})
             logger.info(f"[UPGRADE_HUB] Scoring {len(episodes)} episodes, "
                         f"{len(unique_seasons)} packs (CPU-only)…")
-            cpu_workers = min(100, ep_pack_total)
-            cpu_futures: Dict = {}
-            with ThreadPoolExecutor(max_workers=cpu_workers) as cpu_pool:
+
+            def _scoring_jobs():
                 for ep in episodes:
                     season = ep.get('season_number')
                     episode_num = ep.get('episode_number')
@@ -1665,10 +1824,9 @@ def scan_for_upgrades(max_workers: int = 20, scan_limit: Optional[int] = None,
                         pf = _filter_rest_cache_for_episode(rest_season_cache, ep['imdb_id'], season, episode_num)
                     else:
                         pf = None
-                    f = cpu_pool.submit(_scan_episode, ep, zilean_instance, zilean_settings,
-                                        threshold, default_version, None, pf, after_date,
-                                        _not_wanted_hashes)
-                    cpu_futures[f] = ('episode', ep)
+                    yield pf is None, ('episode', ep), _scan_episode, (
+                        ep, zilean_instance, zilean_settings, threshold, default_version,
+                        None, pf, after_date, _not_wanted_hashes)
 
                 for (imdb_id, season_num), eps in unique_seasons:
                     if show_prefetch is not None:
@@ -1678,29 +1836,29 @@ def scan_for_upgrades(max_workers: int = 20, scan_limit: Optional[int] = None,
                         pf = rest_season_cache.get((imdb_id, season_num))
                     else:
                         pf = None
-                    f = cpu_pool.submit(_scan_season_pack, imdb_id, season_num, eps,
-                                        zilean_instance, zilean_settings,
-                                        pack_threshold, default_version, None, pf, after_date,
-                                        _not_wanted_hashes)
-                    cpu_futures[f] = ('pack', (imdb_id, season_num))
+                    yield pf is None, ('pack', (imdb_id, season_num)), _scan_season_pack, (
+                        imdb_id, season_num, eps, zilean_instance, zilean_settings,
+                        pack_threshold, default_version, None, pf, after_date, _not_wanted_hashes)
 
-                for future in as_completed(cpu_futures):
-                    ftype, item = cpu_futures[future]
-                    try:
-                        r = future.result()
-                        if r:
-                            if ftype == 'pack':
-                                pack_candidates.append(r)
-                            else:
-                                upgrade_candidates.append(r)
-                    except Exception as e:
-                        if ftype == 'episode':
-                            errors.append(f"Ep '{item.get('title')}' S{item.get('season_number')}E{item.get('episode_number')}: {e}")
+            def _scoring_done(key, future):
+                ftype, item = key
+                try:
+                    r = future.result()
+                    if r:
+                        if ftype == 'pack':
+                            pack_candidates.append(r)
                         else:
-                            errors.append(f"Pack {item}: {e}")
-                    with _state_lock:
-                        _scan_progress['done'] = _scan_progress.get('done', 0) + 1
-                        _scan_progress['errors'] = len(errors)
+                            upgrade_candidates.append(r)
+                except Exception as e:
+                    if ftype == 'episode':
+                        errors.append(f"Ep '{item.get('title')}' S{item.get('season_number')}E{item.get('episode_number')}: {e}")
+                    else:
+                        errors.append(f"Pack {item}: {e}")
+                with _state_lock:
+                    _scan_progress['done'] = _scan_progress.get('done', 0) + 1
+                    _scan_progress['errors'] = len(errors)
+
+            _run_scoring(_scoring_jobs(), max_workers, _scoring_done)
 
         # ── Phase B: Scan movies (REST calls, I/O-bound) ──────────────────────
         # Separate phase so the ETA reflects only movie REST call speed.
@@ -1874,6 +2032,7 @@ def scan_for_upgrades(max_workers: int = 20, scan_limit: Optional[int] = None,
                 c['new_title']       = chosen_result.get('title', '')
                 c['new_size_gb']     = chosen_result.get('size', 0)
                 c['new_magnet']      = chosen_result.get('magnet', '')
+                c['new_blocked_providers'] = chosen_result.get('blocked_providers') or []
                 c['new_ingested_at'] = chosen_result.get('ingested_at', '')
                 c['new_info_hash']   = chosen_result.get('info_hash', '')
                 if c.get('found_by') == 'scrapers':

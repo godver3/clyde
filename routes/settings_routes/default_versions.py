@@ -1,5 +1,10 @@
 """Built-in default version profiles (data only)."""
 
+# Blocks 3D releases (3D.FULL-SBS, HSBS, Half-OU, MVC, AI3D...) but not films with
+# "3D" in the title (Texas Chainsaw 3D, Step Up 3D) or groups like 3DMAGiC.
+# Checked against 26k real release names: only 3D releases matched.
+THREE_D_FILTER = r'\b(?:3D[ ._-]*(?:H?SBS|H?OU|TAB|FULL|HALF|BluRay|BDRip|WEB|MVC|\d{3,4}p)|H-?SBS|Half[ ._-]?(?:SBS|OU)|Full[ ._-]?(?:SBS|OU)|AI3D|MVC)\b'
+
 # --- BEGIN Hardcoded Default Versions ---
 HARDCODED_DEFAULT_VERSIONS = {
   "versions": {
@@ -10,12 +15,12 @@ HARDCODED_DEFAULT_VERSIONS = {
         "REMUX|Remux"
       ],
       "filter_out": [
+        THREE_D_FILTER,
         "\\b(Fre|Ger|Ita|Spa|Cze|Hun|Pol|Rus|Ukr|MULTI)\\b",
         "\\b(SDR)\\b",
         "\\b(BEN.THE.MEN)\\b",
         "\\b(ESP|Esp|LATINO)\\b",
         "\\b(RGzsRutracker)\\b",
-        "\\b(3D)\\b",
         "www"
       ],
       "hdr_weight": "3",
@@ -72,6 +77,7 @@ HARDCODED_DEFAULT_VERSIONS = {
         "REMUX|Remux"
       ],
       "filter_out": [
+        THREE_D_FILTER,
         "\\b(HONE|MP4|SDR|Rus|Russian|BenTheMen|Ben.The.Men)\\b",
         "\\b(x265|HEVC|h265)\\b",
         "RGzsRutracker",
@@ -127,7 +133,8 @@ HARDCODED_DEFAULT_VERSIONS = {
         "WEB|Web"
       ],
       "filter_out": [
-        "\\b(x265|HEVC|MP4|mp4|HDR|H265|h256|3D|10bit)\\b",
+        THREE_D_FILTER,
+        "\\b(x265|HEVC|MP4|mp4|HDR|H265|h256|10bit)\\b",
         "RGzsRutracker",
         "www.Torrenting.com"
       ],
@@ -205,7 +212,8 @@ HARDCODED_DEFAULT_VERSIONS = {
         "WEB|Web"
       ],
       "filter_out": [
-        "\\b(MP4|mp4|3D|SDR)\\b",
+        THREE_D_FILTER,
+        "\\b(MP4|mp4|SDR)\\b",
         "www",
         "RGzsRutracker",
         "www.Torrenting.com"
@@ -304,6 +312,7 @@ HARDCODED_DEFAULT_VERSIONS = {
         "1080p.BluRay|1080p.bluray"
       ],
       "filter_out": [
+        THREE_D_FILTER,
         "x265",
         "h265",
         "hevc",
@@ -327,7 +336,8 @@ HARDCODED_DEFAULT_VERSIONS = {
       "enable_hdr": True,
       "filter_in": [],
       "filter_out": [
-        "\\b(MP4|mp4|3D|SDR)\\b",
+        THREE_D_FILTER,
+        "\\b(MP4|mp4|SDR)\\b",
         "www",
         "RGzsRutracker",
         "www.Torrenting.com"
@@ -472,7 +482,8 @@ HARDCODED_DEFAULT_VERSIONS = {
       "enable_hdr": False,
       "filter_in": [],
       "filter_out": [
-        "\\b(x265|HEVC|MP4|mp4|HDR|H265|h256|3D|10bit)\\b",
+        THREE_D_FILTER,
+        "\\b(x265|HEVC|MP4|mp4|HDR|H265|h256|10bit)\\b",
         "RGzsRutracker"
       ],
       "hdr_weight": "3",

@@ -495,3 +495,55 @@ class TestScraperManagerStamping(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class TestGrabDecision(_DbCase):
+    """Each grab keeps why its release won: score parts, runners-up, rejects."""
+
+    def ranked(self, *titles):
+        return [self.result(t, score_breakdown={'total_score': 100 - i, 'resolution_score': 5, 'hdr_score': 0,
+                                                'preferred_filter_in_breakdown': {'FLUX': 500} if i == 0 else {}})
+                for i, t in enumerate(titles)]
+
+    def test_scrape_note_is_kept_with_the_grab(self):
+        self.set_item(1, 'Adding')
+        kept = self.ranked('A', 'B', 'C')
+        rejected = [{'title': 'X', 'filter_reason': 'Resolution mismatch'}, {'title': 'Y', 'filter_reason': 'trash'}]
+        sg.note_scrape(1, kept, rejected)
+        sg.record_grab({'id': 1, 'type': 'movie'}, kept[0])
+        [grab] = sg.get_item_grabs(1)
+        d = grab['decision']
+        self.assertEqual(d['score_parts']['total_score'], 100)
+        self.assertEqual(d['score_parts']['resolution_score'], 5)
+        self.assertNotIn('hdr_score', d['score_parts'])                  # zero parts are left out
+        self.assertEqual(d['score_parts']['preferred_filter_in_breakdown'], {'FLUX': 500})
+        self.assertEqual(d['winner_rank'], 1)
+        self.assertEqual([r['title'] for r in d['runners_up']], ['B', 'C'])
+        self.assertEqual(d['rejected'], [{'title': 'X', 'reason': 'Resolution mismatch'},
+                                         {'title': 'Y', 'reason': 'trash'}])
+        self.assertEqual((d['considered'], d['rejected_total']), (5, 2))
+
+    def test_runners_up_are_relative_to_the_release_actually_grabbed(self):
+        # Adding skipped A (say, not cached) and took B
+        self.set_item(2, 'Adding')
+        kept = self.ranked('A', 'B', 'C')
+        sg.note_scrape(2, kept, [])
+        sg.record_grab({'id': 2, 'type': 'movie'}, kept[1])
+        d = sg.get_item_grabs(2)[0]['decision']
+        self.assertEqual(d['winner_rank'], 2)
+        self.assertEqual([r['title'] for r in d['runners_up']], ['A', 'C'])
+
+    def test_note_is_used_once(self):
+        self.set_item(3, 'Adding')
+        kept = self.ranked('A', 'B')
+        sg.note_scrape(3, kept, [{'title': 'X', 'filter_reason': 'r'}])
+        sg.record_grab({'id': 3, 'type': 'movie'}, kept[0])
+        sg.record_grab({'id': 3, 'type': 'movie', 'scrape_results': kept}, kept[1], trigger='upgrade')
+        d = sg.get_item_grabs(3)[0]['decision']
+        self.assertNotIn('rejected', d)
+        self.assertEqual([r['title'] for r in d['runners_up']], ['A'])  # from the item's own results
+
+    def test_grab_without_scores_or_note_has_no_decision(self):
+        self.set_item(4, 'Adding')
+        sg.record_grab({'id': 4, 'type': 'movie'}, {'title': 'Manual'}, trigger='manual')
+        self.assertIsNone(sg.get_item_grabs(4)[0]['decision'])

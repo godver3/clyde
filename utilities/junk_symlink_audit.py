@@ -25,12 +25,12 @@ from datetime import datetime
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 from debrid.common.utils import is_unwanted_file
+from utilities.release_fields import CLEAR_RELEASE_SQL
 
 VIDEO_EXTENSIONS = {
     ".mkv", ".mp4", ".avi", ".mov", ".wmv", ".m4v", ".ts", ".webm", ".mpg", ".mpeg", ".m2ts"
 }
 RELATIVE_JUNK_RATIO = 0.05
-RESET_COLLECTION_STATE_SQL = "collected_at = NULL, original_collected_at = NULL"
 
 # Below this size, always treat as junk (trailers/scams) regardless of show age.
 TINY_JUNK_BYTES = 100 * 1024 * 1024
@@ -357,18 +357,7 @@ def reset_item_to_wanted(conn: sqlite3.Connection, item_id: int, original_scrape
                ghostlisted = 0,
                sleep_cycles = 0,
                wake_count = 0,
-               location_on_disk = NULL,
-               original_path_for_symlink = NULL,
-               filled_by_file = NULL,
-               filled_by_title = NULL,
-               filled_by_magnet = NULL,
-               filled_by_torrent_id = NULL,
-               debrid_folder_name = NULL,
-               scrape_results = NULL,
-               nzb_segment_id = NULL,
-               real_debrid_original_title = NULL,
-               location_basename = NULL,
-               {RESET_COLLECTION_STATE_SQL},
+               {CLEAR_RELEASE_SQL},
                rescrape_original_torrent_title = original_scraped_torrent_title,
                original_scraped_torrent_title = NULL,
                upgrading_from = NULL,
@@ -380,6 +369,8 @@ def reset_item_to_wanted(conn: sqlite3.Connection, item_id: int, original_scrape
         """,
         (version, datetime.now(), item_id),
     )
+    from database.state_history import set_reason  # lazy: this module avoids the database package
+    set_reason(conn, item_id, 'Wanted', 'junk symlink audit: rescrape')
 
 
 def build_junk_symlink_plan(

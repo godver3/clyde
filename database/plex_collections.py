@@ -1,10 +1,13 @@
 """
-Plex Collection Sync — mirrors content source list order into Plex collections.
+Plex Collection Sync — builds Plex collections from content sources.
 
-Supports MDBList, Trakt Lists, and Adaptive List sources.
-Collections are kept in sync with the source list: items added/removed/reordered
-to match the desired sort order. Mixed lists (movies + shows) produce separate
-collections with auto-suffixed names.
+Supports every content source type whose settings schema has a plex_collection
+block (see utilities/settings_schema/content_source_plex_collection.py).
+By default a collection mirrors the source: items added/removed/reordered to
+match the desired sort order. Watchlists and requests (KEEP_TYPES) instead
+keep every item the source collected until it leaves the library, since
+their items drop off once collected or once a request is deleted. Mixed sources (movies + shows)
+produce separate collections with auto-suffixed names.
 
 State is persisted to /user/config/plex_collection_state.json for efficient
 incremental syncs — only changed items are processed on subsequent runs.
@@ -502,33 +505,6 @@ def _apply_sort(items: list, sort_option: str, sort_how: str, trakt_metadata: di
 
 # ── Trakt metadata fetchers ───────────────────────────────────────────────────
 
-def _fetch_trakt_list_updated_at(trakt_lists_url: str) -> Optional[str]:
-    """
-    Lightweight GET /users/{user}/lists/{id} to check updated_at.
-    Returns ISO timestamp string or None on failure.
-    """
-    try:
-        from content_checkers.trakt import (
-            get_trakt_headers, parse_trakt_list_url,
-            clean_username_for_api, TRAKT_API_URL
-        )
-        list_info = parse_trakt_list_url(trakt_lists_url)
-        if not list_info:
-            return None
-        username = clean_username_for_api(list_info['username'])
-        list_id = list_info['list_id']
-        headers = get_trakt_headers()
-        resp = requests.get(
-            f"{TRAKT_API_URL}/users/{username}/lists/{list_id}",
-            headers=headers, timeout=30
-        )
-        if resp.status_code == 200:
-            return resp.json().get('updated_at')
-    except Exception as e:
-        logger.warning(f"[PlexCollections] Trakt updated_at check failed: {e}")
-    return None
-
-
 def _fetch_trakt_list_sorted(trakt_lists_url: str, sort_by: str, sort_how: str, media_type: str = 'All') -> list:
     """
     Fetch Trakt list items sorted server-side via URL path params.
@@ -606,17 +582,108 @@ def _fetch_trakt_list_sorted(trakt_lists_url: str, sort_by: str, sort_how: str, 
         return []
 
 
+# ── Source type support ───────────────────────────────────────────────────────
+
+def _source_type_schema(source_type: str) -> dict:
+    try:
+        from utilities.settings_schema.content_sources import SECTIONS
+        type_schema = SECTIONS['Content Sources']['schema'].get(source_type, {})
+        block = type_schema.get('plex_collection')
+        return block.get('schema', {}) if isinstance(block, dict) else {}
+    except Exception:
+        return {}
+
+
+def source_type_supports_collection(source_type: str) -> bool:
+    """True when this content source type offers the Plex Collection setting."""
+    return bool(_source_type_schema(source_type))
+
+
+def keep_when_removed(source_data: dict) -> bool:
+    """Whether collected items stay in the collection after leaving the source.
+
+    True for watchlists and requests, which drop items once collected (Remove
+    when collected) or once a request is deleted; lists are mirrored.
+    """
+    from utilities.settings_schema.content_source_plex_collection import KEEP_TYPES
+    return source_data.get('type', '') in KEEP_TYPES
+
+
+# ── Per-friend collections ────────────────────────────────────────────────────
+# A per-friend collection is synced under its own id, "<source id>#friend:<name>",
+# so it keeps its own state, ratingkeys and fingerprint.
+
+_FRIEND_SEP = '#friend:'
+
+
+def friend_source_id(source_id: str, friend: str) -> str:
+    return f"{source_id}{_FRIEND_SEP}{friend}"
+
+
+def _split_source_id(source_id: str) -> tuple:
+    """(owner source id, friend name or None)."""
+    owner, sep, friend = source_id.partition(_FRIEND_SEP)
+    return owner, (friend if sep else None)
+
+
+def _own_row(row, source_id: str) -> bool:
+    """Whether a media_items row was added by this source (by this friend, for a friend's collection)."""
+    owner, friend = _split_source_id(source_id)
+    if row['content_source'] != owner:
+        return False
+    return friend is None or (row['content_source_detail'] or '').casefold() == friend.casefold()
+
+
 # ── Fingerprint ───────────────────────────────────────────────────────────────
 
-def _compute_fingerprint(source_id: str, ordered_imdb_ids: list = None) -> str:
-    """Hash of ordered imdb_ids. Uses live list when provided, else DB fallback."""
+def _collected_member_keys(source_id: str, ordered_pairs: list = None, keep: bool = False) -> list:
+    """Sorted keys of the collected items that belong in the collection.
+
+    A list item counts once it is collected (shows count once, whatever
+    episodes are collected); with keep on, so does every collected item this
+    source added. Part of the fingerprint, so a source whose list did not
+    change still re-syncs when one of its items finishes collecting or
+    leaves the library.
+    """
+    list_imdb = {p[0] for p in (ordered_pairs or []) if p[0]}
+    list_tmdb = {str(p[1]) for p in (ordered_pairs or []) if p[1]}
+    if not list_imdb and not list_tmdb and not keep:
+        return []
+    conn = get_db_connection()
+    try:
+        rows = conn.execute(
+            """SELECT DISTINCT type, imdb_id, tmdb_id, ms_item_id, content_source, content_source_detail
+               FROM media_items
+               WHERE state IN ('Collected', 'Upgrading') AND ms_item_id IS NOT NULL"""
+        ).fetchall()
+    finally:
+        conn.close()
+    keys = set()
+    for r in rows:
+        imdb = r['imdb_id']
+        tmdb = str(r['tmdb_id']) if r['tmdb_id'] else None
+        in_list = (imdb and imdb in list_imdb) or (tmdb and tmdb in list_tmdb)
+        if not in_list and not (keep and _own_row(r, source_id)):
+            continue
+        if r['type'] == 'episode':
+            keys.add(f"show:{imdb or tmdb}")
+        else:
+            keys.add(f"item:{r['ms_item_id']}")
+    return sorted(keys)
+
+
+def _compute_fingerprint(source_id: str, ordered_imdb_ids: list = None, member_keys: list = None) -> str:
+    """Hash of ordered imdb_ids plus the collected members. Uses live list when provided, else DB fallback."""
     if ordered_imdb_ids is not None:
-        return hashlib.md5(','.join(ordered_imdb_ids).encode()).hexdigest()
+        raw = ','.join(ordered_imdb_ids)
+        if member_keys is not None:
+            raw += '|' + ','.join(member_keys)
+        return hashlib.md5(raw.encode()).hexdigest()
     conn = get_db_connection()
     try:
         rows = conn.execute(
             """SELECT imdb_id FROM media_items
-               WHERE content_source = ? AND state = 'Collected' AND imdb_id IS NOT NULL
+               WHERE content_source = ? AND state IN ('Collected', 'Upgrading') AND imdb_id IS NOT NULL
                ORDER BY source_position ASC NULLS LAST, id ASC""",
             (source_id,)
         ).fetchall()
@@ -698,6 +765,7 @@ def sync_collection_for_source(source_id: str, source_data: dict, ordered_imdb_i
     sort_how = coll_cfg.get('sort_how', 'asc')
     source_type = source_data.get('type', '')
     trakt_lists_url = source_data.get('trakt_lists', '') if source_type == 'Trakt Lists' else ''
+    keep = keep_when_removed(source_data)
 
     try:
         plex_url, plex_token = _get_plex_credentials()
@@ -738,7 +806,7 @@ def sync_collection_for_source(source_id: str, source_data: dict, ordered_imdb_i
                       title, year, release_date, collected_at, runtime,
                       MAX(collected_at) as collected_at
                FROM media_items
-               WHERE state = 'Collected' AND ms_item_id IS NOT NULL
+               WHERE state IN ('Collected', 'Upgrading') AND ms_item_id IS NOT NULL
                GROUP BY imdb_id, tmdb_id, ms_item_id, type""",
         ).fetchall()
     finally:
@@ -776,29 +844,39 @@ def sync_collection_for_source(source_id: str, source_data: dict, ordered_imdb_i
     elif ordered_imdb_ids:
         items_all = [by_imdb[imdb] for imdb in ordered_imdb_ids if imdb in by_imdb]
     else:
-        # No ordering info provided — query items for this specific source from DB
+        items_all = None
+    kept_extra = []
+
+    if items_all is None or keep:
+        # No ordering info provided, or a watchlist/request source — collected items
+        # this source added, newest first, after whatever the list matched.
         conn2 = get_db_connection()
         try:
             source_rows = conn2.execute(
                 """SELECT DISTINCT imdb_id, tmdb_id, ms_item_id, type,
                           title, year, release_date, collected_at, runtime,
+                          content_source, content_source_detail,
                           MAX(collected_at) as collected_at
                    FROM media_items
-                   WHERE state = 'Collected' AND ms_item_id IS NOT NULL
+                   WHERE state IN ('Collected', 'Upgrading') AND ms_item_id IS NOT NULL
                      AND content_source = ?
                    GROUP BY imdb_id, tmdb_id, ms_item_id, type
                    ORDER BY collected_at DESC""",
-                (source_id,)
+                (_split_source_id(source_id)[0],)
             ).fetchall()
+            source_rows = [r for r in source_rows if _own_row(r, source_id)]
         finally:
             conn2.close()
-        items_all = []
-        seen_ms2 = set()
+        listed = items_all or []
+        seen_ms2 = {i.get('ms_item_id') for i in listed}
         for r in source_rows:
             ms = r['ms_item_id']
             if ms and ms not in seen_ms2:
                 seen_ms2.add(ms)
-                items_all.append(dict(r))
+                kept_extra.append(dict(r))
+        items_all = listed + kept_extra
+        if keep:
+            logger.info(f"[PlexCollections] {source_id}: watchlist/request source, {len(kept_extra)} collected item(s) kept beyond the current list")
 
     # ── For Trakt: re-fetch with server-side sort when sort ≠ default ─────────
     # Trakt API supports sort_by/sort_how as URL path params, handled server-side.
@@ -817,6 +895,8 @@ def sync_collection_for_source(source_id: str, source_data: dict, ordered_imdb_i
                     if ms and ms not in seen_ms:
                         seen_ms.add(ms)
                         items_all.append(item)
+            # Items kept after leaving the list go after the sorted list
+            items_all.extend(i for i in kept_extra if i.get('ms_item_id') not in seen_ms)
 
     # ── Apply client-side sort (non-Trakt sources, or Trakt with default sort) ─
     type_counts = {}
@@ -940,6 +1020,15 @@ def sync_collection_for_source(source_id: str, source_data: dict, ordered_imdb_i
     # Persist sort settings now so check_and_sync_if_needed sees them even if sync fails partway
     _update_source_state(source_id, {'sort_option': sort_option, 'sort_how': sort_how})
 
+    private_label = source_data.get('_private_label')
+
+    def _ensure_private_label(section_key, rk):
+        """A friend's collection is labelled before anything goes in: other friends'
+        restrictions hide that label, so an unlabelled one would be visible to all."""
+        if private_label and rk:
+            from database.plex_clyde_recommends import ensure_label
+            ensure_label(plex_url, plex_token, section_key, rk, private_label)
+
     def _sync_items_to_section(items, section_key, coll_name, lib_type, label):
         """Sync a list of collected items into a named collection in one Plex library section."""
         nonlocal movie_rk, show_rk
@@ -954,6 +1043,7 @@ def sync_collection_for_source(source_id: str, source_data: dict, ordered_imdb_i
         try:
             rk = _get_or_create_collection(plex_url, plex_token, section_key, coll_name, lib_type, sort_prefix) if not rk else rk
             _save_ratingkey_for_section(source_id, section_key, lib_type, rk)
+            _ensure_private_label(section_key, rk)
             # Keep legacy field in sync with first section for poster code below
             if lib_type == 'movie' and not movie_rk:
                 movie_rk = rk
@@ -982,6 +1072,7 @@ def sync_collection_for_source(source_id: str, source_data: dict, ordered_imdb_i
                     logger.info(f"[PlexCollections] {label} collection {rk} not found in section {section_key}, recreating")
                     rk = _create_collection(plex_url, plex_token, section_key, coll_name, lib_type, sort_prefix)
                     _save_ratingkey_for_section(source_id, section_key, lib_type, rk)
+                    _ensure_private_label(section_key, rk)
                     current_list = []
             current = set(current_list)
             to_add    = [k for k in desired if k not in current]
@@ -1172,7 +1263,8 @@ def sync_collection_for_source(source_id: str, source_data: dict, ordered_imdb_i
             logger.error(f"[PlexCollections] Poster generation failed for {source_id}: {e}", exc_info=True)
 
     # ── Persist state ─────────────────────────────────────────────────────────
-    new_fp = _compute_fingerprint(source_id, ordered_imdb_ids)
+    new_fp = _compute_fingerprint(source_id, ordered_imdb_ids,
+                                  _collected_member_keys(source_id, ordered_pairs, keep))
     _save_sync_state(source_id, movie_rk, show_rk, new_fp, sort_option)
 
     # Update state file with ordered_pairs + sort settings + timestamps
@@ -1185,10 +1277,6 @@ def sync_collection_for_source(source_id: str, source_data: dict, ordered_imdb_i
     }
     if ordered_pairs:
         state_update['ordered_pairs'] = [[p[0], p[1]] for p in ordered_pairs]
-    if source_type == 'Trakt Lists' and trakt_lists_url:
-        updated_at = _fetch_trakt_list_updated_at(trakt_lists_url)
-        if updated_at:
-            state_update['trakt_updated_at'] = updated_at
     _update_source_state(source_id, state_update)
 
 
@@ -1197,26 +1285,30 @@ def sync_collection_for_source(source_id: str, source_data: dict, ordered_imdb_i
 def check_and_sync_if_needed(source_id: str, source_data: dict, ordered_imdb_ids: list = None, ordered_pairs: list = None) -> None:
     """
     Efficient sync entry point. Uses state file for fast diff:
-    - If membership unchanged AND sort unchanged AND (Trakt updated_at unchanged): skip entirely
+    - If membership, sort and the collected members are unchanged: skip entirely
     - Otherwise run full sync
+    An empty fetch reuses the last saved list, so a failed fetch removes nothing.
 
     Thread-safe: concurrent calls for the same source_id are dropped.
     """
     # Re-read plex_collection config fresh from settings file — the cached source_data
-    # may be stale if settings were changed after the task started
-    try:
-        from utilities.settings import get_all_settings as _get_all_settings
-        _live_cfg = _get_all_settings().get('Content Sources', {}).get(source_id, {})
-        coll_cfg = _live_cfg.get('plex_collection', {})
-        if not isinstance(coll_cfg, dict):
-            coll_cfg = {}
-        # Merge: live config takes priority, fall back to source_data
-        source_data = dict(source_data)
-        source_data['plex_collection'] = coll_cfg
-    except Exception:
-        coll_cfg = source_data.get('plex_collection', {})
-        if not isinstance(coll_cfg, dict):
-            coll_cfg = {}
+    # may be stale if settings were changed after the task started. A friend's
+    # collection (sync_per_friend) was just built from the live config.
+    coll_cfg = source_data.get('plex_collection', {})
+    if not source_data.get('_friend'):
+        try:
+            from utilities.settings import get_all_settings as _get_all_settings
+            _live_cfg = _get_all_settings().get('Content Sources', {}).get(source_id, {})
+            coll_cfg = _live_cfg.get('plex_collection', {})
+            if not isinstance(coll_cfg, dict):
+                coll_cfg = {}
+            # Merge: live config takes priority, fall back to source_data
+            source_data = dict(source_data)
+            source_data['plex_collection'] = coll_cfg
+        except Exception:
+            pass
+    if not isinstance(coll_cfg, dict):
+        coll_cfg = {}
 
     if not coll_cfg.get('enabled', False):
         return
@@ -1237,10 +1329,20 @@ def check_and_sync_if_needed(source_id: str, source_data: dict, ordered_imdb_ids
         old_sort_option = source_state.get('sort_option', 'default')
         old_sort_how = source_state.get('sort_how', 'asc')
 
+        # An empty fetch usually means the source failed or every item was
+        # filtered, not that the list emptied. Build from the last list seen, so
+        # items collected through other sources don't drop out and come back.
+        # (A watchlist that emptied as its items got collected loses nothing:
+        # those items are kept as this source's collected items.)
+        if not ordered_pairs and old_pairs:
+            ordered_pairs = [(p[0], p[1]) for p in old_pairs]
+            ordered_imdb_ids = [p[0] for p in ordered_pairs if p[0]]
+            logger.debug(f"[PlexCollections] {source_id}: empty fetch, using the {len(ordered_pairs)} item(s) last seen")
+
         # Compute membership diff using ordered_pairs keys
         new_list_keys = {p[0] or p[1] for p in (ordered_pairs or []) if p[0] or p[1]}
         old_list_keys = {p[0] or p[1] for p in old_pairs if p[0] or p[1]}
-        membership_changed = (new_list_keys != old_list_keys)
+        membership_changed = new_list_keys != old_list_keys
         sort_changed = (sort_option != old_sort_option or sort_how != old_sort_how)
 
         # Random sort must re-shuffle on every trigger — never skip
@@ -1256,18 +1358,12 @@ def check_and_sync_if_needed(source_id: str, source_data: dict, ordered_imdb_ids
             if poster_design > 0 and not source_state.get('poster_hash'):
                 logger.info(f"[PlexCollections] Poster hash missing for {source_id}, forcing sync")
             else:
-                # Fast path: check Trakt updated_at for Trakt sources
-                if source_type == 'Trakt Lists':
-                    trakt_url = source_data.get('trakt_lists', '')
-                    if trakt_url:
-                        live_updated_at = _fetch_trakt_list_updated_at(trakt_url)
-                        stored_updated_at = source_state.get('trakt_updated_at')
-                        if live_updated_at and stored_updated_at and live_updated_at == stored_updated_at:
-                            logger.debug(f"[PlexCollections] Trakt list unchanged for {source_id}, skipping sync")
-                            return
-
-                # Final fallback: check DB fingerprint
-                current_fp = _compute_fingerprint(source_id, ordered_imdb_ids)
+                # List and sort unchanged: skip unless which collected items belong
+                # changed (an item finished collecting or left the library). No Trakt
+                # updated_at shortcut here: it skipped those changes for Trakt lists.
+                current_fp = _compute_fingerprint(
+                    source_id, ordered_imdb_ids,
+                    _collected_member_keys(source_id, ordered_pairs, keep_when_removed(source_data)))
                 db_state = _get_sync_state(source_id)
                 if db_state.get('last_fingerprint') == current_fp:
                     logger.debug(f"[PlexCollections] Fingerprint unchanged for {source_id}, skipping sync")
@@ -1282,6 +1378,124 @@ def check_and_sync_if_needed(source_id: str, source_data: dict, ordered_imdb_ids
     finally:
         with _sync_lock:
             _sync_in_flight.discard(source_id)
+
+
+def friend_pairs_from_items(items: list) -> dict:
+    """{friend: ordered (imdb_id, tmdb_id) pairs} from fetched watchlist items. A title
+    on several friends' watchlists goes to each of them (watchlisted_by)."""
+    out, seen = {}, {}
+    for item in items:
+        key = item.get('imdb_id') or item.get('tmdb_id')
+        if not key:
+            continue
+        for friend in (item.get('watchlisted_by') or [item.get('content_source_detail')]):
+            if friend and key not in seen.setdefault(friend, set()):
+                seen[friend].add(key)
+                out.setdefault(friend, []).append((item.get('imdb_id'), item.get('tmdb_id')))
+    return out
+
+
+def _friend_names(coll_cfg: dict, friend: str) -> dict:
+    """The plex_collection config of one friend's collection: names carry the friend."""
+    base = (coll_cfg.get('collection_name') or '').strip()
+    movies = (coll_cfg.get('collection_name_movies') or '').strip()
+    shows = (coll_cfg.get('collection_name_shows') or '').strip()
+    return dict(coll_cfg,
+                collection_name=f"{base} ({friend})" if base else f"{friend}'s Watchlist",
+                collection_name_movies=f"{movies} ({friend})" if movies else '',
+                collection_name_shows=f"{shows} ({friend})" if shows else '')
+
+
+def sync_per_friend(source_id: str, source_data: dict, friend_pairs: dict) -> None:
+    """Per-friend option: one private collection per friend this source read.
+
+    friend_pairs = {friend name: ordered (imdb_id, tmdb_id) pairs from their watchlist}.
+    Each collection carries the label clyde-rec-<friend's plex.tv id> (the same private
+    label Clyde Recommends uses), and every other friend's sharing restriction hides
+    those labels, so each friend sees only their own; the owner sees all of them.
+    Friends this server isn't shared with get none (they couldn't see it, everyone
+    else could). Nothing is made or refreshed unless every friend can be filtered.
+    """
+    try:
+        from utilities.settings import get_all_settings
+        live = get_all_settings().get('Content Sources', {}).get(source_id) or source_data
+    except Exception:
+        live = source_data
+    coll_cfg = live.get('plex_collection') if isinstance(live, dict) else None
+    if not isinstance(coll_cfg, dict) or not coll_cfg.get('enabled') or not coll_cfg.get('per_friend'):
+        return
+
+    known = _get_source_state(source_id).get('friend_uids') or {}
+    # An empty read (the friends call failed) refreshes the friends seen before,
+    # each from its last saved list.
+    names = list(friend_pairs) or list(known)
+    if not names:
+        return
+
+    from database import plex_clyde_recommends as pcr
+    try:
+        _, token = _get_plex_credentials()
+        shared = pcr.fetch_friends(token)
+    except Exception as e:
+        logger.warning(f"[PlexCollections] {source_id}: can't read who this server is shared with, "
+                       f"per-friend collections left as they were: {e}")
+        return
+    by_name = {}
+    for f in shared:
+        for n in (f.get('username'), f.get('name')):
+            if n:
+                by_name.setdefault(n.casefold(), f)
+    uids = {}
+    for n in names:
+        f = by_name.get(n.casefold())
+        if f:
+            uids[n] = str(f['id'])
+        else:
+            logger.info(f"[PlexCollections] {source_id}: {n} isn't shared with this Plex server, no collection for them")
+
+    # Every friend who ever had a collection stays protected: a collection for a
+    # friend no longer read is not deleted, and must stay hidden from the others.
+    all_uids = dict(known, **uids)
+    _update_source_state(source_id, {'friend_uids': all_uids})
+    try:
+        ok, messages = pcr.protect_private_ids(list(all_uids.values()))
+    except Exception as e:
+        logger.warning(f"[PlexCollections] {source_id}: privacy filters could not be checked, "
+                       f"per-friend collections left as they were: {e}")
+        return
+    for m in messages:
+        logger.warning(f"[PlexCollections] {source_id}: {m}")
+    if not ok:
+        logger.warning(f"[PlexCollections] {source_id}: a user can't be given the privacy filter, so "
+                       f"they would see every friend's collection; per-friend collections not updated")
+        return
+
+    for n, uid in uids.items():
+        data = dict(live, plex_collection=_friend_names(coll_cfg, n),
+                    _friend=n, _private_label=pcr.label_for(uid))
+        pairs = friend_pairs.get(n, [])
+        check_and_sync_if_needed(friend_source_id(source_id, n), data,
+                                 [p[0] for p in pairs if p[0]], pairs)
+
+
+def private_friend_uids() -> list:
+    """plex.tv ids of every friend that has had a per-friend collection. Their private
+    labels must stay in everyone else's restriction, even after the option is turned
+    off or the source deleted, because those collections aren't deleted. Raises when
+    the state can't be read, so Recommends doesn't drop the labels on a guess."""
+    try:
+        with open(_STATE_FILE, 'r') as f:
+            state = json.load(f)   # a corrupt file raises
+    except FileNotFoundError:
+        return []
+    out = []
+    for entry in state.values():
+        if not isinstance(entry, dict):
+            continue
+        for uid in (entry.get('friend_uids') or {}).values():
+            if str(uid) not in out:
+                out.append(str(uid))
+    return out
 
 
 _PERSON_COLLECTIONS_KEY = '_person_collections'

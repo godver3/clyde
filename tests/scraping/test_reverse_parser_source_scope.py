@@ -48,6 +48,18 @@ def score(filename, cfg, is_nzb):
     return rp._calculate_match_score(filename, dict(PTT), 'v1', cfg, is_nzb=is_nzb)
 
 
+class TestProviderScopedFilters(unittest.TestCase):
+    """'debrid:<provider>' filters block one provider, not the release (filter_results)."""
+
+    def test_provider_scoped_filter_out_does_not_disqualify(self):
+        cfg = {'filter_out': [{'pattern': 'CAM', 'source': 'debrid:realdebrid'}]}
+        self.assertNotEqual(score('Movie.2020.CAM.x264', cfg, is_nzb=False), NEG_INF)
+
+    def test_provider_scoped_filter_in_is_not_required(self):
+        cfg = {'filter_in': [{'pattern': 'REMUX', 'source': 'debrid:torbox'}]}
+        self.assertNotEqual(score('Movie.2020.1080p.WEB.x264-GRP', cfg, is_nzb=False), NEG_INF)
+
+
 class TestFilterOutSourceScope(unittest.TestCase):
     def test_debrid_scoped_filter_out_ignored_for_nzb(self):
         cfg = {'filter_out': [{'pattern': 'CAM', 'source': 'debrid'}]}

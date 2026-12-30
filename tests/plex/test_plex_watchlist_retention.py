@@ -137,8 +137,9 @@ class PlexWatchlistRetentionTests(unittest.TestCase):
         )
 
     def run_fetcher(self, state, media_type, keep_series, removal=True,
-                    show_status='returning series', removal_fails=False):
+                    show_status='returning series', removal_fails=False, missing_episodes=0):
         module = self.module
+        module._uncollected_aired_episodes = lambda imdb_id: missing_episodes
         item = FakePlexItem(media_type)
         account = FakePlexAccount(item, removal_fails)
         module.get_plex_client = lambda: (account, 'token')
@@ -191,6 +192,15 @@ class PlexWatchlistRetentionTests(unittest.TestCase):
         self.assertEqual(movie, [])
         self.assertEqual(len(ended_removed), 1)
         self.assertEqual(len(movie_removed), 1)
+
+    def test_ended_series_missing_aired_episodes_is_kept_and_processed(self):
+        for state in ('Partial', 'Collected'):
+            with self.subTest(state=state):
+                returned, removed, _ = self.run_fetcher(
+                    state, 'tv', False, show_status='ended', missing_episodes=8)
+                self.assertEqual(removed, [])
+                self.assertEqual(len(returned), 1)
+                self.assertTrue(returned[0]['monitor_missing_episodes_only'])
 
     def test_removal_disabled_processes_collected_and_partial_items(self):
         for state in ('Collected', 'Partial'):

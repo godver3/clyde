@@ -111,15 +111,16 @@ def _move_symlinks_for_series_type(imdb_id):
 @user_required
 def list_orders(imdb_id):
     """The episode orders this show can use (TVDB season types, TMDB episode groups)."""
-    from cli_battery.app.episode_order import list_episode_orders, show_episode_order
+    from cli_battery.app.episode_order import list_episode_orders, orders_to_offer, show_episode_order
     try:
         metadata = _show_metadata(imdb_id)
         tmdb_id = (metadata.get('ids') or {}).get('tmdb')
-        orders = list_episode_orders(imdb_id, tmdb_id)
+        current = show_episode_order(imdb_id) or 'default'
+        orders = orders_to_offer(imdb_id, list_episode_orders(imdb_id, tmdb_id), current)
     except Exception as e:
         logging.error(f"[ShowOptions] Listing episode orders for {imdb_id} failed: {e}", exc_info=True)
         return jsonify({'success': False, 'error': 'Could not list episode orders'}), 500
-    return jsonify({'success': True, 'current': show_episode_order(imdb_id) or 'default', 'orders': orders})
+    return jsonify({'success': True, 'current': current, 'orders': orders})
 
 
 def _order_from_request():

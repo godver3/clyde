@@ -300,6 +300,28 @@ def folder_for(torrent_id, get_setting) -> Optional[str]:
     return None
 
 
+def restore_files(torrent_id, files, get_setting) -> int:
+    """Put files deleted from the built-in mount back, because Clyde picked them
+    again: the torrent never left the account, so nothing adds it a second time."""
+    names = sorted({os.path.basename(str(f).replace('\\', '/')) for f in files if f})
+    if not names or get_setting('File Management', 'file_collection_management', 'Plex') != 'Plex':
+        return 0
+    try:
+        if not engine_holds_debrid(get_setting):
+            return 0
+        from usenet.builtin_client import get_builtin_client
+        client = get_builtin_client()
+        for jid in _engine_job_id(torrent_id):
+            code, body = client._call('POST', f'/jobs/{jid}/restore', timeout=10, json={'files': names})
+            if code == 200 and isinstance(body, dict):
+                if body.get('restored'):
+                    logging.info(f"[mount debrid] {torrent_id}: {body['restored']} deleted file(s) back on the mount")
+                return int(body.get('restored') or 0)
+    except Exception as exc:
+        logging.debug(f'[mount debrid] restore for {torrent_id} failed: {exc}')
+    return 0
+
+
 engine_folder = folder_for  # the name c2b981cb introduced
 
 
@@ -466,11 +488,22 @@ def _removals(key: str, have: set, on_account: set, now: float) -> List[str]:
     return sorted(ready)
 
 
+def _category(jid: str) -> str:
+    """'music' for the Music page's torrents: the engine shows their audio files."""
+    try:
+        from music import store
+        return 'music' if store.has_job(jid) else ''
+    except Exception as exc:
+        logging.debug(f'[mount debrid] music lookup failed: {exc}')
+        return ''
+
+
 def _register(engine, key: str, t: dict, jid: str, folder: str, files: List[Dict]):
     """POST one torrent's files to the engine under mount names that are
     unique within the folder (see unique_names)."""
     files = unique_names([f for f in files if int(f.get('size') or 0) > 0])
-    body = {'id': jid, 'name': folder, 'provider': key, 'hash': str(t.get('hash') or '').lower(), 'files': [
+    category = _category(jid)
+    body = {'id': jid, 'name': folder, **({'category': category} if category else {}), 'provider': key, 'hash': str(t.get('hash') or '').lower(), 'files': [
         {'name': f['name'], 'size': int(f['size']), 'ref': f"{key}:{t['id']}:{f['file_id']}",
          # a byte range of a provider file (member of a TorBox stored zip)
          **({'offset': int(f['offset']), 'source_size': int(f['source_size'])} if f.get('source_size') else {})}

@@ -95,7 +95,13 @@ def delete_database():
             tables = cursor.fetchall()
             for table in tables:
                 cursor.execute(f"DROP TABLE IF EXISTS {table['name']}")
-            
+
+            # media_items keeps its state-history triggers; with their table just
+            # dropped, the DELETE below would fail ("no such table") and leave the
+            # database half wiped. Recreate it (empty) first.
+            from database.state_history import ensure_state_history
+            ensure_state_history(conn)
+
             # Delete non-blacklisted items from media_items
             cursor.execute("""
                 DELETE FROM media_items 

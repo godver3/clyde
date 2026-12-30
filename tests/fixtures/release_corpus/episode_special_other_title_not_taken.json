@@ -1,0 +1,90 @@
+{
+  "item": {
+    "imdb_id": "tt1475582",
+    "tmdb_id": "19885",
+    "title": "Sherlock",
+    "year": 2010,
+    "type": "episode",
+    "season": 0,
+    "episode": 4,
+    "genres": [
+      "Crime",
+      "Drama"
+    ]
+  },
+  "metadata": {
+    "title": "Sherlock",
+    "year": 2010,
+    "runtime": 90,
+    "seasons": {
+      "0": {
+        "episode_count": 9,
+        "episodes": {
+          "4": {
+            "title": "Many Happy Returns",
+            "first_aired": "2013-12-25T00:00:00Z"
+          },
+          "6": {
+            "title": "Sherlock Uncovered: The Return",
+            "first_aired": "2014-01-19T00:00:00Z"
+          },
+          "9": {
+            "title": "The Abominable Bride",
+            "first_aired": "2016-01-01T00:00:00Z"
+          }
+        }
+      },
+      "1": {
+        "episode_count": 3,
+        "episodes": {
+          "1": {
+            "title": "Episode 1",
+            "first_aired": "2010-07-25T00:00:00Z"
+          },
+          "2": {
+            "title": "Episode 2",
+            "first_aired": "2010-07-25T00:00:00Z"
+          },
+          "3": {
+            "title": "Episode 3",
+            "first_aired": "2010-07-25T00:00:00Z"
+          }
+        }
+      }
+    }
+  },
+  "releases": [
+    {
+      "title": "Sherlock.S00E09.The.Abominable.Bride.1080p.WEB-DL.DD+.5.1.x265-L0ST",
+      "size": 8,
+      "seeders": 50
+    },
+    {
+      "title": "Sherlock.The.Abominable.Bride.2016.1080p.BluRay.x264-JYK",
+      "size": 8,
+      "seeders": 50
+    },
+    {
+      "title": "The.Abominable.Bride.2016.1080p.BluRay.x264-HDS",
+      "size": 8,
+      "seeders": 50
+    },
+    {
+      "title": "Sherlock.The.Abominable.Bride.2011.1080p.BluRay.x264-OLD",
+      "size": 8,
+      "seeders": 50
+    },
+    {
+      "title": "Sherlock.Many.Happy.Returns.2013.1080p.WEB.x264-GRP",
+      "size": 1,
+      "seeders": 50
+    }
+  ],
+  "why": "Searching another special doesn't take releases titled for The Abominable Bride.",
+  "expect": {
+    "rejected": {
+      "Sherlock.The.Abominable.Bride.2016.1080p.BluRay.x264-JYK": "similarity",
+      "Sherlock.S00E09.The.Abominable.Bride.1080p.WEB-DL.DD+.5.1.x265-L0ST": "Episode mismatch"
+    }
+  }
+}

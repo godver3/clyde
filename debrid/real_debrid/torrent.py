@@ -10,6 +10,7 @@ from .api import make_request
 # Update this import to get the moved types from debrid.status
 from ..status import TorrentFetchStatus, TorrentInfoStatus
 from ..base import ProviderUnavailableError
+from ..base import has_status
 
 def process_hashes(hashes: Union[str, List[str]], batch_size: int = 100) -> List[str]:
     """Process and validate a list of hashes"""
@@ -58,14 +59,14 @@ def get_torrent_info_status(api_key: str, torrent_id: str) -> TorrentInfoStatus:
                         message="Provider API call returned no data. Specific error (e.g., 404, 429) was likely logged by the provider. Check provider logs."
                     )
             except ProviderUnavailableError as e:
-                if "429" in str(e) and retry_attempt < max_retries - 1:
+                if has_status(e, 429) and retry_attempt < max_retries - 1:
                     wait_time = retry_delay * (2 ** retry_attempt)  # Exponential backoff
                     logging.warning(f"Rate limit (429) hit when getting torrent info status. Waiting {wait_time}s before retry {retry_attempt + 1}/{max_retries}.")
                     time.sleep(wait_time)
                 else:
                     # Not a 429 error or we've exhausted retries
                     return TorrentInfoStatus(
-                        status=TorrentFetchStatus.RATE_LIMITED if "429" in str(e) else TorrentFetchStatus.UNKNOWN_ERROR,
+                        status=TorrentFetchStatus.RATE_LIMITED if has_status(e, 429) else TorrentFetchStatus.UNKNOWN_ERROR,
                         message=f"Provider unavailable: {str(e)}"
                     )
 
@@ -118,7 +119,7 @@ def add_torrent(api_key: str, magnet_link: str, temp_file_path: Optional[str] = 
                     
             return result
         except ProviderUnavailableError as e:
-            if "429" in str(e) and retry_attempt < max_retries - 1:
+            if has_status(e, 429) and retry_attempt < max_retries - 1:
                 wait_time = retry_delay * (2 ** retry_attempt)  # Exponential backoff
                 logging.warning(f"Rate limit (429) hit when adding torrent. Waiting {wait_time}s before retry {retry_attempt + 1}/{max_retries}.")
                 time.sleep(wait_time)
@@ -177,13 +178,13 @@ def remove_torrent(api_key: str, torrent_id: str) -> None:
                 logging.error(f"Unexpected response format from DELETE request: {result}")
                 raise ProviderUnavailableError(f"Unexpected response format: {result}")
         except ProviderUnavailableError as e:
-            if "429" in str(e) and retry_attempt < max_retries - 1:
+            if has_status(e, 429) and retry_attempt < max_retries - 1:
                 wait_time = retry_delay * (2 ** retry_attempt)  # Exponential backoff
                 logging.warning(f"Rate limit (429) hit when removing torrent. Waiting {wait_time}s before retry {retry_attempt + 1}/{max_retries}.")
                 time.sleep(wait_time)
             else:
                 # Continue with the function as if removal succeeded if it's a 429 error
-                if "429" in str(e):
+                if has_status(e, 429):
                     logging.warning(f"Rate limit hit when removing torrent {torrent_id} after all retries. Will mark as removed anyway.")
                     return
                 # Re-raise other provider errors

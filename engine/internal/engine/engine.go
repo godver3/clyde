@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime/debug"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -82,9 +83,14 @@ func providerFolder(j store.Job) string {
 
 // Config is the engine's configuration.
 type Config struct {
-	DataDir       string          `json:"data_dir"`
-	CacheDir      string          `json:"cache_dir"`
-	CacheBytes    int64           `json:"cache_bytes"`
+	DataDir    string `json:"data_dir"`
+	CacheDir   string `json:"cache_dir"`
+	CacheBytes int64  `json:"cache_bytes"`
+
+	// UsenetMemoryOnly keeps usenet segments out of the disk cache; it then
+	// holds debrid data only.
+	UsenetMemoryOnly bool `json:"usenet_memory_only"`
+
 	MemCacheBytes int64           `json:"mem_cache_bytes"`
 	MountPath     string          `json:"mount_path"`
 	Listen        string          `json:"listen"`
@@ -121,6 +127,10 @@ type Config struct {
 	// AllowedExt: file extensions the mount shows (empty = all). Other
 	// files stay in the job (health, repair) but are not listed.
 	AllowedExt []string `json:"allowed_extensions"`
+
+	// AllowDelete lets streamed files be deleted from the mount (Plex mode:
+	// the mount is the library). Off when the library is symlinks.
+	AllowDelete bool `json:"allow_delete"`
 	// DeobfuscateMode renames new imports' video files: "" off, "index",
 	// "season_ep" (cli_mount's modes).
 	DeobfuscateMode string `json:"deobfuscate_mode"`
@@ -149,7 +159,8 @@ func (c Config) memoryLimit() int64 {
 
 func (c *Config) defaults() {
 	if c.MemCacheBytes <= 0 {
-		c.MemCacheBytes = 256 << 20
+		// Match Clyde's generated config and cli_mount's buffer default.
+		c.MemCacheBytes = 512 << 20
 	}
 	if c.ReadAhead <= 0 {
 		c.ReadAhead = 8
@@ -313,6 +324,7 @@ type Engine struct {
 	runMu     sync.Mutex
 	run       *HealthRun
 	runCancel context.CancelFunc
+	volumes   volumeChecker // volume order check of migrated jobs
 }
 
 // Folder is one job's folder in the tree.
@@ -352,6 +364,10 @@ func New(cfg Config, log *slog.Logger) (*Engine, error) {
 			return nil, fmt.Errorf("engine: disk cache: %w", err)
 		}
 		e.Cache.WithDisk(e.Disk)
+		e.Cache.UsenetMemoryOnly(cfg.UsenetMemoryOnly)
+		if cfg.UsenetMemoryOnly {
+			log.Info("usenet streams kept in memory; disk cache holds debrid data only")
+		}
 	}
 	e.started = time.Now()
 	e.vfolders = compileVirtualFolders(cfg.VirtualFolders, log)
@@ -385,6 +401,7 @@ func New(cfg Config, log *slog.Logger) (*Engine, error) {
 		}
 	}
 	e.rebuildTree()
+	e.openVolumeState()
 	return e, nil
 }
 
@@ -571,7 +588,9 @@ func (e *Engine) buildImport(ctx context.Context, started store.Job) (*job.Resul
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	res, err := job.Build(ctx, e.Client, e.Cache, parsed, job.Options{Parallel: e.cfg.Parallel})
+	// Compressed archive members stream only for music: decoding from the
+	// start is fine for a song, not for a film. Shows and films are unchanged.
+	res, err := job.Build(ctx, e.Client, e.Cache, parsed, job.Options{Parallel: e.cfg.Parallel, Packed: started.Category == MusicCategory})
 	if err != nil {
 		return res, err
 	}
@@ -585,12 +604,21 @@ func (e *Engine) buildImport(ctx context.Context, started store.Job) (*job.Resul
 			}
 		}
 	}
+	if started.Category == MusicCategory {
+		// A CD image with its cue sheet: a file per track (cuesplit.go). Music only.
+		if files, err := job.Open(res, parsed, e.Client, e.Cache, e.cfg.readAhead(), e.links); err == nil {
+			if n := e.splitCueImages(ctx, res, files); n > 0 {
+				e.log.Info("import: CD image split into tracks", "job", started.ID, "tracks", n)
+			}
+			files.Close()
+		}
+	}
 	if e.cfg.ImportSample > 0 {
 		if err := e.importSample(ctx, parsed, res); err != nil {
 			return res, err
 		}
 	}
-	if e.HiddenByExtension(res) {
+	if e.HiddenByExtension(started.Category, res) {
 		return res, fmt.Errorf("%w (has %s; allowed: %s)", ErrNoAllowedFiles,
 			strings.Join(entryExts(res.Entries), ", "), strings.Join(e.cfg.AllowedExt, ", "))
 	}
@@ -642,7 +670,7 @@ func (e *Engine) requeue(waiting store.Job) {
 // starting their own (the cache collapses duplicates).
 func (e *Engine) PreCache(jobID string, en job.Entry) {
 	n := int64(e.cfg.PreCacheMB) << 20
-	if n <= 0 || en.Size <= 0 {
+	if n <= 0 || en.Size <= 0 || en.Packed != nil { // the tail of a packed member means decoding all of it
 		return
 	}
 	files, err := e.Files(jobID)
@@ -768,6 +796,9 @@ func (e *Engine) Delete(id string) error {
 		return err
 	}
 	e.mu.Lock()
+	if oj, ok := e.open[id]; ok {
+		go oj.fs.Close()
+	}
 	delete(e.open, id)
 	e.mu.Unlock()
 	e.deleteSidecars(id)
@@ -783,6 +814,23 @@ func (e *Engine) Rename(id, name string) (store.Job, error) {
 	}
 	j, err := e.Store.Update(id, func(j *store.Job) { j.Name = name })
 	if err == nil {
+		e.rebuildTree()
+	}
+	return j, err
+}
+
+// SetTags replaces a job's tags. Virtual folders can filter on tags, so the
+// tree is rebuilt when they change: a debrid job gets its tags from
+// cli_debrid only after it is published, and its tag folders stayed empty
+// until the next restart. cli_debrid re-sends unchanged tags often (every
+// push merges and PATCHes), and those don't rebuild.
+func (e *Engine) SetTags(id string, tags []string) (store.Job, error) {
+	changed := false
+	j, err := e.Store.Update(id, func(j *store.Job) {
+		changed = !slices.Equal(j.Tags, tags)
+		j.Tags = tags
+	})
+	if err == nil && changed {
 		e.rebuildTree()
 	}
 	return j, err
@@ -887,6 +935,7 @@ func (e *Engine) trimOpen(now time.Time) int {
 			continue
 		}
 		if now.Sub(oj.used) >= openJobIdle {
+			go oj.fs.Close() // frees decoded packed members; may wait for a read
 			delete(e.open, id)
 			dropped++
 			continue
@@ -896,6 +945,7 @@ func (e *Engine) trimOpen(now time.Time) int {
 	if extra := len(e.open) - maxOpenJobs; extra > 0 && len(keep) > 0 {
 		sort.Slice(keep, func(a, b int) bool { return keep[a].used.Before(keep[b].used) })
 		for _, c := range keep[:min(extra, len(keep))] {
+			go e.open[c.id].fs.Close()
 			delete(e.open, c.id)
 			dropped++
 		}
@@ -1030,7 +1080,7 @@ func (e *Engine) rebuildTreeWith(becoming string) {
 		if len(e.cfg.AllowedExt) > 0 {
 			shown := entries[:0:0]
 			for _, en := range entries {
-				if extAllowed(e.cfg.AllowedExt, en.Name) {
+				if e.shown(j.Category, en.Name) {
 					shown = append(shown, en)
 				}
 			}

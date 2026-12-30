@@ -1,24 +1,16 @@
 #!/usr/bin/env python3
-"""Regression test for cli_battery/app/logger_config.py's RedactingColoredFormatter.
+"""cli_battery logs through the main app's handlers (debug.log + console).
 
-`format()` calls `scrub(...)` but the module previously imported only
-`RedactingFormatter` from utilities.log_redaction, so any Battery log record
-reaching this formatter raised `NameError: name 'scrub' is not defined`,
-masking the original warning/error (godver3/cli_debrid#495).
-
-`import cli_battery.app.logger_config` drags in cli_battery/app/__init__.py,
-which imports sqlalchemy (not installed in this test environment, same
-constraint as the other tests in this suite that avoid `import database`/
-`import routes.library_routes`) -- so the module is loaded directly from its
-file path instead, bypassing the package __init__.
+It used to own a battery_debug.log file and a console handler; both are gone,
+so its records must propagate to the root logger and pick up its redaction.
+The module is loaded from its file path so the package __init__ (sqlalchemy)
+isn't needed.
 """
 
 import importlib.util
 import logging
 import os
 import sys
-import tempfile
-import unittest
 
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 LOGGER_CONFIG_PATH = os.path.join(PROJECT_ROOT, 'cli_battery', 'app', 'logger_config.py')
@@ -26,44 +18,45 @@ LOGGER_CONFIG_PATH = os.path.join(PROJECT_ROOT, 'cli_battery', 'app', 'logger_co
 
 def _load_logger_config():
     sys.path.insert(0, PROJECT_ROOT)
-    # Module-level `logger = setup_logger()` runs on import and os.makedirs()s
-    # USER_LOGS (default /user/logs) -- redirect to a temp dir so this doesn't
-    # need write access outside the test environment.
-    os.environ.setdefault('USER_LOGS', tempfile.mkdtemp(prefix='battery_logger_test_'))
     spec = importlib.util.spec_from_file_location('_battery_logger_config_under_test', LOGGER_CONFIG_PATH)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
 
 
-logger_config = _load_logger_config()
+def test_battery_logger_has_no_own_handlers_and_propagates():
+    logger = _load_logger_config().logger
+    assert logger.name == 'cli_battery'
+    assert logger.handlers == []
+    assert logger.propagate is True
 
 
-class TestRedactingColoredFormatter(unittest.TestCase):
-    def setUp(self):
-        # RedactingColoredFormatter is a local class inside setup_logger(),
-        # not a module-level name -- the module-level `logger = setup_logger()`
-        # already ran on import, so pull the live formatter off its console
-        # handler (added before the file handler; see logger_config.py).
-        self.formatter = logger_config.logger.handlers[0].formatter
+def test_battery_records_reach_root_handlers_and_are_redacted():
+    from utilities.log_redaction import RedactingFormatter
 
-    def _make_record(self, message):
-        return logging.LogRecord(
-            name='cli_battery', level=logging.WARNING, pathname=__file__,
-            lineno=1, msg=message, args=(), exc_info=None,
-        )
+    records = []
 
-    def test_scrub_is_importable_and_used(self):
-        # Guards against the NameError regressing: format() must not raise.
-        record = self._make_record('warning with api_key=abcdef1234567890abcdef')
-        result = self.formatter.format(record)
-        self.assertNotIn('abcdef1234567890abcdef', result)
+    class _Capture(logging.Handler):
+        def emit(self, record):
+            records.append(self.format(record))
 
-    def test_plain_message_passes_through(self):
-        record = self._make_record('routine status update, nothing sensitive')
-        result = self.formatter.format(record)
-        self.assertIn('routine status update, nothing sensitive', result)
+    handler = _Capture()
+    handler.setFormatter(RedactingFormatter('%(message)s'))
+    root = logging.getLogger()
+    old_level = root.level
+    root.addHandler(handler)
+    root.setLevel(logging.DEBUG)
+    try:
+        _load_logger_config().logger.warning('warning with api_key=abcdef1234567890abcdef')
+    finally:
+        root.removeHandler(handler)
+        root.setLevel(old_level)
+
+    assert records, 'battery record did not reach the root logger'
+    assert 'abcdef1234567890abcdef' not in records[-1]
 
 
-if __name__ == '__main__':
-    unittest.main()
+def test_no_battery_debug_log_file_is_created(tmp_path, monkeypatch):
+    monkeypatch.setenv('USER_LOGS', str(tmp_path))
+    _load_logger_config().logger.info('hello')
+    assert not (tmp_path / 'battery_debug.log').exists()

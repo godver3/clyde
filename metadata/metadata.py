@@ -10,6 +10,7 @@ import re
 from zoneinfo import ZoneInfo
 import requests
 from collections import defaultdict
+from urllib.parse import urlencode
 import iso8601
 
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -32,6 +33,8 @@ _tmdb_not_found: set = set()
 
 def get_tmdb_metadata(tmdb_id: str, media_type: str) -> Optional[Dict[str, Any]]:
     """Fetch metadata directly from TMDB API."""
+    from utilities.tmdb_cache import get_tmdb_json
+
     tmdb_api_key = get_setting('TMDB', 'api_key')
     if not tmdb_api_key:
         logging.debug("No TMDB API key configured, skipping TMDB metadata fetch")
@@ -46,13 +49,8 @@ def get_tmdb_metadata(tmdb_id: str, media_type: str) -> Optional[Dict[str, Any]]
     endpoint = f"/{'movie' if media_type.lower() == 'movie' else 'tv'}/{tmdb_id}"
 
     try:
-        response = requests.get(
-            f"{base_url}{endpoint}",
-            params={'api_key': tmdb_api_key},
-            timeout=10
-        )
-        response.raise_for_status()
-        data = response.json()
+        query = urlencode({'api_key': tmdb_api_key, 'language': 'en-US'})
+        data = get_tmdb_json(f"{base_url}{endpoint}?{query}")
 
         # Extract relevant fields
         metadata = {
@@ -64,6 +62,9 @@ def get_tmdb_metadata(tmdb_id: str, media_type: str) -> Optional[Dict[str, Any]]
             'release_date': data.get('release_date') or data.get('first_air_date'),
             'overview': data.get('overview'),
             'original_language': data.get('original_language'),
+            'origin_countries': sorted({str(c).lower() for c in (data.get('origin_country') or []) if c} |
+                                       {str(c.get('iso_3166_1')).lower() for c in (data.get('production_countries') or [])
+                                        if isinstance(c, dict) and c.get('iso_3166_1')}),
             'vote_average': data.get('vote_average'),
             'tmdb_id': tmdb_id
         }
@@ -82,6 +83,59 @@ def get_tmdb_metadata(tmdb_id: str, media_type: str) -> Optional[Dict[str, Any]]
         logging.error(f"Error fetching TMDB metadata for ID {tmdb_id}: {str(e)}")
         return None
 
+def conflicting_tmdb_movie_id(tmdb_id, tmdb_title, provider_title, year) -> Optional[str]:
+    """Find a different movie using the provider title around this release year."""
+    if (not tmdb_id or not isinstance(tmdb_title, str) or not tmdb_title.strip()
+            or not isinstance(provider_title, str) or not provider_title.strip()
+            or provider_title.casefold() == tmdb_title.casefold()):
+        return None
+    api_key = get_setting('TMDB', 'api_key')
+    if not api_key or not re.fullmatch(r'\d{4}', str(year)):
+        return None
+
+    from scraper.functions.similarity_checks import provider_title_search_key
+    from utilities.tmdb_cache import get_tmdb_json
+
+    movie_year = int(year)
+    provider_key = provider_title_search_key(provider_title, movie_year)
+    try:
+        # TMDB's year parameter restricts the search to one year at a time.
+        for search_year in (movie_year, movie_year - 1, movie_year + 1):
+            query = urlencode({'api_key': api_key, 'query': provider_title,
+                               'year': search_year, 'language': 'en-US'})
+            data = get_tmdb_json(f"https://api.themoviedb.org/3/search/movie?{query}")
+            for movie in data.get('results', []):
+                candidate_id = movie.get('id')
+                if not candidate_id or str(candidate_id) == str(tmdb_id):
+                    continue
+                release_year = (movie.get('release_date') or '')[:4]
+                candidate_year = int(release_year) if release_year.isdigit() else search_year
+                if abs(candidate_year - movie_year) > 1:
+                    continue
+                if any(isinstance(name, str) and provider_title_search_key(name, candidate_year) == provider_key
+                       for name in (movie.get('title'), movie.get('original_title'))):
+                    return str(candidate_id)
+    except Exception:
+        logging.debug("TMDB movie title lookup failed for TMDB ID %s", tmdb_id)
+    return None
+
+
+def _merge_movie_titles(metadata: Dict[str, Any], tmdb_title: Optional[str], prefer_tmdb_title: bool,
+                        *, tmdb_id=None, tmdb_year=None) -> None:
+    if not isinstance(tmdb_title, str) or not tmdb_title.strip():
+        return
+    battery_title = metadata.get('title')
+    if isinstance(battery_title, str) and battery_title and battery_title.casefold() != tmdb_title.casefold():
+        if prefer_tmdb_title and conflicting_tmdb_movie_id(
+            tmdb_id or metadata.get('tmdb_id'), tmdb_title, battery_title, tmdb_year or metadata.get('year'),
+        ):
+            metadata.pop('title_aliases', None)
+        else:
+            metadata['title_aliases'] = [battery_title if prefer_tmdb_title else tmdb_title]
+    if prefer_tmdb_title:
+        metadata['title'] = tmdb_title
+
+
 def get_metadata(imdb_id: Optional[str] = None, tmdb_id: Optional[int] = None, item_media_type: Optional[str] = None, original_item: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
 
     if not imdb_id and not tmdb_id:
@@ -93,6 +147,7 @@ def get_metadata(imdb_id: Optional[str] = None, tmdb_id: Optional[int] = None, i
         logging.debug(f"Original item details for call: title='{original_item.get('title')}', source='{original_item.get('content_source_detail')}'")
 
     # Try to get TMDB metadata first if we have a TMDB ID
+    prefer_tmdb_title = bool(tmdb_id and not imdb_id)
     tmdb_metadata = None
     if tmdb_id:
         tmdb_metadata = get_tmdb_metadata(str(tmdb_id), item_media_type or 'movie')
@@ -239,6 +294,8 @@ def get_metadata(imdb_id: Optional[str] = None, tmdb_id: Optional[int] = None, i
         logging.debug(f"Processed metadata: {processed_metadata}")
 
         if media_type == 'movie':
+            _merge_movie_titles(processed_metadata, (tmdb_metadata or {}).get('title'), prefer_tmdb_title,
+                                tmdb_id=tmdb_id, tmdb_year=(tmdb_metadata or {}).get('year'))
             processed_metadata['release_date'] = get_release_date(metadata, imdb_id)
         elif media_type == 'tv':
             processed_metadata['first_aired'] = parse_date(metadata.get('first_aired'))
@@ -344,6 +401,8 @@ def create_episode_item(show_item: Dict[str, Any], season_number: int, episode_n
         'content_source': show_item.get('content_source'),  # Preserve content source
         'content_source_detail': show_item.get('content_source_detail'),  # Preserve content source detail
         'monitor_missing_episodes_only': bool(show_item.get('monitor_missing_episodes_only', False)),
+        # Seerr request time: a request newer than a Curtain Call deletion lifts its blacklist entry
+        'requested_at': show_item.get('requested_at'),
     }
     
     # logging.debug(f"Created episode item with content_source_detail={episode_item.get('content_source_detail')}")
@@ -883,8 +942,20 @@ def process_metadata(media_items: List[Dict[str, Any]]) -> Dict[str, List[Dict[s
                     current_item_metadata['tmdb_id'] = item_from_input_list.get('tmdb_id') or current_item_metadata.get('ids', {}).get('tmdb') or metadata.get('tmdb_id')
 
                     current_item_metadata['versions'] = item_from_input_list.get('versions', {})
+                    # Seerr request time (see wanted_items._lift_for_new_request)
+                    current_item_metadata['requested_at'] = item_from_input_list.get('requested_at')
 
                     if item_media_type_lower == 'movie':
+                        selected_tmdb_title = item_from_input_list.get('prefer_tmdb_title')
+                        if current_item_metadata['tmdb_id'] and (selected_tmdb_title or not item_from_input_list.get('imdb_id')):
+                            tmdb_title = item_from_input_list.get('title') if selected_tmdb_title else None
+                            tmdb_year = item_from_input_list.get('year') if selected_tmdb_title else None
+                            if not tmdb_title:
+                                tmdb_data = get_tmdb_metadata(str(current_item_metadata['tmdb_id']), 'movie') or {}
+                                tmdb_title = tmdb_data.get('title')
+                                tmdb_year = tmdb_data.get('year')
+                            _merge_movie_titles(current_item_metadata, tmdb_title, prefer_tmdb_title=True,
+                                                tmdb_year=tmdb_year)
                         shared_release_dates = fetch_movie_release_dates_bundle(imdb_id)
 
                         physical_release_date = get_physical_release_date(imdb_id, release_dates=shared_release_dates)
@@ -1162,7 +1233,8 @@ def process_metadata(media_items: List[Dict[str, Any]]) -> Dict[str, List[Dict[s
                      'overview': (minimal_metadata.get('overview') if minimal_metadata else None) or tmdb_item_orig.get('overview'),
                      'versions': tmdb_item_orig.get('versions', {}),
                      'content_source': tmdb_item_orig.get('content_source'),
-                     'content_source_detail': tmdb_item_orig.get('content_source_detail')
+                     'content_source_detail': tmdb_item_orig.get('content_source_detail'),
+                     'requested_at': tmdb_item_orig.get('requested_at'),
                  }
                  if processed_item_shell['media_type'] == 'movie':
                      processed_items['movies'].append(processed_item_shell)
@@ -1236,22 +1308,28 @@ def get_release_date(
             median_theatrical_date = theatrical_releases[median_index]
             logging.debug(f"Median theatrical release date for {imdb_id}: {median_theatrical_date.strftime('%Y-%m-%d')}")
 
-    # Filter out digital releases that are too close to the median theatrical release
-    if median_theatrical_date and len(digital_physical_releases) == 1:
-        plausible_digital_releases = [
-            d for d in digital_physical_releases 
-            if abs((d - median_theatrical_date).days) > 3
-        ]
-        if len(plausible_digital_releases) < len(digital_physical_releases):
-            logging.info(f"Ignored {len(digital_physical_releases) - len(plausible_digital_releases)} digital release(s) for {imdb_id} due to proximity to median theatrical release.")
-    else:
-        plausible_digital_releases = digital_physical_releases
+    # Filter out digital releases that are too close to the median theatrical
+    # release: a lone one, or a few countries when most list a later date
+    # (Cliff Booth: Japan "digital" on its cinema day, 28 countries 4 weeks
+    # later on Netflix). When most digital dates sit on the cinema date it is a
+    # real same-day release and they all count.
+    plausible_digital_releases = digital_physical_releases
+    if median_theatrical_date and digital_physical_releases:
+        far = [d for d in digital_physical_releases if abs((d - median_theatrical_date).days) > 3]
+        near_count = len(digital_physical_releases) - len(far)
+        if near_count and (len(digital_physical_releases) == 1 or near_count < len(far)):
+            plausible_digital_releases = far
+            logging.info(f"Ignored {near_count} digital release(s) for {imdb_id} due to proximity to median theatrical release.")
 
     if plausible_digital_releases:
         return min(plausible_digital_releases).strftime("%Y-%m-%d")
 
-    old_theatrical_releases = [date for date in theatrical_releases if date < current_date - timedelta(days=180)]
-    if old_theatrical_releases:
+    # A movie with no digital date counts as out 180 days after its theatrical run. The
+    # median decides: one early date is often a festival screening listed as theatrical
+    # (Paper Tiger: 2026-05-16 in France, 2026-11-26 nearly everywhere else).
+    theatrical_cutoff = current_date - timedelta(days=180)
+    old_theatrical_releases = [date for date in theatrical_releases if date < theatrical_cutoff]
+    if old_theatrical_releases and median_theatrical_date < theatrical_cutoff:
         return max(old_theatrical_releases).strftime("%Y-%m-%d")
 
     old_premiere_releases = [date for date in premiere_releases if date < current_date - timedelta(days=730)]  # 24 months
@@ -1702,8 +1780,17 @@ def refresh_release_dates(force_bypass_cache: bool = False):
 
                 new_state = item_dict['state']
                 if new_release_date == "Unknown" or new_release_date is None:
-                    new_state = "Wanted"
-                    logging.info("Release date is Unknown, setting state to Wanted")
+                    # Same rule as the Wanted queue (and _movie_refresh_state): with no
+                    # date only an early release or a manual magnet assign is scraped.
+                    # Setting the rest to Wanted bounced every dateless episode
+                    # Unreleased -> Wanted -> Unreleased on each refresh.
+                    if item_dict.get('early_release', False) or item_dict.get('content_source') == 'Magnet_Assigner':
+                        new_state = "Wanted"
+                        logging.info("Release date is Unknown, but the episode is an early release or "
+                                     "magnet-assigned: setting state to Wanted")
+                    else:
+                        new_state = "Unreleased"
+                        logging.info("Release date is Unknown, setting state to Unreleased")
                 else:
                     try:
                         release_date_dt = datetime.strptime(new_release_date, "%Y-%m-%d").date()
@@ -1715,7 +1802,10 @@ def refresh_release_dates(force_bypass_cache: bool = False):
             # A released item that's mid-scrape or in final check stays put. Sending
             # it back to Wanted made the in-flight scrape throw its results away
             # (American Dad S01E01's season pack, dropped by the startup refresh).
-            if new_state == "Wanted" and item_dict['state'] in ("Scraping", "Final_Check"):
+            # So does one whose date went Unknown: Unreleased would drop it the same way.
+            if item_dict['state'] in ("Scraping", "Final_Check") and (
+                    new_state == "Wanted"
+                    or (new_state == "Unreleased" and new_release_date in ("Unknown", None))):
                 new_state = item_dict['state']
 
             if (new_state != item_dict['state'] or

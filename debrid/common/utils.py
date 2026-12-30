@@ -1,3 +1,4 @@
+import functools
 import logging
 import os
 import re
@@ -61,6 +62,13 @@ def resolve_torrent_title(
             return scraped_title
     return provider_name
 
+AUDIO_EXTENSIONS = ('.flac', '.mp3', '.m4a', '.aac', '.ogg', '.opus', '.wav', '.aif', '.aiff', '.alac', '.wv', '.ape')
+
+
+def is_audio_file(filename: str) -> bool:
+    return (filename or '').lower().endswith(AUDIO_EXTENSIONS)
+
+
 def is_video_file(filename: str) -> bool:
     """Check if a file is a video file based on its extension"""
     result = any(filename.lower().endswith(f'.{ext}') for ext in VIDEO_EXTENSIONS)
@@ -93,9 +101,35 @@ def release_identity_has_episode_marker(*identity_fields: Optional[str]) -> bool
     checking a single field misses that.
     """
     for field in identity_fields:
-        if field and _SEASON_PACK_EPISODE_RE.search(field):
+        if field and (_SEASON_PACK_EPISODE_RE.search(field) or _names_single_episode(field)):
             return True
     return False
+
+
+# Numbers PTT reads as an episode in a pack's name: "S01.REPACK2" comes back as
+# episode 2, and "Part 2" (a cour pack, "Bleach TYBW Part 2") as episode 2 too.
+_NOT_EPISODE_NUMBER_RE = re.compile(
+    r"(?i)\b(?:(repack|proper|rerip|real)[\s._-]?\d+|part[\s._-]*\d+(?:[\s._+&-]+(?:and[\s._-]+)?\d+)*)\b")
+
+
+@functools.lru_cache(maxsize=4096)
+def _names_single_episode(field: str) -> bool:
+    """True if PTT reads one or two episode numbers in a name without SxxExx:
+    anime's "[DB]Show - 01 (...)", "Show.E02", "Show - Ep 05". Without this
+    such a single episode counted as a season pack, and the NZB health check
+    pulled the whole season onto episode 1's job (godver3/clyde#639). A batch
+    ("Show - 01-24", "Season 2 [01-12]") parses as many episodes and stays a pack.
+    REPACK2/PROPER2 and "Part N" numbers are dropped first: PTT reads them as
+    an episode, which turned "Show.S01.REPACK2" and cour packs into singles.
+    """
+    try:
+        from PTT import parse_title
+        name = os.path.basename(field.replace('\\', '/'))
+        name = _NOT_EPISODE_NUMBER_RE.sub(lambda m: m.group(1) or ' ', name)
+        episodes = parse_title(name).get('episodes') or []
+    except Exception:
+        return False
+    return 0 < len(episodes) <= 2
 
 
 def is_likely_season_pack(*identity_fields: Optional[str]) -> bool:
@@ -187,6 +221,14 @@ def is_unwanted_file(filename: str) -> bool:
 
     stem = name.rsplit(".", 1)[0] if "." in name else name
     segments = _split_release_segments(stem)
+    # Scene samples are often the release name with a "sample-" prefix
+    # ("sample-the.league.s03e01.1080p.bluray.x264-deimos.mkv"). The word after it
+    # looks like a title, so the segment rule below lets it through. The hyphen
+    # straight after "sample" plus a later episode/quality tag marks it as a sample;
+    # a show titled "Sample ..." is written with a dot or space, not "Sample-".
+    if (stem[:7].lower() == "sample-" and len(segments) > 2
+            and any(_EPISODE_RE.search(seg) or _is_quality_segment(seg) for seg in segments[1:])):
+        return True
     for index, segment in enumerate(segments):
         if segment.lower() in _JUNK_WORDS and _junk_word_segment_is_metadata(segments, index):
             return True

@@ -282,8 +282,11 @@ def build_config(settings: dict) -> dict:
     reserve_pct = _int(bm.get('playback_reserve_percent'), 11)
     reserve_min = max(1, _int(bm.get('playback_reserve_min'), 6))
     reserve_max = max(reserve_min, _int(bm.get('playback_reserve_max'), 100))
+    pipeline = min(max(_int(bm.get('pipeline_depth'), 1), 1), 8)
     for p in providers:
         p['min_idle'] = 0 if p['backup'] else min(max(warm, 0), p['max_conns'])
+        if pipeline > 1:
+            p['pipeline'] = pipeline
         p['reserve'] = reserve(p['max_conns'], reserve_pct, reserve_min, reserve_max)
     cache_gb = int(bm.get('cache_size_gb') or 0)
 
@@ -308,6 +311,7 @@ def build_config(settings: dict) -> dict:
         'data_dir': os.path.join(os.environ.get('USER_DB_CONTENT', '/user/db_content'), 'engine'),
         'cache_dir': cache_dir(bm),
         'cache_bytes': cache_gb * (1 << 30),
+        'usenet_memory_only': bool(bm.get('usenet_in_memory')),
         'mem_cache_bytes': max(64, num('buffer_memory_mb', 512)) << 20,
         'cache_expiry_seconds': num('cache_expiry_hours', 0) * 3600,
         'cache_cleanup_seconds': max(1, num('cache_cleanup_minutes', 1)) * 60,
@@ -325,6 +329,9 @@ def build_config(settings: dict) -> dict:
         'debrid_proxy': str(bm.get('debrid_proxy') or '').strip(),
         'log_level': 'debug' if bm.get('debug_logging') else 'info',
         'allowed_extensions': allowed_extensions(bm),
+        # Plex mode: the mount is the library, so a delete in the media server or
+        # in Clyde removes the file from it. Symlinked mode deletes the symlink.
+        'allow_delete': (settings.get('File Management') or {}).get('file_collection_management') == 'Plex',
         'deobfuscate_mode': {'season_ep': 'season_ep', 'index': 'index'}.get(str(bm.get('deobfuscate_mode', 'season_ep') or '').strip(), ''),
         'virtual_folders': virtual_folders(bm),
         'plex_protection': bool(bm.get('plex_playback_protection', True)) and reserve_pct > 0,

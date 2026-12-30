@@ -167,6 +167,34 @@ class BuiltinClientTests(unittest.TestCase):
         self.assertFalse(any('nzb:' in str(p) for p in params))
         self.assertFalse(any('filled_by_magnet' in s for s in sets), 'a debrid item keeps its magnet')
 
+    def test_debrid_hash_reaches_its_job(self):
+        """12-02 live: every PATCH /jobs/<torrent hash> was a 404 (the engine
+        keys debrid jobs "rd-<id>"), so debrid jobs never got cli_ids, tags or
+        renames. A 404 on a hash now patches the job carrying that hash."""
+        dj = self._with_debrid_job()
+        h = dj['hash'].lower()
+        self.engine.routes[('PATCH', f"/jobs/{dj['id']}")] = _Resp(200, dj)
+        self.engine.routes[('GET', f"/jobs/{dj['id']}")] = _Resp(200, dj)
+        for path in (f'/jobs/{h}',):
+            self.engine.routes[('PATCH', path)] = _Resp(404, {'error': 'store: job not found'})
+            self.engine.routes[('GET', path)] = _Resp(404, {'error': 'store: job not found'})
+
+        self.assertTrue(self.c.register_cli_ids(h, {'LotR.S02E05.mp4': 9}))
+        self.assertEqual([c[1] for c in self.engine.calls if c[0] == 'PATCH'][-1], f"/jobs/{dj['id']}")
+        self.assertTrue(self.c.push_tags(h, 'kids'))
+        last = [c for c in self.engine.calls if c[0] == 'PATCH'][-1]
+        self.assertEqual((last[1], last[2]['json']), (f"/jobs/{dj['id']}", {'tags': ['kids']}))
+
+        # The sync feed carries the job id, so the sync needs no lookup.
+        changes = {c['folder_name']: c for c in self.c.fetch_sync_changes_page(1, 500)[1]['changes']}
+        self.assertEqual(changes['The Rings Of Power Season 2']['job_id'], dj['id'])
+
+    def test_unknown_job_id_is_not_looked_up_as_a_hash(self):
+        self.engine.routes[('PATCH', '/jobs/gone')] = _Resp(404, {'error': 'not found'})
+        n = len(self.engine.calls)
+        self.assertFalse(self.c.register_cli_ids('gone', {'x.mkv': 1}))
+        self.assertEqual([c[:2] for c in self.engine.calls[n:]], [('PATCH', '/jobs/gone')])
+
     def test_usenet_listings_leave_out_debrid_jobs(self):
         self._with_debrid_job()
         self.assertEqual([j['info_hash'] for j in self.c.iter_queue_jobs()], ['j1'])
@@ -330,6 +358,17 @@ class EngineManagerTests(unittest.TestCase):
             s['Built-in Mount']['servers'] = bad
             with self.assertRaises(ValueError):
                 self.be.servers(s['Built-in Mount'])
+
+    def test_pipeline_depth(self):
+        s = self.settings()
+        s['Built-in Mount']['servers'] = json.dumps([{'host': 'news.a'}, {'host': 'news.b'}])
+        self.assertNotIn('pipeline', self.be.build_config(s)['providers'][0], 'off by default: unchanged config')
+        for given, want in ((2, 2), ('4', 4), (50, 8)):
+            s['Built-in Mount']['pipeline_depth'] = given
+            self.assertEqual({p['pipeline'] for p in self.be.build_config(s)['providers']}, {want})
+        for off in (1, 0, -3, 'x', ''):
+            s['Built-in Mount']['pipeline_depth'] = off
+            self.assertNotIn('pipeline', self.be.build_config(s)['providers'][0])
 
     def test_turned_off_server_is_kept_but_not_given_to_the_engine(self):
         s = self.settings()

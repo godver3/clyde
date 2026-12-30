@@ -93,6 +93,20 @@ def create_cache_key(item: Dict[str, Any], source_id: str) -> str:
     
     return '_'.join(key_parts)
 
+def seen_request_ids(cache_item) -> set:
+    """Seerr request ids a cache entry has already processed. One title can have several
+    requests (one per season, or a re-request after Curtain Call deleted it); remembering
+    all of them stops them replacing each other in the entry and being reprocessed every run.
+    Entries written before this field existed only know the one id in their data."""
+    if not isinstance(cache_item, dict):
+        return set()
+    ids = {str(i) for i in cache_item.get('request_ids') or []}
+    rid = (cache_item.get('data') or {}).get('overseerr_request_id')
+    if rid is not None:
+        ids.add(str(rid))
+    return ids
+
+
 def should_process_item(item: Dict[str, Any], source_id: str, cache: Dict[str, Any]) -> bool:
     """
     Determine if an item should be processed based on cache status.
@@ -144,6 +158,12 @@ def should_process_item(item: Dict[str, Any], source_id: str, cache: Dict[str, A
     if not isinstance(expiry_duration_hours, (int, float)) or expiry_duration_hours <= 0:
         logging.warning(f"Invalid expiry duration {expiry_duration_hours} for {cache_key}. Using default 12 hours.")
         expiry_duration_hours = 12 # Default to 12 hours if invalid
+
+    # A Seerr request this entry hasn't seen (a re-request of the same title) is new
+    if item.get('overseerr_request_id') is not None and \
+            str(item['overseerr_request_id']) not in seen_request_ids(cache_item):
+        logging.debug(f"New Seerr request {item['overseerr_request_id']} for {cache_key}. Reprocessing.")
+        return True
 
     # --- Check if cache has expired using the determined duration ---
     if datetime.now() - last_processed >= timedelta(hours=expiry_duration_hours):
@@ -205,9 +225,12 @@ def update_cache_for_item(item: Dict[str, Any], source_id: str, cache: Dict[str,
         expiry_duration_hours = retry_after_hours
     logging.debug(f"Calculated expiry for {cache_key}: {expiry_duration_hours:.2f} hours")
 
-    cache[cache_key] = {
+    entry = {
         'timestamp': datetime.now(),
         'expiry_duration_hours': expiry_duration_hours, # Store the calculated duration
         'data': item.copy()  # Store a copy of the full item data
     }
+    if item.get('overseerr_request_id') is not None:
+        entry['request_ids'] = sorted(seen_request_ids(cache.get(cache_key)) | {str(item['overseerr_request_id'])})
+    cache[cache_key] = entry
     logging.debug(f"Updated cache for {cache_key}")

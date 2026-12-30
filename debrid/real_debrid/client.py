@@ -10,10 +10,12 @@ import asyncio
 import math
 import json
 
+from ..base import has_status
 from ..base import DebridProvider, TooManyDownloadsError, ProviderUnavailableError, TorrentAdditionError, is_provider_fault
 from ..common import (
     extract_hash_from_magnet,
     timed_lru_cache,
+    is_audio_file,
     is_video_file,
     is_unwanted_file,
 )
@@ -48,6 +50,34 @@ def _write_size_cache(size_str: str):
         logging.debug(f"Successfully wrote library size '{size_str}' to cache file: {SIZE_CACHE_FILE}")
     except Exception as e:
         logging.error(f"Failed to write library size cache to {SIZE_CACHE_FILE}: {e}")
+
+# /torrents/info answers for repair checks (mount_check), per (key, torrent id).
+# The check itself (/unrestrict/check per file) is never cached; a torrent's file
+# list and links don't change within minutes, and a file that went missing is
+# still caught on the next check after the TTL.
+MOUNT_INFO_TTL = 300
+_MOUNT_INFO_MAX = 256
+_mount_info_cache: Dict[Tuple[str, str], Tuple[float, Any]] = {}
+_mount_info_lock = __import__('threading').Lock()
+
+
+def _mount_torrent_info(api_key: str, torrent_id: str):
+    key = (api_key or '', str(torrent_id))
+    now = time.monotonic()
+    with _mount_info_lock:
+        hit = _mount_info_cache.get(key)
+        if hit and now - hit[0] < MOUNT_INFO_TTL:
+            return hit[1]
+    info = make_request('GET', f'/torrents/info/{torrent_id}', api_key)
+    if info:
+        with _mount_info_lock:
+            if len(_mount_info_cache) >= _MOUNT_INFO_MAX:
+                for k in [k for k, (at, _) in _mount_info_cache.items() if now - at >= MOUNT_INFO_TTL] \
+                        or list(_mount_info_cache)[:_MOUNT_INFO_MAX // 4]:
+                    _mount_info_cache.pop(k, None)
+            _mount_info_cache[key] = (now, info)
+    return info
+
 
 class RealDebridProvider(DebridProvider):
     """Real-Debrid implementation of the DebridProvider interface"""
@@ -268,7 +298,16 @@ class RealDebridProvider(DebridProvider):
                 continue
                 
             logging.debug(f"{log_prefix} Extracted hash: {hash_value}")
-            
+
+            # Real-Debrid refused this hash with 451 (it removed the content for
+            # legal reasons), which never changes. Skip it for Real-Debrid without
+            # an API call; other providers in the chain may still serve it, so it
+            # stays off the install-wide not-wanted list.
+            if rd_blocked_hashes.is_blocked(hash_value):
+                logging.info(f"{log_prefix} Real-Debrid has blocked this hash (451) - skipping on Real-Debrid")
+                results[hash_value] = None
+                continue
+
             # Check PhalanxDB cache first if enabled and not skipped
             phalanx_cache_hit = False
             try:
@@ -298,7 +337,7 @@ class RealDebridProvider(DebridProvider):
                         torrent_id = self.add_torrent(magnet_link if magnet_link and magnet_link.startswith('magnet:') else None, temp_file_path)
                         break  # Success, exit retry loop
                     except ProviderUnavailableError as e:
-                        if "429" in str(e) and retry_attempt < max_retries - 1:
+                        if has_status(e, 429) and retry_attempt < max_retries - 1:
                             wait_time = retry_delay * (2 ** retry_attempt)  # Exponential backoff
                             logging.warning(f"{log_prefix} Rate limit (429) hit when adding torrent. Waiting {wait_time}s before retry {retry_attempt + 1}/{max_retries}.")
                             time.sleep(wait_time)
@@ -340,7 +379,7 @@ class RealDebridProvider(DebridProvider):
                         info = self.get_torrent_info(torrent_id)
                         break  # Success, exit retry loop
                     except ProviderUnavailableError as e:
-                        if "429" in str(e) and retry_attempt < max_retries - 1:
+                        if has_status(e, 429) and retry_attempt < max_retries - 1:
                             wait_time = retry_delay * (2 ** retry_attempt)  # Exponential backoff
                             logging.warning(f"{log_prefix} Rate limit (429) hit when getting torrent info. Waiting {wait_time}s before retry {retry_attempt + 1}/{max_retries}.")
                             time.sleep(wait_time)
@@ -515,10 +554,10 @@ class RealDebridProvider(DebridProvider):
             if not hash_value:
                 logging.error("Could not extract hash from magnet link or torrent file")
 
-            # RD refused this hash with 451 recently: answer the same way without
-            # another addMagnet call (each one counts toward RD's rate limit).
+            # RD refused this hash with 451: answer the same way without another
+            # addMagnet call (each one counts toward RD's rate limit).
             if hash_value and rd_blocked_hashes.is_blocked(hash_value):
-                logging.info(f"Real-Debrid blocked hash {hash_value} with 451 recently - not re-adding")
+                logging.info(f"Real-Debrid has blocked hash {hash_value} (451) - not re-adding")
                 raise ProviderUnavailableError("Request failed: 451 Client Error: Unavailable For Legal Reasons (remembered)")
 
             # Handle torrent file upload
@@ -857,7 +896,7 @@ class RealDebridProvider(DebridProvider):
             return info
             
         except Exception as e:
-            if "404" in str(e):
+            if has_status(e, 404):
                 # Torrent not found in Real-Debrid
                 self.update_status(torrent_id, TorrentStatus.REMOVED)
                 # Try to get hash from our cache to mark as removed
@@ -870,6 +909,55 @@ class RealDebridProvider(DebridProvider):
                 logging.error(f"Error getting torrent info: {str(e)}")
                 self.update_status(torrent_id, TorrentStatus.ERROR)
             return None
+
+    def add_music(self, magnet_link: str, on_added, wanted=None) -> Optional[str]:
+        """Add a torrent for its audio files, only if RD has them cached (add_torrent
+        selects video files only). wanted(paths) narrows that to some of the audio files (one
+        song of a discography); nothing wanted inside: not kept. on_added(torrent_id) runs before the files are
+        selected, so the mount sync already knows the torrent is music."""
+        hash_value = extract_hash_from_magnet(magnet_link)
+        if not hash_value or rd_blocked_hashes.is_blocked(hash_value):
+            return None
+        try:
+            result = make_request('POST', '/torrents/addMagnet', self.api_key, data={'magnet': magnet_link})
+        except ProviderUnavailableError as exc:
+            if '451' in str(exc):
+                rd_blocked_hashes.mark_blocked(hash_value)
+                return None
+            raise
+        torrent_id = (result or {}).get('id')
+        if not torrent_id:
+            return None
+        done = False
+        try:
+            on_added(torrent_id)
+            selected = False
+            for _ in range(20):
+                info = make_request('GET', f'/torrents/info/{torrent_id}', self.api_key) or {}
+                status = info.get('status')
+                if status == 'downloaded':
+                    done = True
+                    return torrent_id
+                if status == 'waiting_files_selection' and not selected:
+                    audio = [f for f in info.get('files') or [] if is_audio_file(f.get('path', ''))]
+                    if wanted:
+                        keep = set(wanted([f['path'] for f in audio]))
+                        audio = [f for f in audio if f['path'] in keep]
+                    elif any(f.get('path', '').lower().endswith('.flac') for f in audio):
+                        # A disc image's cue sheet: the mount cuts the image into its tracks.
+                        audio += [f for f in info.get('files') or [] if f.get('path', '').lower().endswith('.cue')]
+                    ids = [str(f['id']) for f in audio]
+                    if not ids:
+                        return None
+                    make_request('POST', f'/torrents/selectFiles/{torrent_id}', self.api_key, data={'files': ','.join(ids)})
+                    selected = True
+                elif status not in ('magnet_conversion', 'waiting_files_selection', 'queued'):
+                    return None  # downloading: not cached
+                time.sleep(1)
+            return None
+        finally:
+            if not done:
+                self.remove_torrent(torrent_id, 'Music: not cached', skip_hash_tracking=True)
 
     # ---- built-in mount ---------------------------------------------------
 
@@ -890,11 +978,13 @@ class RealDebridProvider(DebridProvider):
         return info.get('filename') or info.get('original_filename') or str(torrent_id), [
             {'name': f.get('path', ''), 'size': int(f.get('bytes') or 0), 'file_id': str(f.get('id'))} for f in sel]
 
-    def _mount_rd_link(self, torrent_id: str, file_id: str) -> str:
+    def _mount_rd_link(self, torrent_id: str, file_id: str, cached: bool = False) -> str:
         """The file's RD hoster link. MountFileGone(missing_provider_link)
-        when the torrent no longer has the file; other errors prove nothing."""
+        when the torrent no longer has the file; other errors prove nothing.
+        cached: reuse the torrent's info for MOUNT_INFO_TTL (repair checks)."""
         from debrid.mount_proof import MountFileGone, MISSING_PROVIDER_LINK
-        info = make_request('GET', f'/torrents/info/{torrent_id}', self.api_key)
+        info = _mount_torrent_info(self.api_key, torrent_id) if cached else \
+            make_request('GET', f'/torrents/info/{torrent_id}', self.api_key)
         sel, links = self._mount_selected(info or {}), (info or {}).get('links') or []
         ids = [str(f.get('id')) for f in sel]
         if info and str(file_id) not in ids:
@@ -977,7 +1067,10 @@ class RealDebridProvider(DebridProvider):
         """cli_mount's RD CheckFile: /unrestrict/check answering 404 = gone."""
         from debrid.mount_proof import MountFileGone, BROKEN, HEALTHY, UNKNOWN, HOSTER_UNAVAILABLE
         try:
-            link = self._mount_rd_link(torrent_id, file_id)
+            # A repair scan checks a pack file by file: without the cache every
+            # file re-downloaded the whole torrent's info (a complete-series pack
+            # was fetched 4,466 times in one repair window)
+            link = self._mount_rd_link(torrent_id, file_id, cached=True)
         except MountFileGone as gone:
             return BROKEN, gone.reason
         except Exception as exc:
@@ -1058,6 +1151,7 @@ class RealDebridProvider(DebridProvider):
             max_retries = 3
             retry_delay = 5  # Start with 5 seconds delay
             removal_successful = False
+            no_response = False
 
             logging.info(f"Attempting to remove torrent {torrent_id} from Real-Debrid (reason: {removal_reason})")
 
@@ -1065,8 +1159,14 @@ class RealDebridProvider(DebridProvider):
                 try:
                     # Use the api_key property
                     result = make_request('DELETE', f'/torrents/delete/{torrent_id}', self.api_key)
-                    # Check if the request was successful (either None for backward compatibility or success dict)
-                    if result is None or (isinstance(result, dict) and result.get('success')):
+                    # make_request returns None once its own retries are exhausted
+                    # (429/503/network), which means the DELETE did NOT happen. A
+                    # real 204 comes back as a success dict, and a 404 (already
+                    # gone) arrives as a ProviderUnavailableError handled below.
+                    if result is None:
+                        no_response = True
+                        break  # make_request already retried; don't compound the waits
+                    if isinstance(result, dict) and result.get('success'):
                         removal_successful = True
                         logging.info(f"Successfully removed torrent {torrent_id} from Real-Debrid (attempt {retry_attempt + 1})")
                         break  # Success, exit retry loop
@@ -1075,11 +1175,11 @@ class RealDebridProvider(DebridProvider):
                         logging.error(f"Unexpected response format from DELETE request: {result}")
                         raise ProviderUnavailableError(f"Unexpected response format: {result}")
                 except ProviderUnavailableError as e:
-                    if "429" in str(e) and retry_attempt < max_retries - 1:
+                    if has_status(e, 429) and retry_attempt < max_retries - 1:
                         wait_time = retry_delay * (2 ** retry_attempt)  # Exponential backoff
                         logging.warning(f"Rate limit (429) hit when removing torrent {torrent_id}. Waiting {wait_time}s before retry {retry_attempt + 1}/{max_retries}.")
                         time.sleep(wait_time)
-                    elif "404" in str(e):
+                    elif has_status(e, 404):
                         # Torrent already not found, consider as successful removal
                         removal_successful = True
                         break
@@ -1089,8 +1189,16 @@ class RealDebridProvider(DebridProvider):
                         raise  # Re-raise the error
 
             if not removal_successful:
-                logging.error(f"Failed to remove torrent {torrent_id} after {max_retries} attempts")
-                raise ProviderUnavailableError(f"Failed to remove torrent {torrent_id} after {max_retries} attempts")
+                if no_response:
+                    # The "429" marker is deliberate: callers (stalled handling,
+                    # upgrade cleanup) treat it as "abort and retry later", which is
+                    # right for exhausted retries (rate limit or outage).
+                    msg = (f"Failed to remove torrent {torrent_id}: no response after retries "
+                           f"(HTTP 429/503 or network error)")
+                else:
+                    msg = f"Failed to remove torrent {torrent_id} after {max_retries} attempts"
+                logging.error(msg)
+                raise ProviderUnavailableError(msg)
 
             # PHASE 1: Verification removed - trust DELETE response for speed
             # PHASE 4: Fetch hash AFTER successful deletion (deferred, only if needed for tracking)
@@ -1123,7 +1231,7 @@ class RealDebridProvider(DebridProvider):
         except ProviderUnavailableError:
             raise
         except Exception as e:
-            if "404" in str(e):
+            if has_status(e, 404):
                 logging.warning(f"Torrent {torrent_id} already removed from Real-Debrid")
                 # Still try to update tracking if we have the hash
                 if hash_value:

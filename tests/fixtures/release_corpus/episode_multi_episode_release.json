@@ -1,0 +1,139 @@
+{
+  "why": "A double episode file covers both episodes it names.",
+  "item": {
+    "imdb_id": "tt0898266",
+    "tmdb_id": "1",
+    "title": "The Big Bang Theory",
+    "year": 2007,
+    "type": "episode",
+    "season": 3,
+    "episode": 2,
+    "multi": false,
+    "genres": [
+      "Comedy"
+    ]
+  },
+  "metadata": {
+    "title": "The Big Bang Theory",
+    "year": 2007,
+    "runtime": 21,
+    "seasons": {
+      "3": {
+        "episode_count": 23,
+        "episodes": {
+          "1": {
+            "title": "Episode 1",
+            "first_aired": "2010-01-01T01:00:00Z"
+          },
+          "2": {
+            "title": "Episode 2",
+            "first_aired": "2010-01-01T01:00:00Z"
+          },
+          "3": {
+            "title": "Episode 3",
+            "first_aired": "2010-01-01T01:00:00Z"
+          },
+          "4": {
+            "title": "Episode 4",
+            "first_aired": "2010-01-01T01:00:00Z"
+          },
+          "5": {
+            "title": "Episode 5",
+            "first_aired": "2010-01-01T01:00:00Z"
+          },
+          "6": {
+            "title": "Episode 6",
+            "first_aired": "2010-01-01T01:00:00Z"
+          },
+          "7": {
+            "title": "Episode 7",
+            "first_aired": "2010-01-01T01:00:00Z"
+          },
+          "8": {
+            "title": "Episode 8",
+            "first_aired": "2010-01-01T01:00:00Z"
+          },
+          "9": {
+            "title": "Episode 9",
+            "first_aired": "2010-01-01T01:00:00Z"
+          },
+          "10": {
+            "title": "Episode 10",
+            "first_aired": "2010-01-01T01:00:00Z"
+          },
+          "11": {
+            "title": "Episode 11",
+            "first_aired": "2010-01-01T01:00:00Z"
+          },
+          "12": {
+            "title": "Episode 12",
+            "first_aired": "2010-01-01T01:00:00Z"
+          },
+          "13": {
+            "title": "Episode 13",
+            "first_aired": "2010-01-01T01:00:00Z"
+          },
+          "14": {
+            "title": "Episode 14",
+            "first_aired": "2010-01-01T01:00:00Z"
+          },
+          "15": {
+            "title": "Episode 15",
+            "first_aired": "2010-01-01T01:00:00Z"
+          },
+          "16": {
+            "title": "Episode 16",
+            "first_aired": "2010-01-01T01:00:00Z"
+          },
+          "17": {
+            "title": "Episode 17",
+            "first_aired": "2010-01-01T01:00:00Z"
+          },
+          "18": {
+            "title": "Episode 18",
+            "first_aired": "2010-01-01T01:00:00Z"
+          },
+          "19": {
+            "title": "Episode 19",
+            "first_aired": "2010-01-01T01:00:00Z"
+          },
+          "20": {
+            "title": "Episode 20",
+            "first_aired": "2010-01-01T01:00:00Z"
+          },
+          "21": {
+            "title": "Episode 21",
+            "first_aired": "2010-01-01T01:00:00Z"
+          },
+          "22": {
+            "title": "Episode 22",
+            "first_aired": "2010-01-01T01:00:00Z"
+          },
+          "23": {
+            "title": "Episode 23",
+            "first_aired": "2010-01-01T01:00:00Z"
+          }
+        }
+      }
+    }
+  },
+  "releases": [
+    {
+      "title": "The.Big.Bang.Theory.S03E01E02.1080p.BluRay.x264-GRP",
+      "size": 1.2,
+      "seeders": 50
+    },
+    {
+      "title": "The.Big.Bang.Theory.S03E02.1080p.BluRay.x264-GRP",
+      "size": 0.6,
+      "seeders": 50
+    }
+  ],
+  "expect": {
+    "accepted": [
+      "The.Big.Bang.Theory.S03E02.1080p.BluRay.x264-GRP",
+      "The.Big.Bang.Theory.S03E01E02.1080p.BluRay.x264-GRP"
+    ],
+    "best": "The.Big.Bang.Theory.S03E02.1080p.BluRay.x264-GRP"
+  }
+}

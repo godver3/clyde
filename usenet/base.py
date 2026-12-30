@@ -24,9 +24,10 @@ REPAIR_API = 'repair_api'        # list/delete/recheck health records, repair ru
 STATS = 'stats'                  # get_debug_stats (pool use, active streams, mount detail)
 SYNC_FEED = 'sync_feed'          # fetch_sync_changes_page (entry changes since a timestamp)
 LOGS = 'logs'                    # fetch_logs / share_logs (the backend's own logs)
+VOLUME_ORDER = 'volume_order'    # volume_order_* (old imports whose RAR volumes were joined in the wrong order)
 
 ALL_CAPABILITIES = frozenset({RENAME, TAGS, CLI_IDS, DEBRID_SYNC, EXACT_REMOVE, SIDECAR, QUEUE,
-                              REPAIR_API, STATS, SYNC_FEED, LOGS})
+                              REPAIR_API, STATS, SYNC_FEED, LOGS, VOLUME_ORDER})
 
 
 # One method per capability, for clients that don't declare CAPABILITIES
@@ -43,6 +44,7 @@ _PROBE_METHOD = {
     STATS: 'get_debug_stats',
     SYNC_FEED: 'fetch_sync_changes_page',
     LOGS: 'fetch_logs',
+    VOLUME_ORDER: 'volume_order_status',
 }
 
 
@@ -101,13 +103,15 @@ class UsenetBackend(Protocol):
     def delete_queue_job(self, info_hash: str) -> Optional[int]: ...
     def iter_library_nzbs(self, page_size: int = 100, timeout: int = 10): ...
     def list_repair_health(self, timeout: int = 60, status: str = '') -> Optional[list]: ...
+    def get_entry_health(self, entry_name: str, timeout: int = 10, job_id: str = '') -> Optional[dict]: ...
     def delete_repair_health(self, entry_name: str) -> Optional[int]: ...
-    def recheck_entry_health(self, entry_name: str, timeout: int = 30) -> Optional[int]: ...
+    def recheck_entry_health(self, entry_name: str, timeout: int = 30, job_id: str = '') -> Optional[int]: ...
     def get_repair_status(self) -> Optional[dict]: ...
     def stop_repair(self) -> Optional[int]: ...
     def sync_torrent(self, info_hash: str, rd_id: str = '') -> Optional[int]: ...
     def delete_mount_torrent(self, info_hash: str) -> Optional[int]: ...
-    def iter_mount_torrents(self, page_size: int = 500, timeout: int = 30): ...
+    def iter_mount_torrents(self, page_size: int = 100, timeout: int = 30): ...
+    def missing_mount_torrents(self, names) -> set: ...
     def run_health_scan(self, protocol: str, full: bool = False, wait: bool = False,
                         timeout: int = 300, log_label: str = '') -> bool: ...
     def get_debug_stats(self, timeout: int = 10) -> Optional[dict]: ...
@@ -115,6 +119,10 @@ class UsenetBackend(Protocol):
     def fetch_sync_changes_page(self, page: int, limit: int, since_ts: int = 0, timeout: int = 60): ...
     def fetch_logs(self, lines: int = 1000, level: str = 'all') -> dict: ...
     def share_logs(self) -> str: ...
+    def volume_order_status(self, estimate: bool = False) -> Tuple[Optional[int], Any]: ...
+    def volume_order_run(self, again: bool = False) -> Tuple[Optional[int], Any]: ...
+    def volume_order_stop(self) -> Tuple[Optional[int], Any]: ...
+    def volume_order_action(self, action: str, job_id: str) -> Tuple[Optional[int], Any]: ...
 
 
 class UnsupportedFeaturesMixin:
@@ -171,10 +179,13 @@ class UnsupportedFeaturesMixin:
     def list_repair_health(self, timeout=60, status=''):
         return None
 
+    def get_entry_health(self, entry_name, timeout=10, job_id=''):
+        return None
+
     def delete_repair_health(self, entry_name):
         return None
 
-    def recheck_entry_health(self, entry_name, timeout=30):
+    def recheck_entry_health(self, entry_name, timeout=30, job_id=''):
         return None
 
     def get_repair_status(self):
@@ -189,8 +200,11 @@ class UnsupportedFeaturesMixin:
     def delete_mount_torrent(self, info_hash):
         return None
 
-    def iter_mount_torrents(self, page_size=500, timeout=30):
+    def iter_mount_torrents(self, page_size=100, timeout=30):
         return iter(())
+
+    def missing_mount_torrents(self, names):
+        return set()
 
     def run_health_scan(self, protocol, full=False, wait=False, timeout=300, log_label=''):
         return False
@@ -209,3 +223,15 @@ class UnsupportedFeaturesMixin:
 
     def share_logs(self):
         raise NotImplementedError('this usenet backend has no log API')
+
+    def volume_order_status(self, estimate=False):
+        return None, None
+
+    def volume_order_run(self, again=False):
+        return None, None
+
+    def volume_order_stop(self):
+        return None, None
+
+    def volume_order_action(self, action, job_id):
+        return None, None

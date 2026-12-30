@@ -3,7 +3,7 @@ from .core import get_db_connection, initialize_notifications_table
 from .torrent_tracking import create_torrent_tracking_table
 from .content_source_retry import create_retry_queue_table
 from .nzb_repair_activity import create_nzb_repair_activity_table
-from .nzb_playback_repair import create_nzb_playback_repair_table
+from .repair_scan import create_repair_scan_table
 from .scraper_grabs import create_scraper_grabs_table
 from .plex_reported_issues import create_plex_reported_issues_table
 import os
@@ -199,6 +199,9 @@ def migrate_schema():
         if 'excluded_release_id' not in columns:
             conn.execute('ALTER TABLE media_items ADD COLUMN excluded_release_id TEXT')
             logging.info("Successfully added excluded_release_id column to media_items table.")
+        if 'excluded_release_names' not in columns:
+            conn.execute('ALTER TABLE media_items ADD COLUMN excluded_release_names TEXT')
+            logging.info("Successfully added excluded_release_names column to media_items table.")
         if 'replaced_files' not in columns:
             conn.execute('ALTER TABLE media_items ADD COLUMN replaced_files TEXT')
             logging.info("Successfully added replaced_files column to media_items table.")
@@ -283,6 +286,10 @@ def migrate_schema():
         if 'debrid_folder_name' not in columns:
             conn.execute('ALTER TABLE media_items ADD COLUMN debrid_folder_name TEXT')
             logging.info("Successfully added debrid_folder_name column to media_items table.")
+        from .episode_identity import ensure_episode_identity_columns
+        ensure_episode_identity_columns(conn)
+        from .state_history import ensure_state_history
+        ensure_state_history(conn)
 
         # ============================================
         # Overlay System Tables
@@ -500,12 +507,6 @@ def migrate_schema():
             ''')
             logging.info("Successfully executed CREATE INDEX for idx_media_items_upcoming_releases.")
 
-        # Index for fast state-based queries (get_item_count_by_state)
-        if 'idx_media_items_state' not in existing_indexes:
-            logging.info("Attempting to create index idx_media_items_state...")
-            conn.execute('CREATE INDEX IF NOT EXISTS idx_media_items_state ON media_items(state);')
-            logging.info("Successfully executed CREATE INDEX for idx_media_items_state.")
-
         # Composite index for Blacklisted queries (state + ghostlisted for covering index)
         if 'idx_media_items_state_ghostlisted' not in existing_indexes:
             logging.info("Attempting to create index idx_media_items_state_ghostlisted...")
@@ -609,6 +610,13 @@ def migrate_schema():
             if 'failure_reason' not in columns:
                 conn.execute('ALTER TABLE symlinked_files_verification ADD COLUMN failure_reason TEXT')
                 logging.info("Successfully added failure_reason column to symlinked_files_verification table.")
+
+        # add_symlinked_file_for_verification looks a row up by (media_item_id, full_path) on every
+        # add, and the pending-verification queries filter on (verified, permanently_failed).
+        conn.execute('CREATE INDEX IF NOT EXISTS idx_symlinked_files_verification_item_path '
+                     'ON symlinked_files_verification(media_item_id, full_path)')
+        conn.execute('CREATE INDEX IF NOT EXISTS idx_symlinked_files_verification_status '
+                     'ON symlinked_files_verification(verified, permanently_failed)')
 
         # Fix future timestamps in statistics_summary table
         cursor.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='statistics_summary'")
@@ -868,16 +876,27 @@ def migrate_schema():
     finally:
         conn.close()
 
+def _drop_table_if_exists(name):
+    conn = get_db_connection()
+    try:
+        conn.execute(f'DROP TABLE IF EXISTS {name}')
+        conn.commit()
+    except Exception as e:
+        logging.warning(f"[Migration] Could not drop {name}: {e}")
+    finally:
+        conn.close()
+
+
 def verify_database():
     create_tables()
     migrate_schema()
     create_torrent_tracking_table()
     create_retry_queue_table()
     create_nzb_repair_activity_table()
-    # verify_database() is the startup path for existing installations.
-    # create_database() is only used for a brand-new database, so keeping the
-    # playback table solely there leaves upgraded databases without it.
-    create_nzb_playback_repair_table()
+    # Playback repairs now go back to Wanted like every other repair; their
+    # tracking table is gone.
+    _drop_table_if_exists('nzb_playback_repairs')
+    create_repair_scan_table()
     create_scraper_grabs_table()
     create_plex_reported_issues_table()
 
@@ -893,16 +912,31 @@ def verify_database():
         logging.error(f"Error ensuring overlay_removal_queue table: {e}")
     
     # Add statistics indexes
-    from .migrations import add_statistics_indexes, add_search_performance_indexes, add_statistics_composite_indexes, add_database_page_indexes, add_library_covering_index
+    from .migrations import add_statistics_indexes, add_search_performance_indexes, add_statistics_composite_indexes, add_database_page_indexes, add_library_covering_index, drop_redundant_media_items_indexes
     add_statistics_indexes()
     add_statistics_composite_indexes()
 
     # PHASE 1.3: Add search performance indexes
     add_search_performance_indexes()
     add_database_page_indexes()
+    # Drop indexes made redundant by wider ones (also removes them from existing installs)
+    drop_redundant_media_items_indexes()
 
     # Library page covering index for GROUP BY query performance
     add_library_covering_index()
+
+    # Stable episode IDs for rows that have none yet (database/episode_identity.py)
+    try:
+        from .episode_identity import fill_missing_episode_ids, log_renumbered
+        fill_missing_episode_ids()
+        log_renumbered()
+    except Exception as e:
+        logging.error(f"Error filling episode IDs: {e}")
+    try:
+        from .state_history import prune_state_history
+        prune_state_history()
+    except Exception as e:
+        logging.error(f"Error pruning item state history: {e}")
 
     # Initialize overlay system tables
     try:
@@ -999,6 +1033,7 @@ def create_tables():
                 title_aliases TEXT,
                 disable_not_wanted_check BOOLEAN DEFAULT FALSE,
                 excluded_release_id TEXT,
+                excluded_release_names TEXT,
                 replaced_files TEXT,
                 physical_release_date DATE,
                 plex_verified BOOLEAN DEFAULT FALSE,

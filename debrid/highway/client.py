@@ -13,6 +13,7 @@ so the mount for symlinks is an rclone WebDAV mount of that folder.
 import asyncio
 import hashlib
 import logging
+from ..base import has_status
 import os
 import re
 from datetime import datetime, timezone
@@ -404,7 +405,16 @@ class HighwayProvider(DebridProvider):
             logging.error(f"Error listing HighWay torrents: {str(e)}")
             return []
 
+    @staticmethod
+    def _delete_already_gone(err: Any) -> bool:
+        text = str(err or '').lower()
+        return has_status(text, 404) or any(marker in text for marker in ('not found', 'not_found', 'does not exist', 'no such'))
+
     def remove_torrent(self, torrent_id: str, removal_reason: Optional[str] = None) -> bool:
+        """Delete a torrent. Returns True once it is gone (including "already gone").
+
+        Any other failure raises ProviderUnavailableError, like Real-Debrid, AllDebrid
+        and Premiumize, so callers never report a removal that did not happen."""
         transfer_id, hash_value = self._split_id(torrent_id)
         try:
             result = hw.delete_torrent(self.api_key, transfer_id)
@@ -412,23 +422,24 @@ class HighwayProvider(DebridProvider):
                 existing = self._find_by_hash(hash_value)
                 if existing:
                     result = hw.delete_torrent(self.api_key, str(existing['id']))
-            if not result.get('removed'):
-                if result.get('reason') == 'not_owner':
-                    logging.warning(f"HighWay token may not remove torrent {torrent_id} (added with another token)")
-                    return False
-                if result.get('reason') != 'not_found':
-                    return False
-            self.update_status(torrent_id, TorrentStatus.REMOVED)
-            for known_hash, known_id in list(self._all_torrent_ids.items()):
-                if known_id == str(torrent_id) or known_hash == hash_value:
-                    self._all_torrent_ids.pop(known_hash, None)
-            if hash_value:
-                self._cached_torrent_ids.pop(hash_value, None)
-                self._cached_torrent_titles.pop(hash_value, None)
-            return True
         except Exception as e:
-            logging.error(f"Error removing HighWay torrent {torrent_id}: {str(e)}")
-            return False
+            if not self._delete_already_gone(e):
+                logging.error(f"Error removing HighWay torrent {torrent_id}: {str(e)}")
+                raise ProviderUnavailableError(f"HighWay delete of {torrent_id} failed: {e}") from e
+            result = {'removed': False, 'reason': 'not_found'}
+        if not result.get('removed') and result.get('reason') != 'not_found':
+            if result.get('reason') == 'not_owner':
+                logging.warning(f"HighWay token may not remove torrent {torrent_id} (added with another token)")
+            raise ProviderUnavailableError(
+                f"HighWay delete of {torrent_id} failed: {result.get('reason') or result}")
+        self.update_status(torrent_id, TorrentStatus.REMOVED)
+        for known_hash, known_id in list(self._all_torrent_ids.items()):
+            if known_id == str(torrent_id) or known_hash == hash_value:
+                self._all_torrent_ids.pop(known_hash, None)
+        if hash_value:
+            self._cached_torrent_ids.pop(hash_value, None)
+            self._cached_torrent_titles.pop(hash_value, None)
+        return True
 
     def get_torrent_file_list(self, magnet_link: str) -> Optional[Tuple[List[Dict], str, str]]:
         """Files of a cached torrent: temporary add (instant for cached content), read, remove again.
@@ -456,4 +467,7 @@ class HighwayProvider(DebridProvider):
             return None
         finally:
             if torrent_id:
-                self.remove_torrent(torrent_id, "Temporary add for file listing")
+                try:
+                    self.remove_torrent(torrent_id, "Temporary add for file listing")
+                except Exception as e:
+                    logging.error(f"Error removing temporary HighWay torrent {torrent_id}: {str(e)}")

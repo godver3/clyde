@@ -5,6 +5,7 @@ from typing import List, Dict, Any, Tuple
 import os
 import pickle
 from datetime import datetime, timedelta
+from content_checkers.content_cache_management import seen_request_ids
 
 DEFAULT_TAKE = 100
 REQUEST_TIMEOUT = 15  # seconds
@@ -331,6 +332,16 @@ def get_wanted_from_overseerr(versions: Dict[str, bool], source_id: str | None =
 
                 media = item.get('media', {})
 
+                if media.get('mediaType') == 'music' and parse_bool(source.get('music_requests', False)):
+                    requested_by = item.get('requestedBy') or {}
+                    requester = requested_by.get('displayName') or requested_by.get('email') or 'Unknown'
+                    if _source_allows_requester(allowed_requesters, requester):
+                        from music import seerr
+                        seerr.take(source_id, item.get('id'), media.get('mbId'), requester)
+                    else:
+                        ignored_by_requester += 1
+                    continue
+
                 if media.get('mediaType') in ['movie', 'tv']:
                     # Extract requester information
                     requested_by = item.get('requestedBy', {})
@@ -350,7 +361,9 @@ def get_wanted_from_overseerr(versions: Dict[str, bool], source_id: str | None =
                         'media_type': media.get('mediaType'),
                         'content_source': item.get('content_source'),
                         'content_source_detail': requester_display_name,  # Store requester name
-                        'overseerr_request_id': request_id  # Store request ID for tracking
+                        'overseerr_request_id': request_id,  # Store request ID for tracking
+                        # lets a request made after Curtain Call deleted the title lift its blacklist entry
+                        'requested_at': item.get('createdAt'),
                     }
 
                     # Handle season information for TV shows when partial requests are allowed
@@ -366,20 +379,24 @@ def get_wanted_from_overseerr(versions: Dict[str, bool], source_id: str | None =
                             cache_key += f"_s{'_'.join(map(str, wanted_item['requested_seasons']))}"
                         
                         cache_item = cache.get(cache_key)
-                        
-                        if cache_item:
-                            last_processed = cache_item['timestamp']
-                            # For TV shows, only use cache if it's the same seasons
-                            if (current_time - last_processed < timedelta(days=CACHE_EXPIRY_DAYS) and
+                        fresh = bool(cache_item) and current_time - cache_item['timestamp'] < timedelta(days=CACHE_EXPIRY_DAYS)
+                        seen = seen_request_ids(cache_item) if fresh else set()
+
+                        if fresh:
+                            # For TV shows, only use cache if it's the same seasons. A request id
+                            # this entry hasn't seen (a re-request of the same title) is new.
+                            if (str(request_id) in seen and
                                 (wanted_item['media_type'] != 'tv' or
                                  wanted_item.get('requested_seasons') == cache_item['data'].get('requested_seasons'))):
                                 cache_skipped += 1
                                 continue
-                        
-                        # Add or update cache entry
+
+                        # Add or update cache entry; every request id seen for this title is kept,
+                        # so several requests for one title don't replace each other every run
                         cache[cache_key] = {
                             'timestamp': current_time,
-                            'data': wanted_item
+                            'data': wanted_item,
+                            'request_ids': sorted(seen | {str(request_id)}),
                         }
                     
                     wanted_items.append(wanted_item)
@@ -450,19 +467,22 @@ def get_overseerr_request_id(overseerr_url: str, overseerr_api_key: str, tmdb_id
         logging.error(f"Error getting Overseerr request ID for TMDB {tmdb_id}: {e}")
         return None
 
-def get_tmdb_from_imdb(imdb_id: str) -> tuple[int | None, str | None]:
+def get_tmdb_from_imdb(imdb_id: str, overseerr_url: str = None, api_key: str = None) -> tuple[int | None, str | None]:
     """
     Convert IMDB ID to TMDB ID using Overseerr's search API
 
     Args:
         imdb_id: IMDB ID (e.g., "tt0137523")
+        overseerr_url, api_key: the Overseerr to ask. The 'Overseerr' settings
+            section they fall back to is never written (Overseerr is set up as a
+            content source), so callers pass the source's own.
 
     Returns:
         tuple: (tmdb_id, media_type) or (None, None) if not found
     """
     try:
-        overseerr_url = get_setting('Overseerr', 'overseerr_url')
-        api_key = get_setting('Overseerr', 'overseerr_api_key')
+        overseerr_url = overseerr_url or get_setting('Overseerr', 'overseerr_url')
+        api_key = api_key or get_setting('Overseerr', 'overseerr_api_key')
 
         if not overseerr_url or not api_key:
             return None, None
@@ -523,7 +543,7 @@ def remove_from_overseerr_by_tmdb_id(tmdb_id: int, media_type: str, imdb_id: str
         # If no TMDB ID but have IMDB ID, try to convert
         if not tmdb_id and imdb_id:
             logging.info(f"No TMDB ID available, attempting to convert IMDB {imdb_id}")
-            tmdb_id, converted_media_type = get_tmdb_from_imdb(imdb_id)
+            tmdb_id, converted_media_type = get_tmdb_from_imdb(imdb_id, overseerr_url, api_key)
             if tmdb_id:
                 media_type = converted_media_type or media_type
                 logging.info(f"Successfully converted IMDB {imdb_id} to TMDB {tmdb_id}")

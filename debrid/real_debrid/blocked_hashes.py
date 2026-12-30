@@ -1,10 +1,11 @@
-"""Real-Debrid-only memory of hashes it refused with 451 (legal block).
+"""Real-Debrid-only list of hashes it refused with 451 (legal block).
 
-A 451 stays off the install-wide not-wanted list on purpose: another provider
-may serve the hash. Without this memory every Adding attempt re-sent each
-blocked magnet to RD (about 40 addMagnet calls per attempt for one item),
-which pushed RD into 429s. Entries expire so a lifted block is retried.
-Kept on disk so a restart does not start the burst again.
+Real-Debrid answers 451 for content it removed from its cache for legal
+reasons, and that removal is permanent, so a blocked hash is never sent to
+Real-Debrid again (each retry also counted toward RD's rate limit and pushed
+it into 429s). It stays off the install-wide not-wanted list on purpose:
+other debrid providers still serve these hashes. Kept on disk so a restart
+does not start the burst again.
 """
 import json
 import logging
@@ -14,7 +15,6 @@ import time
 
 from utilities.atomic_io import atomic_write_bytes
 
-TTL_SECONDS = 24 * 3600
 
 _lock = threading.Lock()
 _blocked = None  # hash -> unix time it was blocked
@@ -33,9 +33,9 @@ def _load():
         with open(_path(), 'r', encoding='utf-8') as f:
             data = json.load(f)
         if isinstance(data, dict):
-            now = time.time()
+            # Values are the time each hash was blocked (kept for reference).
             _blocked = {str(h).lower(): float(t) for h, t in data.items()
-                        if isinstance(t, (int, float)) and now - t < TTL_SECONDS}
+                        if isinstance(t, (int, float))}
     except FileNotFoundError:
         pass
     except Exception as e:
@@ -63,15 +63,7 @@ def is_blocked(hash_value):
         return False
     key = str(hash_value).lower()
     with _lock:
-        blocked = _load()
-        at = blocked.get(key)
-        if at is None:
-            return False
-        if time.time() - at >= TTL_SECONDS:
-            del blocked[key]
-            _save()
-            return False
-        return True
+        return key in _load()
 
 
 def _reset_for_tests():

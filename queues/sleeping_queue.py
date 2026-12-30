@@ -159,7 +159,8 @@ class SleepingQueue:
                 continue
 
             # Get version-specific wake limit if it exists
-            version = item.get('version', 'Default')
+            # '1080p*' (a rescraped row) uses the 1080p version's wake limit, as Scraping does.
+            version = (item.get('version') or 'Default').rstrip('*')
             version_settings = config.get('Scraping', {}).get('versions', {}).get(version, {})
             wake_limit = resolve_wake_limit(version_settings, default_wake_limit)
             if wake_limit == NEVER_SLEEP:
@@ -208,7 +209,9 @@ class SleepingQueue:
             item_identifier = queue_manager.generate_identifier(item)
 
             # Call the new method in queue_manager
-            queue_manager.initiate_final_check_or_blacklist(item, "Sleeping")
+            from database.state_history import state_change_reason
+            with state_change_reason("wake limit reached while sleeping"):
+                queue_manager.initiate_final_check_or_blacklist(item, "Sleeping")
 
             # REMOVE ITEM IS NO LONGER NEEDED HERE - initiate_final_check_or_blacklist handles removal via _move_item_to_queue or move_to_blacklisted
 

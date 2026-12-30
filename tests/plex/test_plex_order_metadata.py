@@ -46,9 +46,22 @@ class Ep:
 class Show:
     title = 'Firefly'
 
+    ratingKey = 7
+
     def __init__(self, eps, ordering='aired'):
         self.eps, self.refreshed = eps, False
         self.ordering = ordering
+        self.forced = False
+        show = self
+
+        class Server:
+            _session = mock.Mock()
+
+            def query(self, path, method=None):
+                assert path == '/library/metadata/7/refresh?force=1', path
+                show.refreshed = show.forced = True
+
+        self._server = Server()
 
     def preferences(self):
         return [mock.Mock(id='showOrdering', value=self.ordering,
@@ -113,7 +126,8 @@ class PlexOrderMetadataTests(unittest.TestCase):
             note = pom.release_for_nfo('tt1')
         self.assertEqual(show.ordering, 'tmdbAiring')
         self.assertIn('numbered by TMDB', note)
-        self.assertTrue(show.refreshed)
+        # Forced even though unlocking already refreshed it: the ordering changed
+        self.assertTrue(show.forced)
 
     def test_new_episodes_of_shows_without_nfo_files_are_left_alone(self):
         with mock.patch.object(pom, '_nfo_mode', return_value=False), \
@@ -128,6 +142,31 @@ class PlexOrderMetadataTests(unittest.TestCase):
             notes = pom.pin_new_nfo_shows(['tt1', None, 'tt1'])
         self.assertEqual((show.ordering, show.refreshed), ('tmdbAiring', True))
         self.assertEqual(notes, {'tt1': 'numbered by TMDB in Plex'})
+
+    def test_new_episodes_of_a_show_keeping_its_snapshot_leave_the_ordering(self):
+        """'All shows': every show with new episodes is an NFO show, but one
+        keeping its Plex snapshot NFOs keeps the library's ordering."""
+        show = Show([], ordering='aired')
+        with mock.patch.object(pom, '_nfo_mode', return_value=True), \
+                mock.patch('utilities.nfo_writer.keeps_snapshot', return_value=True), \
+                mock.patch.object(pom, '_plex_show', return_value=(show, None)):
+            self.assertEqual(pom.pin_new_nfo_shows(['tt1']), {})
+        self.assertEqual((show.ordering, show.refreshed), ('aired', False))
+
+    def test_back_to_default_order_in_all_mode_puts_the_ordering_back(self):
+        """A custom-order show (pinned to TMDB for its NFOs) set back to its
+        default order in 'All shows' gets its snapshot NFOs back, and its own
+        ordering, not a TMDB pin."""
+        show = Show([Ep(1, 1, 'x')], ordering='aired')
+        with mock.patch.object(pom, '_plex_show', return_value=(show, None)):
+            self.assertTrue(pom.pin_tmdb_ordering(show, 'tt1'))
+            self.assertEqual(show.ordering, 'tmdbAiring')
+            with mock.patch('utilities.nfo_writer.keeps_snapshot', return_value=True):
+                note = pom.release_for_nfo('tt1')
+        self.assertEqual(show.ordering, 'aired')
+        self.assertTrue(show.forced)
+        self.assertNotIn('numbered by TMDB', note)
+        self.assertFalse(pom.is_pinned('tt1'))
 
 
 class PinRecordTests(unittest.TestCase):

@@ -11,6 +11,7 @@ from ._common import logger
 from .collected import process_library_names
 from .scan_cleanup import plex_connection_settings
 from .sections_scan import PLEX_MODE_SCAN_COOLDOWN, _mirrored_library_path, claim_plex_mode_scan
+from . import scan_recheck as _scan_recheck
 
 def plex_update_item(item: Dict[str, Any]) -> bool:
     # Get display name for logging (title if available, otherwise path)
@@ -127,12 +128,22 @@ def plex_update_item(item: Dict[str, Any]) -> bool:
             if not claim_plex_mode_scan(dir_path):
                 logger.debug(f"Skipping Plex section.update for '{section_name}' on '{dir_path}' — scanned under {PLEX_MODE_SCAN_COOLDOWN}s ago")
                 return True
+            # Symlink mode follows Plex's scan activity (Plex can accept a scan request
+            # and not run it): a scan asked for while Plex is scanning is sent when it's
+            # done, and a sent one is checked as soon as Plex is idle again.
+            _follow = not item.get('_scan_recheck') and _scan_recheck.applies()
+            if _follow and _scan_recheck.plex_busy():
+                logger.info(f"Plex is scanning; scanning '{dir_path}' in '{section_name}' when it finishes")
+                _scan_recheck.hold(directory, item_type)
+                return True
             logger.debug(f"Starting Plex section.update for '{section_name}' on '{dir_path}' (timeout {plex_update_timeout}s)")
             try:
                 with ThreadPoolExecutor(max_workers=1) as _executor:
                     future = _executor.submit(sec.update, path=dir_path)
                     future.result(timeout=plex_update_timeout)
                 logger.debug(f"Completed Plex section.update for '{section_name}' on '{dir_path}'")
+                if _follow:
+                    _scan_recheck.sent(directory, item_type)
                 return True
             except TimeoutError:
                 logger.error(f"Plex section.update timed out after {plex_update_timeout}s for section '{section_name}' on '{dir_path}'")
@@ -247,7 +258,12 @@ def plex_update_item(item: Dict[str, Any]) -> bool:
         # Fallback: Try to match by content type folder for custom folders
         # This handles cases like /mnt/symlinked/Test/Movies where the exact path doesn't match
         # but we can infer the content type from the folder name
-        if not found_matching_section and item_type:
+        # Plex mode scans release folders on the mount, never a symlink tree: scanning
+        # their parent folder in a library that doesn't hold it does nothing in Plex
+        # but looked like a scan Plex took (and put that one folder on the cooldown,
+        # so every other release's scan was skipped for 10 minutes).
+        plex_mode = get_setting('File Management', 'file_collection_management') == 'Plex'
+        if not found_matching_section and item_type and not plex_mode:
             try:
                 from utilities.path_utils import get_content_folder_path
 
@@ -301,6 +317,16 @@ def plex_update_item(item: Dict[str, Any]) -> bool:
             )
             if not _tried_a_section:
                 item['_plex_scan_outcome'] = 'no_library'
+            if plex_mode:
+                try:
+                    from .sections_scan import warn_plex_mode_no_library
+                    _locations = []
+                    for _s in plex.library.sections():
+                        if (item_type == 'movie' and _s.type == 'movie') or (item_type == 'episode' and _s.type == 'show'):
+                            _locations.extend(getattr(_s, 'locations', None) or [])
+                    warn_plex_mode_no_library(directory, _locations)
+                except Exception as _hint_err:
+                    logger.debug(f"Plex mount hint failed: {_hint_err}")
             return False
 
         return False  # Should not be reached, but as final fallback

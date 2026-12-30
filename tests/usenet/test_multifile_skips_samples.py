@@ -50,3 +50,21 @@ def test_real_trailer_park_boys_names_from_the_2026_11_23_add(lls):
              f"{folder}/sample-trailer.park.boys.s11e10.1080p.webrip.x264-morose.mkv",
              f"{folder}/Trailer.Park.Boys.S10E10.1080p.WEBRip.x264-DEFLATE.REPACK.mkv"]
     assert lls._additional_video_files(found, primary) == [found[3]]
+
+
+def test_sample_prefixed_release_name_is_not_another_version(lls):
+    # The League S03E01 (2026-11-29): "sample-<release>.mkv" next to the episode
+    # became a second Collected row with its own library symlink.
+    folder = "/mnt/__all__/The.League.S03E01.The.Lockout.EXTENDED.1080p.BluRay.x264-DEiMOS"
+    primary = f"{folder}/The.League.S03E01.The.Lockout.EXTENDED.1080p.BluRay.x264-DEiMOS.mkv"
+    sample = f"{folder}/sample-the.league.s03e01.the.lockout.extended.1080p.bluray.x264-deimos.mkv"
+    assert lls._additional_video_files([primary, sample], primary) == []
+
+
+def test_sample_affix_of_the_primary_name_is_skipped_even_with_title_words(lls):
+    folder = "/mnt/__all__/Sample.Size.S01E01.1080p"
+    primary = f"{folder}/Sample.Size.S01E01.1080p.mkv"
+    sample = f"{folder}/Sample.Size.S01E01.1080p.sample.mkv"
+    other = f"{folder}/Sample.Size.S01E01.720p.mkv"
+    assert lls._additional_video_files([primary, sample], primary) == []
+    assert sample not in lls._additional_video_files([primary, sample, other], primary)

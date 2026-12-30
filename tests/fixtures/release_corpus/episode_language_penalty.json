@@ -1,0 +1,139 @@
+{
+  "why": "German and French releases of How I Met Your Mother rank after English ones.",
+  "item": {
+    "imdb_id": "tt0460649",
+    "tmdb_id": "1",
+    "title": "How I Met Your Mother",
+    "year": 2005,
+    "type": "episode",
+    "season": 1,
+    "episode": 18,
+    "multi": false,
+    "genres": [
+      "Comedy"
+    ]
+  },
+  "metadata": {
+    "title": "How I Met Your Mother",
+    "year": 2005,
+    "runtime": 22,
+    "seasons": {
+      "1": {
+        "episode_count": 22,
+        "episodes": {
+          "1": {
+            "title": "Episode 1",
+            "first_aired": "2010-01-01T01:00:00Z"
+          },
+          "2": {
+            "title": "Episode 2",
+            "first_aired": "2010-01-01T01:00:00Z"
+          },
+          "3": {
+            "title": "Episode 3",
+            "first_aired": "2010-01-01T01:00:00Z"
+          },
+          "4": {
+            "title": "Episode 4",
+            "first_aired": "2010-01-01T01:00:00Z"
+          },
+          "5": {
+            "title": "Episode 5",
+            "first_aired": "2010-01-01T01:00:00Z"
+          },
+          "6": {
+            "title": "Episode 6",
+            "first_aired": "2010-01-01T01:00:00Z"
+          },
+          "7": {
+            "title": "Episode 7",
+            "first_aired": "2010-01-01T01:00:00Z"
+          },
+          "8": {
+            "title": "Episode 8",
+            "first_aired": "2010-01-01T01:00:00Z"
+          },
+          "9": {
+            "title": "Episode 9",
+            "first_aired": "2010-01-01T01:00:00Z"
+          },
+          "10": {
+            "title": "Episode 10",
+            "first_aired": "2010-01-01T01:00:00Z"
+          },
+          "11": {
+            "title": "Episode 11",
+            "first_aired": "2010-01-01T01:00:00Z"
+          },
+          "12": {
+            "title": "Episode 12",
+            "first_aired": "2010-01-01T01:00:00Z"
+          },
+          "13": {
+            "title": "Episode 13",
+            "first_aired": "2010-01-01T01:00:00Z"
+          },
+          "14": {
+            "title": "Episode 14",
+            "first_aired": "2010-01-01T01:00:00Z"
+          },
+          "15": {
+            "title": "Episode 15",
+            "first_aired": "2010-01-01T01:00:00Z"
+          },
+          "16": {
+            "title": "Episode 16",
+            "first_aired": "2010-01-01T01:00:00Z"
+          },
+          "17": {
+            "title": "Episode 17",
+            "first_aired": "2010-01-01T01:00:00Z"
+          },
+          "18": {
+            "title": "Episode 18",
+            "first_aired": "2010-01-01T01:00:00Z"
+          },
+          "19": {
+            "title": "Episode 19",
+            "first_aired": "2010-01-01T01:00:00Z"
+          },
+          "20": {
+            "title": "Episode 20",
+            "first_aired": "2010-01-01T01:00:00Z"
+          },
+          "21": {
+            "title": "Episode 21",
+            "first_aired": "2010-01-01T01:00:00Z"
+          },
+          "22": {
+            "title": "Episode 22",
+            "first_aired": "2010-01-01T01:00:00Z"
+          }
+        }
+      }
+    }
+  },
+  "releases": [
+    {
+      "title": "How.I.Met.Your.Mother.S01E18.GERMAN.1080p.WEB-DL.x264-X",
+      "size": 1.2,
+      "seeders": 50
+    },
+    {
+      "title": "How.I.Met.Your.Mother.S01E18.FRENCH.1080p.WEB.x264-X",
+      "size": 1.2,
+      "seeders": 50
+    },
+    {
+      "title": "How.I.Met.Your.Mother.S01E18.1080p.AMZN.WEBRip.DDP5.1.x264-NOGRP",
+      "size": 1.2,
+      "seeders": 50
+    }
+  ],
+  "expect": {
+    "accepted": [
+      "How.I.Met.Your.Mother.S01E18.1080p.AMZN.WEBRip.DDP5.1.x264-NOGRP"
+    ],
+    "best": "How.I.Met.Your.Mother.S01E18.1080p.AMZN.WEBRip.DDP5.1.x264-NOGRP"
+  }
+}

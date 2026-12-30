@@ -20,7 +20,8 @@ import (
 	"github.com/godver3/cli_debrid/engine/internal/engine"
 )
 
-// WebDAV serves the same tree as the FUSE mount, read-only, for machines
+// WebDAV serves the same tree as the FUSE mount, read-only (except deletes,
+// with engine.Config.AllowDelete), for machines
 // that can't see the mount: Plex on another host (rclone mount of this
 // share), or Windows without WinFsp. Reads go through the same path as
 // the mount (playback priority, now playing, repair on proven misses).
@@ -31,7 +32,7 @@ type WebDAVOptions struct {
 	Password string
 }
 
-// WebDAVHandler returns the read-only WebDAV share (basic auth when a
+// WebDAVHandler returns the WebDAV share (basic auth when a
 // user is set).
 func WebDAVHandler(e *engine.Engine, opt WebDAVOptions, log *slog.Logger) http.Handler {
 	if log == nil {
@@ -59,6 +60,12 @@ func WebDAVHandler(e *engine.Engine, opt WebDAVOptions, log *slog.Logger) http.H
 		switch r.Method {
 		case http.MethodGet, http.MethodHead, http.MethodOptions, "PROPFIND":
 			h.ServeHTTP(w, r)
+		case http.MethodDelete:
+			if !e.Config().AllowDelete {
+				http.Error(w, "read-only share", http.StatusForbidden)
+				return
+			}
+			h.ServeHTTP(w, r)
 		default:
 			http.Error(w, "read-only share", http.StatusForbidden)
 		}
@@ -71,8 +78,38 @@ type davFS struct {
 }
 
 func (davFS) Mkdir(context.Context, string, os.FileMode) error { return os.ErrPermission }
-func (davFS) RemoveAll(context.Context, string) error          { return os.ErrPermission }
 func (davFS) Rename(context.Context, string, string) error     { return os.ErrPermission }
+
+// RemoveAll deletes a file, or every file of a job folder (WebDAV deletes
+// folders with their contents), when Config.AllowDelete is on. The share's
+// top folders can't be deleted.
+func (d davFS) RemoveAll(ctx context.Context, name string) error {
+	if !d.e.Config().AllowDelete {
+		return os.ErrPermission
+	}
+	r := resolve(d.e, name)
+	switch r.kind {
+	case kindFile:
+		return d.e.RemoveFile(r.folder.JobID, r.entry)
+	case kindSidecar:
+		return d.e.DeleteSidecar(r.folder.JobID, r.sidecar.Name)
+	case kindFolder:
+		for _, sc := range d.e.Sidecars(r.folder.JobID) {
+			if err := d.e.DeleteSidecar(r.folder.JobID, sc.Name); err != nil {
+				return err
+			}
+		}
+		for _, en := range r.folder.Entries {
+			if err := d.e.RemoveFile(r.folder.JobID, en); err != nil {
+				return err
+			}
+		}
+		return nil
+	case kindNone:
+		return os.ErrNotExist
+	}
+	return os.ErrPermission
+}
 
 func (d davFS) Stat(ctx context.Context, name string) (os.FileInfo, error) {
 	r := resolve(d.e, name)
