@@ -183,6 +183,37 @@ func TestSwappedVolumesAreFoundFixedAndUndone(t *testing.T) {
 	}
 }
 
+// A map that only lost the end of its last article is told apart from one with
+// volumes out of order.
+func TestOnlyTheEndCut(t *testing.T) {
+	for _, c := range []struct {
+		f    VolumeFile
+		want bool
+	}{
+		{VolumeFile{Order: []int{0, 5, 5, 9}, Tail: map[int]int64{8: 100}}, true},
+		{VolumeFile{Order: []int{0, 5, 5, 9}, Tail: map[int]int64{4: 100}}, false},
+		{VolumeFile{Order: []int{0, 5, 5, 9}, Tail: map[int]int64{4: 100, 8: 100}}, false},
+		{VolumeFile{Order: []int{0, 5, 6, 9}, Tail: map[int]int64{8: 100}, Dropped: 1}, false},
+		{VolumeFile{Order: []int{5, 9, 0, 5}, Moved: 2}, false},
+		{VolumeFile{}, false},
+	} {
+		if got := c.f.onlyCutEnd(); got != c.want {
+			t.Errorf("%+v: %v", c.f, got)
+		}
+	}
+	s := nntptest.Start(t)
+	e := newEngine(t, s, nil)
+	id := migrated(t, s, e, 5, data(5, 130_000), []int{0, 1, 3, 2, 4, 5, 6}, scrambled)
+	runVolumeCheck(t, e)
+	e.volumes.mu.Lock()
+	f := &e.volumes.st.Files[id][0]
+	f.Moved, f.Order, f.Tail = 0, []int{0, 9}, map[int]int64{8: 100}
+	e.volumes.mu.Unlock()
+	if st := e.VolumeCheckStatus(false); len(st.Files) != 1 || !st.Files[0].CutEnd || st.Files[0].Tail != nil {
+		t.Fatalf("not in the API answer: %+v", st.Files)
+	}
+}
+
 func TestVolumesLeftAlone(t *testing.T) {
 	movie := data(6, 130_000)
 	skips := func(i int) string { // the poster skipped a number
