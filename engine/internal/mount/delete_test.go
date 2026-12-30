@@ -4,6 +4,7 @@ package mount
 
 import (
 	"errors"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -94,5 +95,41 @@ func TestMountDeleteNZB(t *testing.T) {
 	}
 	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("still visible: %v", err)
+	}
+}
+
+// The WebDAV share takes the same deletes: a file, or a job folder with
+// everything in it, never a top folder.
+func TestWebDAVDelete(t *testing.T) {
+	e, err := engine.New(engine.Config{DataDir: t.TempDir(), MountPath: "unused", AllowDelete: true}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	for _, id := range []string{"A", "B"} {
+		if _, err := e.AddDebrid("rd-"+id, "Show."+id, "", "rd", []engine.DebridFile{
+			{Name: "E01.mkv", Size: 1000, Ref: "rd:" + id + ":1"}, {Name: "E02.mkv", Size: 1000, Ref: "rd:" + id + ":2"}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	srv := httptest.NewServer(WebDAVHandler(e, WebDAVOptions{User: "u", Password: "p"}, nil))
+	defer srv.Close()
+	del := func(path string, auth bool, want int) {
+		t.Helper()
+		if r := davDo(t, srv, "DELETE", path, nil, auth); r.StatusCode != want {
+			t.Fatalf("DELETE %s: %d, want %d", path, r.StatusCode, want)
+		}
+	}
+	del("/__all__/Show.A/E01.mkv", false, 401)
+	del("/__all__/", true, 405)
+	del("/", true, 405)
+	del("/__all__/Show.A/none.mkv", true, 404)
+	del("/__all__/Show.A/E01.mkv", true, 204)
+	if f, ok := e.Folder("__all__", "Show.A"); !ok || len(f.Entries) != 1 || f.Entries[0].Name != "E02.mkv" {
+		t.Fatalf("after deleting E01: %+v", f)
+	}
+	del("/__all__/Show.B/", true, 204)
+	if got := e.Folders("__all__"); len(got) != 1 || got[0].Name != "Show.A" {
+		t.Fatalf("after deleting Show.B: %+v", got)
 	}
 }
