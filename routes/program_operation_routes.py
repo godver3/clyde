@@ -1030,6 +1030,49 @@ def get_task_timings():
     return jsonify(success=True, running=running, groups=task_registry.groups_payload(), tasks=tasks)
 
 
+def _volume_order_call(method, *args):
+    """Call the usenet backend's volume-order API; a Flask response."""
+    from usenet import get_usenet_client
+    from usenet.base import supports, VOLUME_ORDER
+
+    client = get_usenet_client()
+    if not supports(client, VOLUME_ORDER):
+        return jsonify(success=False, supported=False)
+    code, body = getattr(client, method)(*args)
+    body = body if isinstance(body, dict) else {}
+    if code in (200, 202):
+        return jsonify(success=True, supported=True, **body)
+    if code == 404 and method == 'volume_order_status':  # a cli_mount from before the check
+        return jsonify(success=False, supported=False)
+    error = body.get('error') or ('The mount is not answering.' if code is None else f'HTTP {code}')
+    return jsonify(success=False, supported=True, error=error), 502 if code is None else 409
+
+
+@program_operation_bp.route('/api/volume_order')
+@admin_required
+def volume_order_status():
+    """Old Usenet imports with mixed-up parts: check progress and files found."""
+    return _volume_order_call('volume_order_status', request.args.get('estimate') == '1')
+
+
+@program_operation_bp.route('/api/volume_order/run', methods=['POST'])
+@admin_required
+def volume_order_run():
+    return _volume_order_call('volume_order_run', request.args.get('again') == '1')
+
+
+@program_operation_bp.route('/api/volume_order/stop', methods=['POST'])
+@admin_required
+def volume_order_stop():
+    return _volume_order_call('volume_order_stop')
+
+
+@program_operation_bp.route('/api/volume_order/<any(fix, undo, replace):action>/<job_id>', methods=['POST'])
+@admin_required
+def volume_order_action(action, job_id):
+    return _volume_order_call('volume_order_action', action, job_id)
+
+
 @program_operation_bp.route('/automation')
 @admin_required
 def automation():

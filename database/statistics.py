@@ -155,6 +155,18 @@ def _fetch_climount_broken_split(total_broken, timeout=10):
     """
     if not total_broken:
         return 0, 0
+    # Count the way Repair Manager does (junk and dead pack extras count as
+    # healthy), so Home and Repair Manager show the same number. The raw split
+    # below is the fallback when its repair engines aren't available.
+    try:
+        from routes.debrid_manager.repair import health_counts
+        health, _ = health_counts()
+        if health and all('broken' in counts for counts in health.values()):
+            nzb = health.get('usenet', {}).get('broken', 0)
+            debrid = health['debrid']['broken'] if 'debrid' in health else None
+            return nzb, debrid
+    except Exception as _exc:
+        logging.debug(f"Repair Manager broken counts failed, using the raw split: {_exc}")
     try:
         from usenet import get_usenet_client
         _entries = get_usenet_client().list_repair_health(timeout=timeout, status='broken')
@@ -167,6 +179,51 @@ def _fetch_climount_broken_split(total_broken, timeout=10):
     except Exception as _exc:
         logging.debug(f"cli_mount broken split fetch failed: {_exc}")
         return total_broken, None
+
+
+def _last_broken_counts(source, total_broken):
+    """Broken counts to show while the new ones are worked out: the last ones, or
+    (None, None), which the page shows as '…'."""
+    if not total_broken:
+        return 0, 0
+    prev = download_stats_cache.get('active_downloads') or {}
+    if prev.get('source') != source:
+        return None, None
+    return prev.get('broken_nzbs'), prev.get('broken_debrid')
+
+
+def _fill_broken_counts(total_broken):
+    """Work out the broken counts after the other mount stats are in the cache:
+    on a large mount this is slow, and it must not hold the rest of them back."""
+    nzbs, debrid = _fetch_climount_broken_split(total_broken)
+    download_stats_cache['active_downloads'] = dict(
+        download_stats_cache['active_downloads'], broken_nzbs=nzbs, broken_debrid=debrid)
+
+
+def _mount_stats_unavailable(source):
+    """The mount didn't answer (it starts after Clyde, so this is normal right after
+    a restart). Keep the last good stats, or an empty set that still names the
+    source: without it the page switched to the debrid-only layout (no Broken
+    pill, debrid-only library size). last_update stays, so it's retried soon."""
+    from usenet import usenet_configured
+    if not usenet_configured(get_setting):
+        # No mount set up at all: nothing to wait for, and no mount layout to keep.
+        download_stats_cache['active_downloads'] = {
+            'count': 0, 'limit': 0, 'percentage': 0, 'status': 'error', 'error': 'no_provider'}
+        download_stats_cache['usage_stats'] = {'used': '0', 'limit': '0', 'percentage': 0, 'error': 'no_provider'}
+        download_stats_cache['last_update'] = time.time()
+        return download_stats_cache['active_downloads'], download_stats_cache['usage_stats']
+    prev = download_stats_cache.get('active_downloads') or {}
+    if prev.get('source') != source or not download_stats_cache.get('usage_stats'):
+        download_stats_cache['active_downloads'] = {
+            'count': 0, 'limit': 0, 'percentage': 0, 'status': 'error', 'error': 'no_provider',
+            'source': source, 'library_size': '…', 'broken_nzbs': None, 'broken_debrid': None}
+        download_stats_cache['usage_stats'] = {
+            'used': '0', 'limit': '0', 'percentage': 0, 'error': 'no_provider',
+            'source': source, 'label': 'Connections'}
+        download_stats_cache['last_update'] = 0
+    return download_stats_cache['active_downloads'], download_stats_cache['usage_stats']
+
 
 # Cache for download stats
 download_stats_cache = {
@@ -268,7 +325,7 @@ def get_cached_download_stats():
     except Exception:
         _source = None
     if _source:
-        placeholder.update(source=_source, library_size='…', broken_nzbs=0, broken_debrid=None)
+        placeholder.update(source=_source, library_size='…', broken_nzbs=None, broken_debrid=None)
     return (placeholder,
             {'used': '—', 'limit': '—', 'percentage': 0, 'error': None})
 
@@ -336,7 +393,7 @@ def _refresh_download_stats_blocking():
                     _library_size = _cached['size_str'] if _cached else 'N/A'
                     _library_source = 'debrid'
                 _broken = _data.get('repair', {}).get('health', {}).get('broken', 0)
-                _broken_nzbs, _broken_debrid = _fetch_climount_broken_split(_broken)
+                _broken_nzbs, _broken_debrid = _last_broken_counts('combined', _broken)
 
                 download_stats_cache['active_downloads'] = {
                     'count': _active,
@@ -360,13 +417,10 @@ def _refresh_download_stats_blocking():
                     'label': 'Connections',
                 }
                 download_stats_cache['last_update'] = current_time
+                _fill_broken_counts(_broken)
                 logging.debug(f"Combined stats: pool_active={_active}, pool_max={_max}, library={_library_size} ({_library_source}), broken={_broken}")
                 return download_stats_cache['active_downloads'], download_stats_cache['usage_stats']
-            # cli_mount not available — return empty stats (same shape as the usenet-mode fallback below)
-            download_stats_cache['active_downloads'] = {'count': 0, 'limit': 0, 'percentage': 0, 'status': 'error', 'error': 'no_provider'}
-            download_stats_cache['usage_stats'] = {'used': '0', 'limit': '0', 'percentage': 0, 'error': 'no_provider'}
-            download_stats_cache['last_update'] = current_time
-            return download_stats_cache['active_downloads'], download_stats_cache['usage_stats']
+            return _mount_stats_unavailable('combined')
 
         if _use_usenet:
             try:
@@ -409,7 +463,7 @@ def _refresh_download_stats_blocking():
 
                     # Broken entries from repair health, split NZB / debrid
                     _broken = _data.get('repair', {}).get('health', {}).get('broken', 0)
-                    _broken_nzbs, _broken_debrid = _fetch_climount_broken_split(_broken)
+                    _broken_nzbs, _broken_debrid = _last_broken_counts('climount', _broken)
 
                     download_stats_cache['active_downloads'] = {
                         'count': _active,
@@ -432,15 +486,12 @@ def _refresh_download_stats_blocking():
                         'label': 'Connections'
                     }
                     download_stats_cache['last_update'] = current_time
+                    _fill_broken_counts(_broken)
                     logging.debug(f"cli_mount stats: active={_active}, idle={_idle}, max={_max}, broken={_broken}, library={_library_size_str}")
                     return download_stats_cache['active_downloads'], download_stats_cache['usage_stats']
             except Exception as _dcy_err:
                 logging.debug(f"cli_mount stats fetch failed: {_dcy_err}")
-            # cli_mount not available either — return empty stats
-            download_stats_cache['active_downloads'] = {'count': 0, 'limit': 0, 'percentage': 0, 'status': 'error', 'error': 'no_provider'}
-            download_stats_cache['usage_stats'] = {'used': '0', 'limit': '0', 'percentage': 0, 'error': 'no_provider'}
-            download_stats_cache['last_update'] = current_time
-            return download_stats_cache['active_downloads'], download_stats_cache['usage_stats']
+            return _mount_stats_unavailable('climount')
 
         try:
             # Add timeout protection for provider initialization

@@ -1096,6 +1096,34 @@ def _add_collected_items_impl(media_items_batch, recent=False, backfill=False, d
                                          f"(version={version}) — already exists as id={_dup_check[0]} state={_dup_check[1]}")
                             continue
 
+                        # A row still waiting for this file (Wanted/Scraping/Sleeping/Unreleased)
+                        # is filled rather than duplicated: otherwise it is scraped and grabbed
+                        # anyway, adding a second copy to the debrid account (Direct Mount's
+                        # external-add scan collects through here). database/waiting_rows.py.
+                        from database.waiting_rows import find_waiting_row, adopt_waiting_row, row_replacing_file
+                        _replacing_row = row_replacing_file(conn, imdb_id, tmdb_id, item_type,
+                                                            item.get('season_number'), item.get('episode_number'),
+                                                            current_plex_location or filename)
+                        if _replacing_row:
+                            logging.info(f"Plex item {item_identifier} (file: {filename}) is the old file item "
+                                         f"{_replacing_row} is being replaced; leaving it until the replacement lands.")
+                            continue
+                        _waiting = find_waiting_row(conn, imdb_id, tmdb_id, item_type,
+                                                    item.get('season_number'), item.get('episode_number'), version,
+                                                    file_path=current_plex_location or filename)
+                        if _waiting and adopt_waiting_row(conn, _waiting[0], {
+                                'filled_by_file': filename, 'location_on_disk': current_plex_location,
+                                'collected_at': collected_at, 'resolution': item.get('resolution'),
+                                'size': item.get('size_gb'), 'ms_item_id': plex_ms_item_id}):
+                            logging.info(f"Plex item {item_identifier} (file: {filename}) fills waiting item "
+                                         f"{_waiting[0]} (version {_waiting[1]}); marked Collected instead of "
+                                         f"adding a second entry.")
+                            _adopted_row = conn.execute('SELECT * FROM media_items WHERE id = ?',
+                                                        (_waiting[0],)).fetchone()
+                            if _adopted_row:
+                                items_for_post_processing.append(dict(_adopted_row))
+                            continue
+
                         if item_type == 'movie':
                             conn.execute('''
                                 INSERT OR REPLACE INTO media_items
@@ -1574,7 +1602,12 @@ def _old_release_still_used(release_id: str) -> bool:
                 list(ids)).fetchone()
         finally:
             conn.close()
-        return row is not None
+        if row is not None:
+            return True
+        # Items sent back to Wanted off this release (a repair, Replace or Plex
+        # report) still play their old file from it until their replacement lands.
+        from utilities.repair import rows_waiting_on
+        return bool(rows_waiting_on(bare))
     except Exception as e:
         logging.warning(f"[Cleanup] Could not check other users of {rid}: {e}; keeping it")
         return True

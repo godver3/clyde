@@ -9,6 +9,8 @@ from routes.models import user_required
 from ._common import _SCROB_LISTS_INDEX_TTL, _SCROB_LIST_ITEMS_TTL, _SCROB_SPECIAL_TTL, _scrob_cache, _scrob_cache_lock, discover_bp
 from .enrich import add_db_status_and_episode_info
 
+SCROB_NOT_CONNECTED = 'Scrob is not connected. Add its URL and API key in Settings > Tracking accounts.'
+
 def _scrob_items_to_discover(raw_items, media_type_filter, tmdb_api_key):
     """Shared helper: take raw Scrob media items, enrich with TMDB, return
     discover-shaped results. Mirrors _trakt_items_to_discover — Discover display
@@ -94,7 +96,7 @@ def scrob_personal_lists():
 
         from content_checkers.scrob import get_scrob_config, _scrob_get
         if not get_scrob_config():
-            return jsonify({'success': False, 'lists': [], 'error': 'Scrob not configured'})
+            return jsonify({'success': False, 'lists': [], 'error': SCROB_NOT_CONNECTED})
 
         data = _scrob_get('/lists')
         if data is None:
@@ -130,7 +132,7 @@ def scrob_list_items(list_id):
 
         from content_checkers.scrob import get_scrob_config, _scrob_get
         if not get_scrob_config():
-            return jsonify({'success': False, 'results': [], 'error': 'Scrob not configured'})
+            return jsonify({'success': False, 'results': [], 'error': SCROB_NOT_CONNECTED})
 
         data = _scrob_get(f'/lists/{list_id}')
         if data is None:
@@ -168,7 +170,7 @@ def scrob_special_list(list_type):
                 return jsonify({'success': True, 'results': entry['data'], 'total_results': len(entry['data']), 'cached': True})
 
         if not get_scrob_config():
-            return jsonify({'success': False, 'results': [], 'error': 'Scrob not configured'})
+            return jsonify({'success': False, 'results': [], 'error': SCROB_NOT_CONNECTED})
 
         api_paths = SPECIAL_LIST_ENDPOINTS[list_type]
         endpoints_to_call = []

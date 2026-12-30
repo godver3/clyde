@@ -1,0 +1,44 @@
+{
+  "why": "A cam or telesync release of a new film.",
+  "item": {
+    "imdb_id": "tt9999003",
+    "tmdb_id": "1",
+    "title": "Mickey 17",
+    "year": 2025,
+    "type": "movie",
+    "genres": [
+      "Science Fiction"
+    ]
+  },
+  "metadata": {
+    "title": "Mickey 17",
+    "year": 2025,
+    "runtime": 137
+  },
+  "releases": [
+    {
+      "title": "Mickey.17.2025.1080p.HDCAM.x264-GRP",
+      "size": 2,
+      "seeders": 50
+    },
+    {
+      "title": "Mickey.17.2025.1080p.TELESYNC.x264-GRP",
+      "size": 2,
+      "seeders": 50
+    },
+    {
+      "title": "Mickey.17.2025.1080p.WEB-DL.DDP5.1.H.264-FLUX",
+      "size": 6,
+      "seeders": 50
+    }
+  ],
+  "expect": {
+    "accepted": [
+      "Mickey.17.2025.1080p.WEB-DL.DDP5.1.H.264-FLUX"
+    ],
+    "rejected": {
+      "Mickey.17.2025.1080p.HDCAM.x264-GRP": "trash",
+      "Mickey.17.2025.1080p.TELESYNC.x264-GRP": "trash"
+    }
+  }
+}

@@ -49,8 +49,9 @@ class _DB:
         conn = sqlite3.connect(self.path)
         conn.execute("CREATE TABLE media_items (id INTEGER PRIMARY KEY, state TEXT, season_number INT, "
                      "episode_number INT, filled_by_magnet TEXT, filled_by_file TEXT, original_filename TEXT, "
-                     "original_path_for_symlink TEXT)")
-        conn.executemany("INSERT INTO media_items VALUES (?,?,?,?,?,?,?,?)", rows)
+                     "original_path_for_symlink TEXT, filled_by_torrent_id TEXT)")
+        conn.executemany("INSERT INTO media_items VALUES (?,?,?,?,?,?,?,?,?)",
+                         [tuple(r) + (None,) * (9 - len(r)) for r in rows])
         conn.commit()
         conn.close()
 
@@ -124,6 +125,14 @@ class TestSplitUnused(unittest.TestCase):
         unused, rest = self.split(rows, _broken(S22E01))
         self.assertEqual((len(unused), rest), (1, []))
 
+    def test_nzb_row_still_carrying_the_pack_file_name_does_not_block(self):
+        # Live box: Supernatural S01E07 was replaced by an NZB; its row keeps the pack
+        # file's name in original_filename but has no magnet (NZB rows never do).
+        rows = [_row(1, 5, 1, S05E01),
+                (2, 'Collected', 22, 1, None, 'other.mkv', S22E01, '/mnt/__all__/nzb/other.mkv', 'nzb:job')]
+        unused, rest = self.split(rows, _broken(S22E01))
+        self.assertEqual((len(unused), rest), (1, []))
+
     def test_row_without_magnet_playing_the_name_is_kept(self):
         rows = [_row(1, 5, 1, S05E01), (2, 'Collected', 22, 1, '', S22E01, S22E01, None)]
         unused, rest = self.split(rows, _broken(S22E01))
@@ -145,13 +154,15 @@ class TestReplaceEntryClearsUnused(unittest.TestCase):
     def setUp(self):
         self.acks, self.activity, self.selected = [], [], []
         self._saved = []
-        self._patch_mod('database.nzb_playback_repair', 'acknowledge_stale_target',
+        self._patch_mod('usenet.repair_engine', 'acknowledge_stale_target',
                         lambda t: self.acks.append(t) or True)
+        self._patch_eng('rows_waiting_on', lambda *a, **k: [])
+        self._patch_eng('added_by_clyde', lambda *a, **k: True)
         self._patch_mod('database.nzb_repair_activity', 'log_repair_activity',
                         lambda **k: self.activity.append(k))
         self._patch_eng('select_broken_db_items',
                         lambda rows, broken, *a, **k: self.selected.append(list(broken)) or ([], 'unresolved'))
-        self._patch_eng('_find_db_items_by_entry_name', lambda *a, **k: [])
+        self._patch_eng('_find_db_items_by_entry_name', lambda *a, **k: [{'id': 1, 'state': 'Collected'}])
         self.addCleanup(eng._unused_reported.clear)
 
     def use_db(self, rows):

@@ -124,9 +124,9 @@ def request_content():
 
         # Convert TMDB ID to IMDB ID with media type hint
         if media_type == 'movie':
-            imdb_id, source = DirectAPI.tmdb_to_imdb(tmdb_id, media_type=media_type)
+            imdb_id, source = DirectAPI.tmdb_to_imdb(tmdb_id, media_type=media_type, retry_cached_failure=True)
         else:
-            imdb_id, source = DirectAPI.tmdb_to_imdb(tmdb_id, media_type='show')
+            imdb_id, source = DirectAPI.tmdb_to_imdb(tmdb_id, media_type='show', retry_cached_failure=True)
         
         # Convert 'show' to 'tv' for consistency
         if media_type == 'show':
@@ -148,7 +148,7 @@ def request_content():
             
             # Only proceed if Jackett is enabled AND title contains UFC
             if not has_enabled_jackett or 'UFC' not in title.upper():
-                return jsonify({'error': f'Could not convert TMDB ID {tmdb_id} to IMDB ID for {media_type}. This is only supported for UFC content with Jackett enabled.'}), 400
+                return jsonify({'error': f'Could not find an IMDb ID for TMDB {tmdb_id} ({media_type}). The metadata lookups failed: check the TMDB API key in Settings and try again in a few minutes.'}), 400
             else:
                 logging.info(f"No IMDB ID found for UFC content with TMDB ID {tmdb_id}, proceeding with Jackett scraper(s)")
             
@@ -357,7 +357,7 @@ def get_show_seasons():
             
         # Convert TMDB ID to IMDB ID
         logging.info(f"Converting TMDB ID {tmdb_id} to IMDB ID")
-        imdb_id, source = DirectAPI.tmdb_to_imdb(tmdb_id, media_type='show')
+        imdb_id, source = DirectAPI.tmdb_to_imdb(tmdb_id, media_type='show', retry_cached_failure=True)
         logging.info(f"Conversion result: IMDB ID: {imdb_id}, Source: {source}")
         
         if not imdb_id:

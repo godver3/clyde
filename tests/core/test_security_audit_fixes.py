@@ -265,25 +265,15 @@ class SettingsConfigRedactionTests(unittest.TestCase):
 
 class RepairRoutesAdminRequiredTests(unittest.TestCase):
     POST_PATHS = (
-        '/debrid_manager/api/usenet/repair/activity/clear',
         '/debrid_manager/api/repair/scan/control',
-        '/debrid_manager/api/usenet/repair/health_scan',
-        '/debrid_manager/api/usenet/repair/stop',
-        '/debrid_manager/api/usenet/repair/fix_single',
-        '/debrid_manager/api/usenet/repair/retry_exhausted',
-        '/debrid_manager/api/usenet/repair/cancel',
-        '/debrid_manager/api/usenet/repair/run',
-        '/debrid_manager/api/usenet/repair/delete_all_broken',
-        '/debrid_manager/api/usenet/repair/settings',
-        '/debrid_manager/api/debrid/repair/activity/clear',
-        '/debrid_manager/api/debrid/repair/health_scan',
-        '/debrid_manager/api/debrid/repair/stop',
-        '/debrid_manager/api/debrid/repair/fix_single',
-        '/debrid_manager/api/debrid/repair/run',
-        '/debrid_manager/api/debrid/repair/clear_bad_flags',
+        '/debrid_manager/api/repairs/fix',
+        '/debrid_manager/api/repairs/send_to_wanted',
+        '/debrid_manager/api/repairs/run',
+        '/debrid_manager/api/repairs/scan',
+        '/debrid_manager/api/repairs/scan/stop',
+        '/debrid_manager/api/repairs/activity/clear',
         '/debrid_manager/api/debrid/repair/delete_ghost_entries',
         '/debrid_manager/api/debrid/repair/delete_ghost_single',
-        '/debrid_manager/api/debrid/repair/delete_all_broken',
     )
 
     def setUp(self):
@@ -300,8 +290,7 @@ class RepairRoutesAdminRequiredTests(unittest.TestCase):
         app.register_blueprint(debrid_manager_bp, url_prefix='/debrid_manager')
         self.client = app.test_client()
 
-    def test_all_19_repair_post_routes_reject_non_admins(self):
-        self.assertEqual(len(self.POST_PATHS), 19)
+    def test_all_repair_post_routes_reject_non_admins(self):
         for role in ('requester', 'user'):
             cu = mock.Mock(is_authenticated=True, role=role)
             with (
@@ -341,7 +330,7 @@ class RepairRoutesAdminRequiredTests(unittest.TestCase):
             mock.patch.object(self.models, 'is_user_system_enabled', return_value=True),
             mock.patch.object(self.models, 'current_user', cu),
         ):
-            resp = self.client.get('/debrid_manager/api/usenet/repair/progress')
+            resp = self.client.get('/debrid_manager/api/repairs/progress')
             self.assertEqual(resp.status_code, 200)
 
 

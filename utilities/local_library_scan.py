@@ -520,6 +520,66 @@ def truncate_path_components(
     return sanitized
 
 
+def get_movie_edition_tag(item: Dict[str, Any]) -> str:
+    """Return ' {edition-<version>}' when this movie file should be its own Plex item.
+
+    With File Management > separate_versions_as_editions on, a movie version that
+    arrives after another version of the same movie was already collected gets a
+    Plex edition tag in its file name, so Plex lists it as a separate movie (and
+    overlays can badge each one) instead of stacking it under the first copy.
+
+    The first-collected version never gets a tag. "First" uses
+    COALESCE(original_collected_at, collected_at), which upgrades never move, so
+    recomputing either version's path later (upgrade, repair, verify) gives the
+    same name it got the first time.
+    """
+    try:
+        if not get_setting('File Management', 'separate_versions_as_editions', False):
+            return ''
+        if (item.get('type') or 'movie') != 'movie':
+            return ''
+        version = (item.get('version') or '').strip('*').strip()
+        label = re.sub(r'[{}]', '', version).strip()
+        imdb_id = item.get('imdb_id') or ''
+        tmdb_id = str(item.get('tmdb_id') or '')
+        if not label or not (imdb_id or tmdb_id):
+            return ''
+
+        from database.core import get_db_connection
+        conn = get_db_connection()
+        try:
+            item_id = item.get('id')
+            mine = None
+            if item_id:
+                row = conn.execute(
+                    "SELECT COALESCE(original_collected_at, collected_at) AS first FROM media_items WHERE id = ?",
+                    (item_id,)).fetchone()
+                mine = row['first'] if row else None
+            rows = conn.execute(
+                "SELECT id, version, COALESCE(original_collected_at, collected_at) AS first "
+                "FROM media_items WHERE type = 'movie' "
+                "AND ((? != '' AND imdb_id = ?) OR (? != '' AND CAST(tmdb_id AS TEXT) = ?)) "
+                "AND state IN ('Collected', 'Upgrading') AND id != ?",
+                (imdb_id, imdb_id, tmdb_id, tmdb_id, item_id or -1)).fetchall()
+        finally:
+            conn.close()
+
+        for row in rows:
+            other_version = (row['version'] or '').strip('*').strip()
+            if other_version == version or not row['first']:
+                continue
+            # Another version was collected before this one (or this one isn't yet).
+            if (not mine or row['first'] < mine
+                    or (row['first'] == mine and item_id and row['id'] < item_id)):
+                logging.info(f"[SymlinkPath] '{item.get('title')}' {version} joins already-collected "
+                             f"{other_version}: naming it as Plex edition '{label}'")
+                return f" {{edition-{label}}}"
+        return ''
+    except Exception as e:
+        logging.warning(f"[SymlinkPath] Edition check failed for item {item.get('id')}: {e}")
+        return ''
+
+
 def get_symlink_path(item: Dict[str, Any], original_file: str, skip_jikan_lookup: bool = False,
                      symlink_root: Optional[str] = None) -> str:
     """Get the full path for the symlink based on settings and metadata.
@@ -547,6 +607,8 @@ def get_symlink_path(item: Dict[str, Any], original_file: str, skip_jikan_lookup
         # Check for content source specific custom subfolder
         final_symlinked_path_root = symlinked_path_base # Start with the base path
         item_content_source_id = item.get('content_source')
+        # A source's custom subfolder or a folder picked on the request beats language folder rules
+        folder_chosen_elsewhere = False
 
         if item_content_source_id:
             from utilities.settings import get_all_settings # Moved import here to avoid circular dependency if called at top level
@@ -559,6 +621,7 @@ def get_symlink_path(item: Dict[str, Any], original_file: str, skip_jikan_lookup
                     sanitized_custom_folder = sanitize_filename(custom_subfolder_name) # Sanitize to be safe
                     if sanitized_custom_folder: # Ensure not empty after sanitization
                         final_symlinked_path_root = os.path.join(symlinked_path_base, sanitized_custom_folder)
+                        folder_chosen_elsewhere = True
                         logging.info(f"[SymlinkPath] Using custom subfolder '{sanitized_custom_folder}' for content source '{item_content_source_id}'. New root: '{final_symlinked_path_root}'")
                     else:
                         logging.warning(f"[SymlinkPath] Custom subfolder for source '{item_content_source_id}' ('{custom_subfolder_name}') sanitized to empty. Using default base path.")
@@ -581,6 +644,7 @@ def get_symlink_path(item: Dict[str, Any], original_file: str, skip_jikan_lookup
                 logging.warning(f"[SymlinkPath] Ignoring user-selected custom folder {selected_folder!r}: not a single folder name. Using current root.")
             elif sanitized_selected_folder:
                 final_symlinked_path_root = os.path.join(symlinked_path_base, sanitized_selected_folder)
+                folder_chosen_elsewhere = True
                 logging.info(f"[SymlinkPath] User selected custom folder '{sanitized_selected_folder}'. New root: '{final_symlinked_path_root}'")
             else:
                 logging.warning(f"[SymlinkPath] User-selected custom folder '{selected_folder}' sanitized to empty. Using current root.")
@@ -792,7 +856,22 @@ def get_symlink_path(item: Dict[str, Any], original_file: str, skip_jikan_lookup
                     is_documentary = any('documentary' in genre.lower() for genre in parsed_genres_list)
 
                     folder_name_for_type = ""
-                    if is_anime and enable_separate_anime_folders:
+                    language_folder = None
+                    if not folder_chosen_elsewhere:
+                        try:
+                            from utilities.language_folders import folder_for
+                            language_folder = folder_for(item, is_anime)
+                        except Exception as e:
+                            logging.warning(f"[SymlinkPath] Language folder rules skipped: {e}")
+                        if language_folder:
+                            language_folder = sanitize_filename(language_folder)
+                            if not is_single_folder_name(language_folder):
+                                logging.warning(f"[SymlinkPath] Ignoring language rule folder {language_folder!r}: not a single folder name.")
+                                language_folder = None
+                    if language_folder:
+                        folder_name_for_type = language_folder
+                        logging.info(f"[SymlinkPath] Language folder rule matched. Folder type: '{folder_name_for_type}'")
+                    elif is_anime and enable_separate_anime_folders:
                         folder_name_for_type = anime_movies_folder_name_setting if media_type == 'movie' else anime_tv_shows_folder_name_setting
                         logging.debug(f"[SymlinkPath] Item classified as Anime. Folder type: '{folder_name_for_type}'")
                     elif is_documentary and enable_separate_documentary_folders:
@@ -937,7 +1016,9 @@ def get_symlink_path(item: Dict[str, Any], original_file: str, skip_jikan_lookup
         logging.debug(f"[SymlinkPath] Using template: '{template}'")
         logging.debug(f"[SymlinkPath] Template variables: {template_vars}")
         
-        final_filename = "" 
+        final_filename = ""
+        # Plex edition tag goes right before the extension, so truncation counts it.
+        filename_suffix = (get_movie_edition_tag(item) if media_type == 'movie' else '') + extension
 
         for i, part_template_segment in enumerate(path_parts_from_template):
             formatted_part = part_template_segment.format(**template_vars)
@@ -952,7 +1033,7 @@ def get_symlink_path(item: Dict[str, Any], original_file: str, skip_jikan_lookup
                     template_vars=template_vars,
                     base_path=final_symlinked_path_root,
                     directory_parts=parts,
-                    extension=extension,
+                    extension=filename_suffix,
                     max_path_length=max_path_length
                 )
             else: # This is a directory part from the template
@@ -2010,27 +2091,7 @@ def check_local_file_for_item(item: Dict[str, Any], is_webhook: bool = False, ex
             _is_nzb_for_probe = _torrent_id_for_probe.startswith('nzb:')
             _probe_section = 'Usenet Provider' if _is_nzb_for_probe else 'Debrid Provider'
             _probe_key = 'ffprobe_all_nzbs' if _is_nzb_for_probe else 'ffprobe_all_debrid_additions'
-            # An item that's an active playback-repair replacement candidate
-            # (NZB-only — there's no debrid equivalent of VerifyReplacement)
-            # already gets ffprobed by cli_mount's own VerifyReplacement
-            # before it's accepted, on a code path that's synchronized with
-            # when the old file's cleanup can proceed. Running ffprobe_all_nzbs
-            # here too would be a second, independent, uncoordinated check on
-            # the exact same file — skip it and let VerifyReplacement be the
-            # sole authority for replacement candidates specifically.
-            _skip_probe_for_replacement = False
-            if _is_nzb_for_probe:
-                try:
-                    from database.nzb_playback_repair import has_pending_playback_repair
-                    if has_pending_playback_repair(item.get('id')):
-                        _skip_probe_for_replacement = True
-                        logging.info(
-                            f"[ffprobe] Skipping {_probe_key} for '{source_file}' — active playback-repair "
-                            f"replacement candidate, already verified by cli_mount's own check"
-                        )
-                except Exception:
-                    pass
-            if get_setting(_probe_section, _probe_key, False) and not _skip_probe_for_replacement:
+            if get_setting(_probe_section, _probe_key, False):
                 logging.info(f"[ffprobe] Running playability check ({_probe_key}) on '{source_file}'")
                 from usenet.repair_engine import _verify_file_readable
                 if _verify_file_readable(source_file):
@@ -2099,6 +2160,7 @@ def check_local_file_for_item(item: Dict[str, Any], is_webhook: bool = False, ex
                 logging.info(f"[UPGRADE] Processing confirmed upgrade for {item_identifier}")
 
                 upgrading_cleanup_enabled = get_setting("Scraping", "enable_upgrading_cleanup", default=True)
+                from database.collected_items import _old_release_still_used
 
                 # --- Start: Torrent/File Removal Logic ---
                 old_torrent_id = item.get('upgrading_from_torrent_id')
@@ -2106,6 +2168,10 @@ def check_local_file_for_item(item: Dict[str, Any], is_webhook: bool = False, ex
 
                 if not upgrading_cleanup_enabled:
                     logging.info(f"[UPGRADE] Scraping.enable_upgrading_cleanup is disabled — keeping old file/torrent for {item_identifier} and skipping removal.")
+                    removal_successful = True
+                elif old_torrent_id and _old_release_still_used(old_torrent_id):
+                    # Often a season pack the episodes not upgraded yet still play from
+                    logging.info(f"[UPGRADE] Keeping old torrent {old_torrent_id} for {item_identifier}: other items still use it.")
                     removal_successful = True
                 elif old_torrent_id:
                     removal_successful = False

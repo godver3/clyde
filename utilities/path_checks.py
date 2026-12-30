@@ -204,7 +204,13 @@ _TYPE_FOLDERS = (('movies_folder_name', 'Movies'), ('tv_shows_folder_name', 'TV 
 def type_folder_names(config: Dict) -> Set[str]:
     """The folders cli_debrid makes inside the symlink folder (Movies, TV Shows, ...)."""
     dbg = config.get('Debug', {}) or {}
-    return {(dbg.get(k) or default).strip() for k, default in _TYPE_FOLDERS}
+    names = {(dbg.get(k) or default).strip() for k, default in _TYPE_FOLDERS}
+    try:
+        from utilities.language_folders import rule_folders
+        names |= {folder.strip() for folder, _ in rule_folders(config)}
+    except Exception as e:
+        logging.debug(f"Could not read language folder rules: {e}")
+    return names
 
 
 def silo_sees_symlinks(server: Dict, symlinks: str, folder_names: Optional[Set[str]] = None) -> List[Tuple[str, Result]]:

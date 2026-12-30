@@ -25,8 +25,10 @@ class _Conn:
 def _db(rows):
     conn = sqlite3.connect(":memory:")
     conn.execute("CREATE TABLE media_items (id INTEGER PRIMARY KEY, imdb_id TEXT, season_number INTEGER, "
-                 "episode_number INTEGER, type TEXT, state TEXT, version TEXT)")
-    conn.executemany("INSERT INTO media_items VALUES (?,?,?,?,?,?,?)", rows)
+                 "episode_number INTEGER, type TEXT, state TEXT, version TEXT, filled_by_torrent_id TEXT)")
+    # Rows without a torrent ID get one: a Checking row without it is not in flight.
+    rows = [r if len(r) == 8 else r + ('tid',) for r in rows]
+    conn.executemany("INSERT INTO media_items VALUES (?,?,?,?,?,?,?,?)", rows)
     return conn
 
 
@@ -51,6 +53,15 @@ def test_ignores_other_episode_version_or_state():
     assert _find([(2, 'tt1', 1, 3, 'episode', 'Adding', '1080p'),
                   (3, 'tt1', 1, 2, 'episode', 'Adding', '2160p'),
                   (4, 'tt1', 1, 2, 'episode', 'Collected', '1080p')]) is None
+
+
+def test_checking_row_without_torrent_id_is_not_in_flight():
+    # Such a row has nothing downloading; deferring behind it held the episode
+    # in Scraping for good, and a full Scraping queue then paused Wanted.
+    assert _find([(3, 'tt1', 1, 2, 'episode', 'Checking', '1080p', None)]) is None
+    assert _find([(3, 'tt1', 1, 2, 'episode', 'Checking', '1080p', '')]) is None
+    # Adding rows have no torrent ID yet and still count.
+    assert _find([(2, 'tt1', 1, 2, 'episode', 'Adding', '1080p', None)]) == 2
 
 
 def test_movies_have_no_sibling_check():

@@ -1,4 +1,5 @@
 import logging
+from database.state_history import state_change_reason
 from typing import Dict, Any
 from datetime import datetime, timedelta
 
@@ -69,7 +70,8 @@ class FinalCheckQueue(BaseQueue):
                 for item in items_to_process:
                     item_identifier = queue_manager.generate_identifier(item)
                     logging.info(f"Moving {item_identifier} from Final_Check to Blacklisted (delay disabled).")
-                    queue_manager.move_to_blacklisted(item, "Final_Check") # Apply fallback logic
+                    with state_change_reason("final scrape delay turned off"):
+                        queue_manager.move_to_blacklisted(item, "Final_Check") # Apply fallback logic
             return
 
         processed_count = 0
@@ -163,14 +165,16 @@ class FinalCheckQueue(BaseQueue):
                             # --- Record exit from Final_Check ---
                             self._record_item_exited(queue_manager, item)
                             # --- Move to Blacklisted (applies fallback) ---
-                            queue_manager.move_to_blacklisted(item, "Final_Check")
+                            with state_change_reason("final scrape found nothing"):
+                                queue_manager.move_to_blacklisted(item, "Final_Check")
 
                     except Exception as scrape_err:
                         logging.error(f"Error during final scrape for {item_identifier}: {scrape_err}", exc_info=True)
                         # If scrape fails, move to Blacklisted/Fallback
                         logging.warning(f"Moving {item_identifier} to Blacklisted/Fallback due to scrape error.")
                         self._record_item_exited(queue_manager, item)
-                        queue_manager.move_to_blacklisted(item, "Final_Check")
+                        with state_change_reason(f"final scrape failed: {scrape_err}"):
+                            queue_manager.move_to_blacklisted(item, "Final_Check")
                 else:
                     logging.info(f"Final scrape delay not yet passed for {item_identifier}. Leaving in queue. Time elapsed: {time_elapsed}")
                 # else: Delay not yet passed, leave item in queue

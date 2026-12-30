@@ -144,6 +144,9 @@ EXTRA_SECTION_KEYS = {
                            'any and all both mean nobody has played it.',
             'grace_days': 'Days a title stays in Leaving Soon before it can be deleted (default 14).',
             'max_deletes_per_run': 'Most titles deleted per run (default 25); the rest wait for the next run.',
+            'protect_plex_watchlist': 'Keep titles still on an enabled Plex watchlist source (My/Other/Friends '
+                                      'Plex Watchlist and the Plex RSS feeds) out of Leaving Soon (default off). '
+                                      'Other content sources never protect a title.',
         },
         **{f'{r}_enabled': f'Rule "{label}" on/off (default off): {what}.' for r, (label, what, _) in _CC_RULES.items()},
         **{f'{r}_days': f'N for rule "{label}" (default {d}).' for r, (label, _, d) in _CC_RULES.items()},
@@ -434,11 +437,12 @@ def tool_repair_scan_status(limit: int = 7) -> dict:
         'how_it_works': (
             'Settings -> Library & Files -> Repairs sets a daily window (blank = repairs at any hour). Inside it Clyde '
             're-checks mount files one at a time (never-checked first, then oldest) and repairs broken ones, carrying '
-            'on the next night where it stopped. A window switches off the Automation tasks "Scheduled repair scan" '
-            'and "Repair broken debrid files" (clearing it restores them). Manual repairs and usenet files that break '
+            'on the next night where it stopped. Every repair sends the item back to Wanted; the old file stays until a '
+            'replacement is collected. A window switches off the Automation tasks "Scheduled repair scan" '
+            '(usenet, monthly) and "Repair broken debrid files" (6-hourly); clearing it restores them. Manual repairs and usenet files that break '
             'during playback still run any time; broken debrid files wait for the window. The window uses the '
-            'home-screen timezone (Timezone Override, then TZ). Pause/Resume/Skip are on the Debrid Manager repair '
-            'tabs (Nightly Repair Scan). Times are Unix seconds.'),
+            'home-screen timezone (Timezone Override, then TZ). Pause/Resume/Skip are on the Repair Manager Repairs '
+            'tab (Nightly Repair Scan). Times are Unix seconds.'),
     }
 
 

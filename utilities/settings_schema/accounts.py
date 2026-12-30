@@ -219,9 +219,24 @@ SECTIONS = {
             "description": "Defines the customizable order of organizational folders for symlinks. Use a comma-separated list containing 'type', 'version', and 'resolution' in your desired order (e.g., 'version,type,resolution'). The individual 'Organize by X' toggles still control if a specific folder component is included in the path.",
             "default": "type,version,resolution"
         },
+        "enable_language_folder_rules": {
+            "type": "boolean",
+            "description": "Symlinked/Local mode: send titles to their own type folder by original language and/or country (Language Folder Rules below), whatever added them. Needs Organize by type. A folder picked on the request or a content source's custom subfolder still wins.",
+            "default": False
+        },
+        "language_folder_rules": {
+            "type": "string",
+            "description": "One rule per line: languages | countries | anime (yes/no/any) | movies folder | shows folder. Example: 'ko | kr | any | Korean_Movies | Korean_TV_Shows'. Languages are TMDB original-language codes (needs a TMDB API key); countries are used when the language doesn't match. A blank folder falls through to the normal folders. First match wins; lines starting with # are ignored.",
+            "default": ""
+        },
+        "separate_versions_as_editions": {
+            "type": "boolean",
+            "description": "Symlink mode, movies only: when a second version of a movie you already have is collected (e.g. 4K next to 1080p), name its file with a Plex edition tag like {edition-4k} so Plex lists it as its own movie instead of stacking it under the first copy. Overlays then badge each one by its own quality. The version collected first keeps its name. Plex editions need Plex Pass.",
+            "default": False
+        },
         "scan_mount_for_external_adds": {
             "type": "boolean",
-            "description": "Periodically scan the original files path for content added outside Clyde (e.g. via DMM or the debrid provider's own UI) and import it - symlink it and trigger a media server scan (Direct Mount: ask the media server to scan the new folder so its library sync collects it, using the Plex mounted file location). Use this when your mount provider has no library-update webhook (Decypharr, plain rclone); zurg users already get this via its on_library_update hook. The first run records existing mount content as a baseline without importing it.",
+            "description": "Periodically scan the original files path for content added outside Clyde (e.g. via DMM or the debrid provider's own UI) and import it - symlink it and trigger a media server scan (Direct Mount: ask the media server to scan the new folder so its library sync collects it, using the Plex mounted file location). Use this when your mount provider has no library-update webhook (Decypharr, plain rclone); zurg users already get this via its on_library_update hook. The first run records existing mount content as a baseline without importing it; the \"Import what's already on the mount\" button below imports that too.",
             "default": False
         },
         "plex_url_for_symlink": {
@@ -368,7 +383,7 @@ SECTIONS = {
         "tab": "Additional Settings",
         "window_start": {
             "type": "string",
-            "description": "Daily start time (HH:MM) for automatic usenet and debrid repairs, using the home-screen timezone (change it with Timezone Override under Performance & Logging → System & Logging). While a window is set, Clyde re-checks your mount files one at a time inside it (never-checked first, then oldest), repairs any that are broken, and carries on the next night where it stopped. Setting a window switches off the Automation tasks 'Scheduled repair scan' and 'Repair broken debrid files', which this replaces; clearing it switches them back to how they were. You can still run repairs by hand from the usenet and debrid manager screens. Works with the built-in mount and cli_mount. Leave blank to allow repairs at any hour.",
+            "description": "Daily start time (HH:MM) for automatic usenet and debrid repairs, using the home-screen timezone (change it with Timezone Override under Performance & Logging → System & Logging). While a window is set, Clyde re-checks your mount files one at a time inside it (never-checked first, then oldest), sends any broken ones back to Wanted (the old file stays until a replacement is collected), and carries on the next night where it stopped. Setting a window switches off the Automation tasks 'Scheduled repair scan' (usenet) and 'Repair broken debrid files', which this replaces; clearing it switches them back to how they were. You can still run repairs by hand from Repair Manager. Works with the built-in mount and cli_mount. Leave blank to allow repairs at any hour.",
             "default": ""
         },
         "window_end": {

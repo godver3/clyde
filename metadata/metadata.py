@@ -62,6 +62,9 @@ def get_tmdb_metadata(tmdb_id: str, media_type: str) -> Optional[Dict[str, Any]]
             'release_date': data.get('release_date') or data.get('first_air_date'),
             'overview': data.get('overview'),
             'original_language': data.get('original_language'),
+            'origin_countries': sorted({str(c).lower() for c in (data.get('origin_country') or []) if c} |
+                                       {str(c.get('iso_3166_1')).lower() for c in (data.get('production_countries') or [])
+                                        if isinstance(c, dict) and c.get('iso_3166_1')}),
             'vote_average': data.get('vote_average'),
             'tmdb_id': tmdb_id
         }
@@ -1305,22 +1308,28 @@ def get_release_date(
             median_theatrical_date = theatrical_releases[median_index]
             logging.debug(f"Median theatrical release date for {imdb_id}: {median_theatrical_date.strftime('%Y-%m-%d')}")
 
-    # Filter out digital releases that are too close to the median theatrical release
-    if median_theatrical_date and len(digital_physical_releases) == 1:
-        plausible_digital_releases = [
-            d for d in digital_physical_releases 
-            if abs((d - median_theatrical_date).days) > 3
-        ]
-        if len(plausible_digital_releases) < len(digital_physical_releases):
-            logging.info(f"Ignored {len(digital_physical_releases) - len(plausible_digital_releases)} digital release(s) for {imdb_id} due to proximity to median theatrical release.")
-    else:
-        plausible_digital_releases = digital_physical_releases
+    # Filter out digital releases that are too close to the median theatrical
+    # release: a lone one, or a few countries when most list a later date
+    # (Cliff Booth: Japan "digital" on its cinema day, 28 countries 4 weeks
+    # later on Netflix). When most digital dates sit on the cinema date it is a
+    # real same-day release and they all count.
+    plausible_digital_releases = digital_physical_releases
+    if median_theatrical_date and digital_physical_releases:
+        far = [d for d in digital_physical_releases if abs((d - median_theatrical_date).days) > 3]
+        near_count = len(digital_physical_releases) - len(far)
+        if near_count and (len(digital_physical_releases) == 1 or near_count < len(far)):
+            plausible_digital_releases = far
+            logging.info(f"Ignored {near_count} digital release(s) for {imdb_id} due to proximity to median theatrical release.")
 
     if plausible_digital_releases:
         return min(plausible_digital_releases).strftime("%Y-%m-%d")
 
-    old_theatrical_releases = [date for date in theatrical_releases if date < current_date - timedelta(days=180)]
-    if old_theatrical_releases:
+    # A movie with no digital date counts as out 180 days after its theatrical run. The
+    # median decides: one early date is often a festival screening listed as theatrical
+    # (Paper Tiger: 2026-05-16 in France, 2026-11-26 nearly everywhere else).
+    theatrical_cutoff = current_date - timedelta(days=180)
+    old_theatrical_releases = [date for date in theatrical_releases if date < theatrical_cutoff]
+    if old_theatrical_releases and median_theatrical_date < theatrical_cutoff:
         return max(old_theatrical_releases).strftime("%Y-%m-%d")
 
     old_premiere_releases = [date for date in premiere_releases if date < current_date - timedelta(days=730)]  # 24 months
@@ -1771,8 +1780,17 @@ def refresh_release_dates(force_bypass_cache: bool = False):
 
                 new_state = item_dict['state']
                 if new_release_date == "Unknown" or new_release_date is None:
-                    new_state = "Wanted"
-                    logging.info("Release date is Unknown, setting state to Wanted")
+                    # Same rule as the Wanted queue (and _movie_refresh_state): with no
+                    # date only an early release or a manual magnet assign is scraped.
+                    # Setting the rest to Wanted bounced every dateless episode
+                    # Unreleased -> Wanted -> Unreleased on each refresh.
+                    if item_dict.get('early_release', False) or item_dict.get('content_source') == 'Magnet_Assigner':
+                        new_state = "Wanted"
+                        logging.info("Release date is Unknown, but the episode is an early release or "
+                                     "magnet-assigned: setting state to Wanted")
+                    else:
+                        new_state = "Unreleased"
+                        logging.info("Release date is Unknown, setting state to Unreleased")
                 else:
                     try:
                         release_date_dt = datetime.strptime(new_release_date, "%Y-%m-%d").date()
@@ -1784,7 +1802,10 @@ def refresh_release_dates(force_bypass_cache: bool = False):
             # A released item that's mid-scrape or in final check stays put. Sending
             # it back to Wanted made the in-flight scrape throw its results away
             # (American Dad S01E01's season pack, dropped by the startup refresh).
-            if new_state == "Wanted" and item_dict['state'] in ("Scraping", "Final_Check"):
+            # So does one whose date went Unknown: Unreleased would drop it the same way.
+            if item_dict['state'] in ("Scraping", "Final_Check") and (
+                    new_state == "Wanted"
+                    or (new_state == "Unreleased" and new_release_date in ("Unknown", None))):
                 new_state = item_dict['state']
 
             if (new_state != item_dict['state'] or

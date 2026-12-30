@@ -6,6 +6,7 @@ episode groups. Each group of a group set becomes a season (its `order`:
 episode also carries its season/episode in TMDB's default order and its TMDB
 episode ID, which is what lets library rows be moved between orders.
 """
+from datetime import datetime, timedelta, timezone
 from typing import Optional
 
 import requests
@@ -124,12 +125,32 @@ def add_tvdb_ids(tmdb_show_id, seasons: dict, positions) -> int:
 
     def lookup(ep):
         data = _get(f"/tv/{tmdb_show_id}/season/{ep['source_season']}/episode/{ep['source_episode']}/external_ids")
-        return ep, (data or {}).get('tvdb_id')
+        return ep, data
 
     added = 0
+    checked_at = datetime.now(timezone.utc).strftime('%Y-%m-%d')
     with ThreadPoolExecutor(max_workers=8) as pool:
-        for ep, tvdb_id in pool.map(lookup, wanted):
+        for ep, data in pool.map(lookup, wanted):
+            tvdb_id = (data or {}).get('tvdb_id')
             if tvdb_id:
                 ep['tvdb_id'] = str(tvdb_id)
+                ep.pop(NO_TVDB_ID_KEY, None)
                 added += 1
+            elif isinstance(data, dict):
+                # TMDB answered and has no TVDB ID for it (often a special): remembered,
+                # so every hourly rebuild doesn't ask again (see recently_checked)
+                ep[NO_TVDB_ID_KEY] = checked_at
     return added
+
+
+NO_TVDB_ID_KEY = 'tvdb_id_none_checked'
+NO_TVDB_ID_RECHECK = timedelta(days=30)
+
+
+def recently_checked(ep: dict) -> bool:
+    """Whether TMDB said within NO_TVDB_ID_RECHECK that it has no TVDB ID for ep."""
+    try:
+        when = datetime.strptime(str(ep.get(NO_TVDB_ID_KEY) or ''), '%Y-%m-%d').replace(tzinfo=timezone.utc)
+    except ValueError:
+        return False
+    return datetime.now(timezone.utc) - when < NO_TVDB_ID_RECHECK

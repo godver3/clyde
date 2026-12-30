@@ -477,12 +477,15 @@ def test_org_login_used_for_legacy_provider_only(monkeypatch):
                  'OPENSUBTITLES_ORG_USERNAME': '', 'OPENSUBTITLES_ORG_PASSWORD': ''}.items():
         monkeypatch.setattr(downsub.config, k, v, raising=False)
     pc = downsub.build_provider_configs()
-    assert pc['opensubtitles'] == pc['opensubtitlescom'] == {'username': 'com', 'password': 'cp'}
+    assert pc['opensubtitles'] == {'username': 'com', 'password': 'cp'}
+    assert pc['opensubtitlescom'] == {'username': 'com', 'password': 'cp',
+                                      'max_result_pages': downsub.OPENSUBTITLESCOM_MAX_PAGES}
     monkeypatch.setattr(downsub.config, 'OPENSUBTITLES_ORG_USERNAME', 'org', raising=False)
     monkeypatch.setattr(downsub.config, 'OPENSUBTITLES_ORG_PASSWORD', 'op', raising=False)
     pc = downsub.build_provider_configs()
     assert pc['opensubtitles'] == {'username': 'org', 'password': 'op'}
-    assert pc['opensubtitlescom'] == {'username': 'com', 'password': 'cp'}
+    assert pc['opensubtitlescom'] == {'username': 'com', 'password': 'cp',
+                                      'max_result_pages': downsub.OPENSUBTITLESCOM_MAX_PAGES}
 
 
 def test_note_does_not_list_providers_that_failed(db, tmp_path):

@@ -156,11 +156,20 @@ class TestPlexFriendsWatchlist(unittest.TestCase):
         self.assertEqual(sorted(i['imdb_id'] for i in items), ['tt0000001', 'tt0000002'])
         self.assertEqual(len(urls), 2)  # m1 is on both lists but fetched once
         self.assertTrue(all(u.startswith(pw.PLEX_DISCOVER_METADATA_URL) for u in urls))
-        self.assertIn({'imdb_id': 'tt0000002', 'media_type': 'tv', 'content_source_detail': 'Alice'}, items)
+        self.assertIn({'imdb_id': 'tt0000002', 'media_type': 'tv', 'content_source_detail': 'Alice',
+                       'watchlisted_by': ['Alice']}, items)
+
+    def test_title_on_two_watchlists_lists_both_friends(self):
+        # added once, credited to the first friend; per-friend collections read watchlisted_by
+        items, _ = self._run('')
+        movie = next(i for i in items if i['imdb_id'] == 'tt0000001')
+        self.assertEqual(movie['content_source_detail'], 'Alice')
+        self.assertEqual(movie['watchlisted_by'], ['Alice', 'bob'])
 
     def test_friend_filter_matches_username_or_display_name_case_insensitively(self):
         items, _ = self._run('bobby')
-        self.assertEqual(items, [{'imdb_id': 'tt0000001', 'media_type': 'movie', 'content_source_detail': 'bob'}])
+        self.assertEqual(items, [{'imdb_id': 'tt0000001', 'media_type': 'movie', 'content_source_detail': 'bob',
+                                  'watchlisted_by': ['bob']}])
 
 
 if __name__ == '__main__':

@@ -991,6 +991,11 @@ def add_wanted_items(media_items_batch: List[Dict[str, Any]], versions_input, un
         # uncommitted write lock (each retry then burns ~870s before failing).
         conn.commit()
 
+        if episodes_to_insert:
+            from .episode_identity import fill_missing_episode_ids
+            for show_imdb_id in {row[0] for row in episodes_to_insert if row[0]}:
+                fill_missing_episode_ids(show_imdb_id, conn)
+
         # Apply labels for secondary sources on already-Collected items
         if pending_secondary_labels:
             try:

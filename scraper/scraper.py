@@ -96,6 +96,9 @@ def scrape(imdb_id: str, tmdb_id: str, title: str, year: int, content_type: str,
     from scraper.functions.filter_results import filter_results
     from scraper.functions.rank_results import rank_result_key
     from scraper.functions.similarity_checks import provider_title_search_key
+    # All-digit titles (24, 1408, 1917) can come from metadata as ints; the
+    # alias and search code below needs text (24 crashed at title.lower()).
+    title = str(title) if title is not None else ''
     logging.info(f"Scraping with parameters: imdb_id={imdb_id}, tmdb_id={tmdb_id}, title={title}, year={year}, content_type={content_type}, version={version}, season={season}, episode={episode}, multi={multi}, genres={genres}, skip_cache_check={skip_cache_check}, check_pack_wantedness={check_pack_wantedness}")
     logging.debug(f"[scrape_main] Initializing for '{title}' ({year}).")
 
@@ -181,6 +184,7 @@ def scrape(imdb_id: str, tmdb_id: str, title: str, year: int, content_type: str,
             return excluded_alias_key is not None and provider_title_search_key(alias, year) == excluded_alias_key
 
         ranking_title = title
+        item_aliases = {}
         if aliases_disabled:
             logging.info("Alias usage is temporarily disabled")
             preferred_alias = None
@@ -192,7 +196,6 @@ def scrape(imdb_id: str, tmdb_id: str, title: str, year: int, content_type: str,
                 logging.info(f"Found preferred alias: {preferred_alias}")
 
             # Get all available aliases
-            item_aliases = {}
             if content_type.lower() == 'movie':
                 item_aliases, _ = direct_api.get_movie_aliases(imdb_id)
             else:
@@ -260,7 +263,8 @@ def scrape(imdb_id: str, tmdb_id: str, title: str, year: int, content_type: str,
                 if show_metadata:
                     # Store airs data if available
                     airs_data = show_metadata.get('airs')
-                    xem_mapping_list = show_metadata.get('xem_mapping')
+                    # [] = XEM has no map for the show (older entries stored {}): none either way
+                    xem_mapping_list = show_metadata.get('xem_mapping') or None
                     if xem_mapping_list and show_episode_order(imdb_id):
                         # XEM maps TVDB aired-order numbers; the show uses another order
                         logging.info(f"Ignoring XEM mapping for {title}: the show uses episode order {show_episode_order(imdb_id)}")
@@ -480,7 +484,7 @@ def scrape(imdb_id: str, tmdb_id: str, title: str, year: int, content_type: str,
                             try:
                                 # Iterate through Trakt seasons in order (ensure keys are integers for sorting)
                                 # Keys are already integers, directly sort them
-                                sorted_trakt_seasons = sorted(k for k in trakt_seasons_data.keys() if isinstance(k, int))
+                                sorted_trakt_seasons = sorted(k for k in trakt_seasons_data.keys() if isinstance(k, int) and k > 0)
                                 for s_num in sorted_trakt_seasons:
                                     # Access using integer key s_num
                                     if s_num < season:
@@ -680,6 +684,13 @@ def scrape(imdb_id: str, tmdb_id: str, title: str, year: int, content_type: str,
                                 episode_formats[f"orig_{key}"] = value
                     
                     logging.info(f"Final episode formats: {episode_formats}")
+
+                # The absolute number is the episode's own. Worked out from the scene S/E it
+                # was another episode's (Fairy Tail S05E39 = scene S2E39: 214, not 48 + 39 = 87).
+                if calc_absolute_episode is not None:
+                    episode_formats['absolute'] = str(calc_absolute_episode)
+                    if 'combined' in episode_formats:
+                        episode_formats['combined'] = f"S{season:02d}E{calc_absolute_episode}"
             # --- END REGENERATE ANIME EPISODE FORMATS ---
         else:
             # --- START ADDED LOGGING ---
@@ -697,7 +708,9 @@ def scrape(imdb_id: str, tmdb_id: str, title: str, year: int, content_type: str,
                             episode_in_xem = True
                             break
                 
-                if isinstance(xem_mapping_list, list) and not episode_in_xem:
+                # Only a season 1 number can be an absolute one: S20E05 missing from a map
+                # that stops at season 19 isn't episode 5.
+                if isinstance(xem_mapping_list, list) and not episode_in_xem and original_season == 1:
                     logging.info(f"Episode S{original_season}E{original_episode} not found in XEM mapping. Treating as absolute episode {original_episode}.")
                     # For anime, when episode is not in XEM mapping, treat it as absolute episode number
                     # Now check if this absolute episode maps to a different season/episode in XEM
@@ -782,11 +795,12 @@ def scrape(imdb_id: str, tmdb_id: str, title: str, year: int, content_type: str,
         # names in the order's own numbering aren't accepted as a fallback
         # (aired "S15E01" is another episode than DVD S15E01).
         order_aired = None
-        if (content_type.lower() == 'episode' and not multi and not movie_episode
-                and original_season is not None and original_episode is not None):
+        _order_map = None
+        if content_type.lower() == 'episode' and not movie_episode and original_season is not None:
             from scraper.functions.episode_order_mapping import order_mapping
             _order_map = order_mapping(imdb_id)
-            order_aired = _order_map.aired_of(original_season, original_episode) if _order_map else None
+        if _order_map and not multi and original_episode is not None:
+            order_aired = _order_map.aired_of(original_season, original_episode)
             if order_aired:
                 season, episode = order_aired
                 if episode_formats and episode_formats.get('absolute'):
@@ -978,6 +992,14 @@ def scrape(imdb_id: str, tmdb_id: str, title: str, year: int, content_type: str,
                     is_translated_search=is_translated, # Pass the flag here
                     is_anime=is_anime # Pass the is_anime flag
                 )
+            # Torrents already in the debrid account (opt-in): scored like any
+            # other result; the name pre-filter here is loose, the filters below decide.
+            try:
+                from scraper import debrid_account
+                if debrid_account.enabled():
+                    all_results = list(all_results or []) + debrid_account.search([search_title])
+            except Exception as e:
+                logging.warning(f"[_do_scrape] Debrid account search failed for '{search_title}': {e}")
             task_timings['scraping'] = time.time() - task_start
             logging.debug(f"[_do_scrape] scraper_manager.scrape_all for '{search_title}' returned: {len(all_results)} raw items.")
 
@@ -1378,6 +1400,34 @@ def scrape(imdb_id: str, tmdb_id: str, title: str, year: int, content_type: str,
         logging.debug(f"[scrape_main] Before final deduplication: all_filtered_results: {len(all_filtered_results)}")
         deduplicated_results = dedupe_passed_results(all_filtered_results, is_anime, episode_formats)
 
+        # Not every group uses aired numbers: for a show in another episode order,
+        # drop results that may be another episode (or season) than the one wanted.
+        if _order_map:
+            deduplicated_results, conflicting = _order_map.split_conflicting(
+                deduplicated_results, (original_season, original_episode))
+            all_filtered_out_results.extend(conflicting)
+
+        # Groups don't all number episodes like the metadata does, so a single episode
+        # whose title is another episode's is dropped, in any order. One such result also
+        # shows that this S/E is numbered differently by some groups: see titled_first below.
+        episode_titles = None
+        if (content_type.lower() == 'episode' and not multi and not movie_episode
+                and original_season and original_episode is not None):
+            try:
+                show_md, _ = direct_api.get_show_metadata(imdb_id)
+                from scraper.functions.episode_order_mapping import EpisodeTitles, split_by_title, titled_first
+                titles = EpisodeTitles(
+                    [((int(s), int(e)), ep.get('title')) for s, s_data in ((show_md or {}).get('seasons') or {}).items()
+                     if int(s) > 0 for e, ep in (s_data.get('episodes') or {}).items()],
+                    [title, *(a for names in (item_aliases or {}).values() for a in names or [])])
+                deduplicated_results, mistitled = split_by_title(
+                    deduplicated_results, titles, (original_season, original_episode))
+                all_filtered_out_results.extend(mistitled)
+                if mistitled:
+                    episode_titles = titles
+            except Exception as e:
+                logging.error(f"Episode title check failed for '{title}': {e}", exc_info=True)
+
         logging.debug(f"[scrape_main] After final deduplication (these are 'passed' results): deduplicated_results: {len(deduplicated_results)}")
 
         # Parse scraping settings for final sorting
@@ -1447,6 +1497,10 @@ def scrape(imdb_id: str, tmdb_id: str, title: str, year: int, content_type: str,
             if initial_count != final_count:
                  logging.info(f"Applied minimum scrape score filter ({minimum_scrape_score_setting}): {initial_count} -> {final_count} results. Added {len(score_filtered_out_results)} to filtered out results.")
         # --- End Minimum Scrape Score Filter ---
+
+        if episode_titles is not None:
+            deduplicated_results = titled_first(
+                deduplicated_results, episode_titles, (original_season, original_episode))
 
         # --- SeaDex Priority: move the SeaDex-confirmed-best release (if present) to
         # the front, after every other sort/filter has already run. This deliberately

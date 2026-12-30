@@ -1,0 +1,144 @@
+{
+  "why": "An all-digit show title comes from metadata as an int (24); scrape() crashed at title.lower().",
+  "item": {
+    "imdb_id": "tt0285331",
+    "tmdb_id": "1973",
+    "title": 24,
+    "year": 2001,
+    "type": "episode",
+    "season": 2,
+    "episode": 5,
+    "genres": [
+      "Drama"
+    ]
+  },
+  "metadata": {
+    "title": 24,
+    "year": 2001,
+    "runtime": 43,
+    "seasons": {
+      "2": {
+        "episode_count": 24,
+        "episodes": {
+          "1": {
+            "title": "Day 2: 8:00 A.M.",
+            "first_aired": "2002-11-26T01:00:00Z"
+          },
+          "2": {
+            "title": "Day 2: 9:00 A.M.",
+            "first_aired": "2002-11-26T01:00:00Z"
+          },
+          "3": {
+            "title": "Day 2: 10:00 A.M.",
+            "first_aired": "2002-11-26T01:00:00Z"
+          },
+          "4": {
+            "title": "Day 2: 11:00 A.M.",
+            "first_aired": "2002-11-26T01:00:00Z"
+          },
+          "5": {
+            "title": "Day 2: 12:00 A.M.",
+            "first_aired": "2002-11-26T01:00:00Z"
+          },
+          "6": {
+            "title": "Day 2: 13:00 A.M.",
+            "first_aired": "2002-11-26T01:00:00Z"
+          },
+          "7": {
+            "title": "Day 2: 14:00 A.M.",
+            "first_aired": "2002-11-26T01:00:00Z"
+          },
+          "8": {
+            "title": "Day 2: 15:00 A.M.",
+            "first_aired": "2002-11-26T01:00:00Z"
+          },
+          "9": {
+            "title": "Day 2: 16:00 A.M.",
+            "first_aired": "2002-11-26T01:00:00Z"
+          },
+          "10": {
+            "title": "Day 2: 17:00 A.M.",
+            "first_aired": "2002-11-26T01:00:00Z"
+          },
+          "11": {
+            "title": "Day 2: 18:00 A.M.",
+            "first_aired": "2002-11-26T01:00:00Z"
+          },
+          "12": {
+            "title": "Day 2: 19:00 A.M.",
+            "first_aired": "2002-11-26T01:00:00Z"
+          },
+          "13": {
+            "title": "Day 2: 20:00 A.M.",
+            "first_aired": "2002-11-26T01:00:00Z"
+          },
+          "14": {
+            "title": "Day 2: 21:00 A.M.",
+            "first_aired": "2002-11-26T01:00:00Z"
+          },
+          "15": {
+            "title": "Day 2: 22:00 A.M.",
+            "first_aired": "2002-11-26T01:00:00Z"
+          },
+          "16": {
+            "title": "Day 2: 23:00 A.M.",
+            "first_aired": "2002-11-26T01:00:00Z"
+          },
+          "17": {
+            "title": "Day 2: 24:00 A.M.",
+            "first_aired": "2002-11-26T01:00:00Z"
+          },
+          "18": {
+            "title": "Day 2: 25:00 A.M.",
+            "first_aired": "2002-11-26T01:00:00Z"
+          },
+          "19": {
+            "title": "Day 2: 26:00 A.M.",
+            "first_aired": "2002-11-26T01:00:00Z"
+          },
+          "20": {
+            "title": "Day 2: 27:00 A.M.",
+            "first_aired": "2002-11-26T01:00:00Z"
+          },
+          "21": {
+            "title": "Day 2: 28:00 A.M.",
+            "first_aired": "2002-11-26T01:00:00Z"
+          },
+          "22": {
+            "title": "Day 2: 29:00 A.M.",
+            "first_aired": "2002-11-26T01:00:00Z"
+          },
+          "23": {
+            "title": "Day 2: 30:00 A.M.",
+            "first_aired": "2002-11-26T01:00:00Z"
+          },
+          "24": {
+            "title": "Day 2: 31:00 A.M.",
+            "first_aired": "2002-11-26T01:00:00Z"
+          }
+        }
+      }
+    }
+  },
+  "releases": [
+    {
+      "title": "24.S02E05.1080p.BluRay.x264-SHORTBREHD",
+      "size": 3,
+      "seeders": 50
+    },
+    {
+      "title": "24.S02E06.1080p.BluRay.x264-SHORTBREHD",
+      "size": 3,
+      "seeders": 50
+    }
+  ],
+  "expect": {
+    "accepted": [
+      "24.S02E05.1080p.BluRay.x264-SHORTBREHD"
+    ],
+    "rejected": {
+      "24.S02E06.1080p.BluRay.x264-SHORTBREHD": "Episode mismatch"
+    },
+    "best": "24.S02E05.1080p.BluRay.x264-SHORTBREHD"
+  }
+}

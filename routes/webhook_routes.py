@@ -81,6 +81,12 @@ def webhook():
             logging.info("Received test notification from Overseerr")
             return jsonify({"status": "success", "message": "Test notification received"}), 200
 
+        # SeerrNG's album requests have no TMDB id; they go to the Music library
+        if (data.get('media') or {}).get('media_type') == 'music':
+            from music import seerr
+            seerr.webhook(data)
+            return jsonify({"status": "success"}), 200
+
         # If this is a TV show request, look for season information
         if data.get('media', {}).get('media_type') == 'tv':
             # Always try to parse season information from 'extra' if present,

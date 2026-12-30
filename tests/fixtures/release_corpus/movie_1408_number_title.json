@@ -1,0 +1,36 @@
+{
+  "why": "#626: a numeric movie title came back from battery as an int and crashed the scrape.",
+  "item": {
+    "imdb_id": "tt0450385",
+    "tmdb_id": "1",
+    "title": "1408",
+    "year": 2007,
+    "type": "movie",
+    "genres": [
+      "Horror"
+    ]
+  },
+  "metadata": {
+    "title": "1408",
+    "year": 2007,
+    "runtime": 104
+  },
+  "releases": [
+    {
+      "title": "1408.2007.1080p.BluRay.x264-REFiNED",
+      "size": 8,
+      "seeders": 50
+    },
+    {
+      "title": "1408.2007.DC.1080p.BluRay.x264-GRP",
+      "size": 9,
+      "seeders": 50
+    }
+  ],
+  "expect": {
+    "accepted": [
+      "1408.2007.1080p.BluRay.x264-REFiNED",
+      "1408.2007.DC.1080p.BluRay.x264-GRP"
+    ]
+  }
+}

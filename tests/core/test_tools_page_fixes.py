@@ -337,6 +337,20 @@ def test_upgrade_cleanup_checks_nzb_ids_both_ways(app_db):
     assert not ci._old_release_still_used('nzb:zzz')
 
 
+def test_old_release_counts_items_waiting_on_their_replacement(app_db):
+    """An episode sent back to Wanted (repair, Replace) still plays its old
+    file from the pack until its own replacement is collected."""
+    import json
+    from database import collected_items as ci
+    conn = app_db()
+    _insert(conn, title='Show', type='episode', season_number=1, episode_number=3, state='Wanted',
+            replaced_files=json.dumps([{'id': 9, 'filled_by_torrent_id': 'RDPACK',
+                                        'filled_by_file': 'Show.S01E03.mkv'}]))
+    conn.close()
+    assert ci._old_release_still_used('RDPACK')
+    assert not ci._old_release_still_used('RDOTHER')
+
+
 def test_clear_hub_queue_keeps_magnets_of_items_in_flight(app_db):
     from routes import upgrade_hub_routes as uh
     from database import zilean_upgrade as zu

@@ -60,6 +60,14 @@ def get_symlink_folders():
                 folder_settings['documentary_tv_shows_folder_name']
             ])
 
+        # Language folder rules' folders are type folders too (they replace Movies / TV Shows)
+        try:
+            from utilities.language_folders import rule_folders
+            language_folders = rule_folders()
+        except Exception as e:
+            logging.debug(f"Could not read language folder rules: {e}")
+            language_folders = []
+
         # Get custom folders from content sources
         custom_folders = []
         all_settings = get_all_settings()
@@ -94,6 +102,19 @@ def get_symlink_folders():
                 'allowed_for_movies': 'movie' in folder_name_lower,
                 'allowed_for_tv_shows': 'show' in folder_name_lower or 'tv' in folder_name_lower
             })
+
+        listed = {f['name'] for f in all_folders}
+        for folder_name, kind in language_folders:
+            if folder_name in listed:
+                for f in all_folders:
+                    if f['name'] == folder_name:
+                        f['allowed_for_movies'] = f['allowed_for_movies'] or kind == 'movie'
+                        f['allowed_for_tv_shows'] = f['allowed_for_tv_shows'] or kind == 'show'
+                continue
+            listed.add(folder_name)
+            all_folders.append({'name': folder_name, 'is_custom': False,
+                                'exists': folder_name in existing_folder_names,
+                                'allowed_for_movies': kind == 'movie', 'allowed_for_tv_shows': kind == 'show'})
 
         # Add ALL custom folders from content source settings (regardless of existence)
         for folder_name in custom_folders:

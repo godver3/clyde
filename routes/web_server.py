@@ -71,7 +71,14 @@ def inject_builtin_mount_selected():
             return mount_page_visible()
         except Exception:
             return False
-    return dict(builtin_mount_selected=builtin_mount_selected)
+    def music_available():
+        """Show Music when it is switched on and there is a mount for it."""
+        try:
+            from music import mounts, worker
+            return worker.enabled() and mounts.selected() is not None
+        except Exception:
+            return False
+    return dict(builtin_mount_selected=builtin_mount_selected, music_available=music_available)
 
 @app.context_processor
 def inject_nzbdav_categories():

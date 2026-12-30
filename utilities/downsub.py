@@ -199,6 +199,86 @@ def blocked_providers():
     return {k: v[1] for k, v in _BLOCKED.items()}
 
 
+# OpenSubtitles.com adds a title-only search to every lookup and pages it to
+# the end: "Rogue One: A Star Wars Story" brought back 21 pages (901 subtitles,
+# mostly other films). The ID and hash searches come first and are what
+# match; a few pages of the title search is plenty for a file without IDs.
+OPENSUBTITLESCOM_MAX_PAGES = 3
+
+
+def _ids(value):
+    """'tt3748528', 3748528 and '3748528' compare equal."""
+    if value in (None, '', 0):
+        return None
+    s = str(value).strip().lower()
+    if s.startswith('tt'):
+        s = s[2:]
+    return s.lstrip('0') or None
+
+
+def _other_title(sub, video):
+    """The subtitle is filed under a different IMDb ID than the video's, so
+    it is for another film or show (a remake, a sequel, a namesake the title
+    search turned up). A file-hash match is kept: the hash names this file."""
+    if getattr(sub, 'moviehash_match', False):
+        return False
+    ext = getattr(video, 'external_ids', None) or {}
+    if isinstance(video, Episode):
+        want = _ids(ext.get('series_imdb_id') or getattr(video, 'series_imdb_id', None))
+        have = _ids(getattr(sub, 'series_imdb_id', None))
+    else:
+        want = _ids(ext.get('imdb_id') or getattr(video, 'imdb_id', None))
+        have = _ids(getattr(sub, 'movie_imdb_id', None))
+    return bool(want and have and want != have)
+
+
+def _cache_matches(sub):
+    """get_matches runs guessit on the release and file names, and a pick
+    calls it several times per subtitle (identity check, score, history):
+    with ~1000 candidates that was most of a 40 s search. Remembered per
+    video; a copy is returned because compute_score adds to the set."""
+    if getattr(sub, '_clyde_matches_cached', False):
+        return
+    orig = sub.get_matches
+    memo = []
+
+    def get_matches(video):
+        for v, m in memo:
+            if v is video:
+                return set(m)
+        m = set(orig(video))
+        memo.append((video, m))
+        return set(m)
+
+    try:
+        sub.get_matches = get_matches
+        sub._clyde_matches_cached = True
+    except Exception:
+        pass
+
+
+def _prepare_found(subs, video):
+    """Drop subtitles filed under another title's IMDb ID, then cache
+    get_matches on the rest. Runs on every provider's results."""
+    if not subs:
+        return subs
+    out = []
+    dropped = 0
+    for sub in subs:
+        try:
+            if _other_title(sub, video):
+                dropped += 1
+                continue
+        except Exception:
+            pass
+        _cache_matches(sub)
+        out.append(sub)
+    if dropped:
+        logging.debug(f"[subs] {getattr(subs[0], 'provider_name', '?')}: "
+                      f"skipped {dropped} of {len(subs)} filed under another title")
+    return out
+
+
 def _pool_class():
     """ProviderPool that remembers why a provider was discarded."""
     from subliminal.core import ProviderPool
@@ -212,7 +292,9 @@ def _pool_class():
 
         def list_subtitles(self, *a, **kw):
             try:
-                return self._prov.list_subtitles(*a, **kw)
+                subs = self._prov.list_subtitles(*a, **kw)
+                video = a[0] if a else kw.get('video')
+                return _prepare_found(subs, video) if video is not None else subs
             except Exception as e:
                 import requests
                 from subliminal.exceptions import ServiceUnavailable
@@ -294,6 +376,7 @@ def build_provider_configs():
     if user and pwd:
         pc['opensubtitles'] = {'username': user, 'password': pwd}
         pc['opensubtitlescom'] = {'username': user, 'password': pwd}
+    pc.setdefault('opensubtitlescom', {})['max_result_pages'] = OPENSUBTITLESCOM_MAX_PAGES
     org_user = (getattr(config, 'OPENSUBTITLES_ORG_USERNAME', '') or '').strip()
     org_pwd = getattr(config, 'OPENSUBTITLES_ORG_PASSWORD', '') or ''
     if org_user and org_pwd:

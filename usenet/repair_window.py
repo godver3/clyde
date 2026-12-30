@@ -185,8 +185,8 @@ def sync_legacy_repair_toggles(old_section, new_section, runner=None, get_settin
     else:
         try:
             with open(path) as f:
-                saved = json.load(f)
-        except (OSError, ValueError):
+                saved = task_registry.carry_renamed(json.load(f))
+        except (OSError, ValueError, AttributeError):
             saved = {}
         target = {t: bool(saved.get(t, t in defaults)) for t in sorted(REPAIR_TASKS)}
         try:

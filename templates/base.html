@@ -74,7 +74,6 @@
     <!-- <link rel="stylesheet" href="{{ url_for('static', filename='css/tangerine/tangerine_onboarding.css') }}"> -->
     <link rel="stylesheet" href="{{ url_for('static', filename='css/tangerine/tangerine_rate_limits.css') }}">
     <link rel="stylesheet" href="{{ url_for('static', filename='css/tangerine/tangerine_library_management.css') }}">
-    <link rel="stylesheet" href="{{ url_for('static', filename='css/credits.css') }}">
 
     {% if ai_butler_enabled and not is_onboarding %}
     <link rel="stylesheet" href="{{ url_for('static', filename='css/tangerine/tangerine_ai_butler.css') }}">
@@ -220,8 +219,7 @@
                             </div>
                         </div>
                         {% if not is_limited_environment() %}
-                        <a class="st-nav-dd-item" href="{{ url_for('debrid_manager.index') }}"><i class="fa-solid fa-cloud-arrow-down"></i> Debrid Manager</a>
-                        <a class="st-nav-dd-item" href="{{ url_for('debrid_manager.climount_page') }}"><i class="fa-solid fa-hard-drive"></i> Usenet Manager</a>
+                        <a class="st-nav-dd-item" href="{{ url_for('debrid_manager.index') }}"><i class="fa-solid fa-screwdriver-wrench"></i> Repair Manager</a>
                         {% endif %}
                     </div>
                 </div>
@@ -230,6 +228,16 @@
                 <!-- Mount (built-in mount engine only) -->
                 <div class="st-nav-item" id="st-dd-mount">
                     <a class="st-nav-btn" href="{{ url_for('mount.index') }}" style="text-decoration:none">Mount</a>
+                </div>
+                {% endif %}
+                {% if music_available() %}
+                <div class="st-nav-item" id="st-dd-music">
+                    <button class="st-nav-btn" onclick="stToggleDD('st-dd-music')">Music <i class="fa-solid fa-chevron-down st-arr"></i></button>
+                    <div class="st-nav-dropdown">
+                        <a class="st-nav-dd-item" href="{{ url_for('music.index') }}"><i class="fa-solid fa-plus"></i> Discover</a>
+                        <a class="st-nav-dd-item" href="{{ url_for('music.library_page') }}"><i class="fa-solid fa-music"></i> Library</a>
+                        <a class="st-nav-dd-item" href="{{ url_for('music.import_page') }}"><i class="fa-solid fa-file-import"></i> Import</a>
+                    </div>
                 </div>
                 {% endif %}
 
@@ -281,9 +289,6 @@
                     <button class="st-nav-icon-btn" id="st_releaseNotesButton" title="Release notes" data-tooltip="global.releaseNotesButton">
                         <i class="fas fa-file-alt"></i>
                     </button>
-                    <button class="st-nav-icon-btn credits-link" id="st_creditsButton" title="Credits" aria-label="Credits">
-                        <i class="fas fa-award"></i>
-                    </button>
                     {% if current_user.role == 'admin' %}
                     <button class="st-nav-icon-btn" id="st_bugReportButton" title="Report a bug" data-tooltip="global.bugReportButton">
                         <i class="fas fa-bug"></i>
@@ -312,9 +317,6 @@
                     </button>
                     <button class="st-nav-icon-btn" id="st_releaseNotesButton" title="Release notes" data-tooltip="global.releaseNotesButton">
                         <i class="fas fa-file-alt"></i>
-                    </button>
-                    <button class="st-nav-icon-btn credits-link" id="st_creditsButton" title="Credits" aria-label="Credits">
-                        <i class="fas fa-award"></i>
                     </button>
                     <button class="st-nav-icon-btn" id="st_bugReportButton" title="Report a bug" data-tooltip="global.bugReportButton">
                         <i class="fas fa-bug"></i>
@@ -411,8 +413,7 @@
                             <a class="st-nav-mob-item" href="{{ url_for('database.phalanxdb_status') }}"><i class="fa-solid fa-server"></i> Phalanx DB</a>
                             <a class="st-nav-mob-item" href="{{ url_for('performance.performance_dashboard') }}"><i class="fa-solid fa-chart-line"></i> Performance Dashboard</a>
                             {% if not is_limited_environment() %}
-                            <a class="st-nav-mob-item" href="{{ url_for('debrid_manager.index') }}"><i class="fa-solid fa-cloud-arrow-down"></i> Debrid Manager</a>
-                            <a class="st-nav-mob-item" href="{{ url_for('debrid_manager.climount_page') }}"><i class="fa-solid fa-hard-drive"></i> Usenet Manager</a>
+                            <a class="st-nav-mob-item" href="{{ url_for('debrid_manager.index') }}"><i class="fa-solid fa-screwdriver-wrench"></i> Repair Manager</a>
                             {% endif %}
                         </div>
                     </div>
@@ -421,6 +422,20 @@
                     <!-- Mount -->
                     <div class="st-nav-acc-section" id="st-acc-mount">
                         <a class="st-nav-mob-item" href="{{ url_for('mount.index') }}"><i class="fa-solid fa-hard-drive"></i> Mount</a>
+                    </div>
+
+                    {% endif %}
+                    {% if music_available() %}
+                    <!-- Music -->
+                    <div class="st-nav-acc-section" id="st-acc-music">
+                        <div class="st-nav-acc-hdr" onclick="stToggleAcc('st-acc-music')">
+                            Music <i class="fa-solid fa-chevron-down st-acc-arr"></i>
+                        </div>
+                        <div class="st-nav-acc-body">
+                            <a class="st-nav-mob-item" href="{{ url_for('music.index') }}"><i class="fa-solid fa-plus"></i> Discover</a>
+                            <a class="st-nav-mob-item" href="{{ url_for('music.library_page') }}"><i class="fa-solid fa-music"></i> Library</a>
+                            <a class="st-nav-mob-item" href="{{ url_for('music.import_page') }}"><i class="fa-solid fa-file-import"></i> Import</a>
+                        </div>
                     </div>
                     {% endif %}
 
@@ -580,7 +595,7 @@
                         ('tool_pages.maintenance', 'Maintenance'),
                         ('database.phalanxdb_status', 'Phalanx DB'),
                         ('performance.performance_dashboard', 'Performance Dashboard')] +
-                        ([] if is_limited_environment() or (is_user_system_enabled() and not (current_user.is_authenticated and current_user.role == 'admin')) else [('debrid_manager.index', 'Debrid Manager'), ('debrid_manager.climount_page', 'Usenet Manager')]) + [
+                        ([] if is_limited_environment() or (is_user_system_enabled() and not (current_user.is_authenticated and current_user.role == 'admin')) else [('debrid_manager.index', 'Repair Manager')]) + [
                     ],
                     'Tools': [
                         ('tool_pages.tools', 'All Tools'),
@@ -605,8 +620,7 @@
                     'Phalanx DB': '<svg class="settings-nav-icon" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 12h14M5 12a2 2 0 01-2-2V6a2 2 0 012-2h14a2 2 0 012 2v4a2 2 0 01-2 2M5 12a2 2 0 00-2 2v4a2 2 0 002 2h14a2 2 0 002-2v-4a2 2 0 00-2-2m-2-4h.01M17 16h.01"/></svg>',
                     'Performance Dashboard': '<svg class="settings-nav-icon" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z"/></svg>',
                     'Torrent Status': '<svg class="settings-nav-icon" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M7 16a4 4 0 01-.88-7.903A5 5 0 1115.9 6L16 6a5 5 0 011 9.9M15 13l-3-3m0 0l-3 3m3-3v12"/></svg>',
-                    'Usenet Manager': '<svg class="settings-nav-icon" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 12h14M5 12a2 2 0 01-2-2V6a2 2 0 012-2h14a2 2 0 012 2v4a2 2 0 01-2 2M5 12a2 2 0 00-2 2v4a2 2 0 002 2h14a2 2 0 002-2v-4a2 2 0 00-2-2"/></svg>',
-                    'Debrid Manager': '<svg class="settings-nav-icon" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4"/></svg>',
+                    'Repair Manager': '<svg class="settings-nav-icon" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4"/></svg>',
                     'Upgrade Hub': '<svg class="settings-nav-icon" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 10l7-7m0 0l7 7m-7-7v18"/></svg>',
                     'Connections': '<svg class="settings-nav-icon" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 10V3L4 14h7v7l9-11h-7z"/></svg>',
                     'API Summary': '<svg class="settings-nav-icon" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 9l3 3-3 3m5 0h3M5 20h14a2 2 0 002-2V6a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z"/></svg>',
@@ -896,8 +910,6 @@
         </div>
     </div>
 
-    {% include 'partials/credits_popup.html' %}
-
     <!-- Scripts -->
     <script>
     // Remove page-loading class after page is fully loaded to enable nav menu hover
@@ -912,7 +924,6 @@
     <script type="module" src="{{ url_for('static', filename='js/base.js') }}"></script>
     <script src="{{ url_for('static', filename='js/bug_report.js') }}" defer></script>
     <script src="{{ url_for('static', filename='js/zabby.js') }}" defer></script>
-    <script src="{{ url_for('static', filename='js/credits.js') }}" defer></script>
 
     <!-- Support Modal -->
     <div id="supportModal" class="modal" style="display: none;">

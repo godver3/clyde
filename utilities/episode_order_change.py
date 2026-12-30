@@ -11,9 +11,10 @@ apply_order_change() then:
 3. in symlink mode, renames the moved items' symlinks;
 4. sets the show's episode ordering in Plex where Plex has the same order.
 
-The map comes from fresh provider data for both orders (see
-utilities/episode_order_remap.py); battery data isn't used for it because
-older entries lack episode IDs.
+Each row is placed by its own episode ID (media_items.episode_tvdb_id /
+episode_tmdb_id, database/episode_identity.py) when the new order has it.
+Rows without one fall back to a map built from fresh provider data for both
+orders (utilities/episode_order_remap.py).
 """
 import logging
 from collections import defaultdict
@@ -44,7 +45,7 @@ def _show_rows(imdb_id: str) -> List[Dict[str, Any]]:
     try:
         return [dict(r) for r in conn.execute(
             "SELECT id, season_number, episode_number, version, state, episode_title, "
-            "filled_by_file, location_on_disk, ms_item_id FROM media_items "
+            "filled_by_file, location_on_disk, ms_item_id, episode_tvdb_id, episode_tmdb_id FROM media_items "
             "WHERE imdb_id = ? AND type = 'episode'", (imdb_id,))]
     finally:
         conn.close()
@@ -134,6 +135,10 @@ def preview_order_change(imdb_id: str, new_order: Optional[str]) -> Dict[str, An
                 + ('the current order' if not current else 'the new order')}
 
     _add_stored_ids(imdb_id, current, current_order)
+    # Leaving a TMDB group for TVDB numbering: the group's episodes need TVDB IDs
+    # to join on (Death Note's one-word titles can't), looked up once and stored
+    from cli_battery.app.episode_order import fill_group_tvdb_ids
+    fill_group_tvdb_ids(imdb_id, current_order, current)
     # Trakt's numbering follows TMDB's default order, which TMDB groups refer to
     current_is_tmdb_default = current_order == 'default' and not tvdb_client.is_available()
     plan = plan_remap(current, target, current_is_tmdb_default=current_is_tmdb_default)
@@ -144,12 +149,25 @@ def preview_order_change(imdb_id: str, new_order: Optional[str]) -> Dict[str, An
         if added:
             plan = plan_remap(current, target, current_is_tmdb_default=current_is_tmdb_default)
     absent = set(plan['absent'])
+    by_row_id = _target_ids(target)
+    joined_by = dict(plan['joined_by'])
 
     moves, removes, unmappable, unchanged = [], [], [], 0
     final_positions = defaultdict(list)  # (version, s, e) -> row ids
     for row in _show_rows(imdb_id):
         old = (row['season_number'], row['episode_number'])
-        new = plan['map'].get(old)
+        new, gone = _row_target(row, by_row_id)
+        if new is not None:
+            joined_by['row_episode_id'] = joined_by.get('row_episode_id', 0) + 1
+            if plan['map'].get(old) not in (None, new):
+                logging.info(f"[EpisodeOrder] {imdb_id} row {row['id']} S{old[0]}E{old[1]}: its episode ID "
+                             f"places it at S{new[0]}E{new[1]}, not S{plan['map'][old][0]}E{plan['map'][old][1]}")
+        else:
+            new = plan['map'].get(old)
+            # Gone by ID only counts when nothing else placed it: a DVD order can
+            # give a merged two-parter a new ID that air date and title still join
+            if new is None and gone:
+                absent.add(old)
         has_file = bool(row['filled_by_file'] or row['location_on_disk'])
         entry = {'id': row['id'], 'version': row['version'], 'state': row['state'],
                  'old': list(old), 'title': row['episode_title']}
@@ -186,7 +204,7 @@ def preview_order_change(imdb_id: str, new_order: Optional[str]) -> Dict[str, An
         'missing_episodes': len(missing),
         'missing': missing[:MISSING_LISTED],
         'missing_positions': [[m['season'], m['episode']] for m in missing],
-        'joined_by': plan['joined_by'],
+        'joined_by': joined_by,
         'plex_ordering': plex_ordering,
         'plex_note': None if plex_ordering else
             'Plex has no matching episode ordering for this order; set the show\'s ordering in Plex '
@@ -195,6 +213,50 @@ def preview_order_change(imdb_id: str, new_order: Optional[str]) -> Dict[str, An
 
 
 MISSING_LISTED = 50
+
+
+def _target_ids(target: Dict[Any, Any]) -> Dict[str, Any]:
+    """The new order's positions by episode ID. An ID on two positions is left
+    out; 'broad' says which ID kinds most of its episodes carry."""
+    index: Dict[str, Dict[str, Any]] = {'tvdb': {}, 'tmdb': {}}
+    total = 0
+    for s_num, s_data in (target or {}).items():
+        if not isinstance(s_data, dict):
+            continue
+        for e_num, ep in (s_data.get('episodes') or {}).items():
+            if not isinstance(ep, dict):
+                continue
+            try:
+                pos = (int(s_num), int(e_num))
+            except (TypeError, ValueError):
+                continue
+            total += 1
+            for kind in ('tvdb', 'tmdb'):
+                value = ep.get(f'{kind}_id')
+                if value:
+                    key = str(value)
+                    index[kind][key] = None if key in index[kind] else pos
+    broad = {kind for kind in index if len(index[kind]) * 2 >= total > 0}
+    return {'tvdb': index['tvdb'], 'tmdb': index['tmdb'], 'broad': broad}
+
+
+def _row_target(row: Dict[str, Any], by_id: Dict[str, Any]):
+    """(new position, known gone) for a row from its own episode ID.
+
+    (pos, False) when the new order has the row's episode; (None, True) when
+    the new order carries that kind of ID broadly and the row's isn't there;
+    (None, False) when the row's ID can't say (the position map decides)."""
+    gone = False
+    for kind in ('tvdb', 'tmdb'):
+        value = row.get(f'episode_{kind}_id')
+        if not value:
+            continue
+        pos = by_id[kind].get(str(value))
+        if pos is not None:
+            return pos, False
+        if kind in by_id['broad'] and str(value) not in by_id[kind]:
+            gone = True
+    return None, gone
 
 
 def _missing_after_change(target: Dict[Any, Any], occupied) -> List[Dict[str, Any]]:

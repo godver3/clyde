@@ -8,6 +8,7 @@
 //	PATCH  /jobs/{id}              {"name": ..., "tags": [...], "cli_ids": {...}}
 //	DELETE /jobs/{id}
 //	POST   /jobs/{id}/retry        re-queue a failed job
+//	POST   /jobs/{id}/restore      files deleted from the mount come back
 //	GET    /changes?since=<unix ms>  jobs updated and deleted since
 //	GET    /stats                  connection pools and transfer counters
 //	GET    /health?status=broken   jobs with health records (filtered)
@@ -55,6 +56,7 @@ func Handler(e *engine.Engine) http.Handler {
 	mux.HandleFunc("DELETE /jobs/{id}", a.del)
 	mux.HandleFunc("GET /jobs/{id}/nzb", a.nzb)
 	mux.HandleFunc("POST /jobs/{id}/retry", a.retry)
+	mux.HandleFunc("POST /jobs/{id}/restore", a.restore)
 	mux.HandleFunc("GET /jobs/{id}/sidecars", a.sidecarList)
 	mux.HandleFunc("PUT /jobs/{id}/sidecars/{name}", a.sidecarPut)
 	mux.HandleFunc("DELETE /jobs/{id}/sidecars/{name}", a.sidecarDel)
@@ -75,6 +77,10 @@ func Handler(e *engine.Engine) http.Handler {
 	mux.HandleFunc("POST /health/run", a.healthRun)
 	mux.HandleFunc("GET /health/run", a.healthRunStatus)
 	mux.HandleFunc("POST /health/stop", a.healthStop)
+	mux.HandleFunc("GET /volume-order", a.volumeStatus)
+	mux.HandleFunc("POST /volume-order/run", a.volumeRun)
+	mux.HandleFunc("POST /volume-order/stop", a.volumeStop)
+	mux.HandleFunc("POST /volume-order/{action}/{id}", a.volumeAction)
 	mux.HandleFunc("GET /jobs/{id}/health", a.healthGet)
 	mux.HandleFunc("POST /jobs/{id}/health", a.healthCheck)
 	mux.HandleFunc("DELETE /jobs/{id}/health", a.healthClear)
@@ -193,7 +199,7 @@ func (a *api) render(j store.Job, detail bool) jobOut {
 		return out
 	}
 	if _, res, err := a.e.Store.Get(j.ID); err == nil && res != nil {
-		out.HiddenByExtension = out.Path == "" && a.e.HiddenByExtension(res)
+		out.HiddenByExtension = out.Path == "" && a.e.HiddenByExtension(j.Category, res)
 		if len(res.Failures) > 0 {
 			out.Failures = res.Failures
 		}
@@ -363,10 +369,13 @@ func (a *api) patch(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	j, err := a.e.Store.Update(id, func(j *store.Job) {
-		if body.Tags != nil {
-			j.Tags = *body.Tags
+	if body.Tags != nil {
+		if _, err := a.e.SetTags(id, *body.Tags); err != nil {
+			storeErr(w, err)
+			return
 		}
+	}
+	j, err := a.e.Store.Update(id, func(j *store.Job) {
 		if body.CLIIDs != nil {
 			if j.CLIIDs == nil {
 				j.CLIIDs = map[string]int{}
@@ -410,6 +419,23 @@ func (a *api) del(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// restore puts files deleted from the mount back: {"files": [names]}.
+func (a *api) restore(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Files []string `json:"files"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&body); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	n, err := a.e.RestoreFiles(r.PathValue("id"), body.Files)
+	if err != nil {
+		storeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]int{"restored": n})
 }
 
 func (a *api) sidecarList(w http.ResponseWriter, r *http.Request) {
@@ -654,6 +680,36 @@ func (a *api) healthRunStatus(w http.ResponseWriter, r *http.Request) {
 
 func (a *api) healthStop(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]bool{"stopped": a.e.StopHealthRun()})
+}
+
+// volumeStatus: ?estimate=1 also works out how much a check would download.
+func (a *api) volumeStatus(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, a.e.VolumeCheckStatus(truthy(r.URL.Query().Get("estimate"))))
+}
+
+func (a *api) volumeRun(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusAccepted, a.e.StartVolumeCheck(truthy(r.URL.Query().Get("again"))))
+}
+
+func (a *api) volumeStop(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]bool{"stopped": a.e.StopVolumeCheck()})
+}
+
+func (a *api) volumeAction(w http.ResponseWriter, r *http.Request) {
+	act, ok := map[string]func(string) error{"fix": a.e.FixVolumes, "undo": a.e.UndoVolumes,
+		"replace": a.e.ReplaceVolumes}[r.PathValue("action")]
+	if !ok {
+		writeErr(w, http.StatusNotFound, errors.New("unknown action"))
+		return
+	}
+	switch err := act(r.PathValue("id")); {
+	case err == nil:
+		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+	case errors.Is(err, engine.ErrVolumeBusy), errors.Is(err, engine.ErrVolumeNotFixed), errors.Is(err, engine.ErrVolumeChanged):
+		writeErr(w, http.StatusConflict, err)
+	default:
+		storeErr(w, err)
+	}
 }
 
 func (a *api) healthGet(w http.ResponseWriter, r *http.Request) {

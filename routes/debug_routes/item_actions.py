@@ -9,8 +9,9 @@ import time
 from datetime import datetime
 from routes.notifications import send_notifications
 from datetime import timedelta
-from database.database_writing import RESET_COLLECTION_STATE_SQL
+from database.database_writing import CLEAR_RELEASE_SQL
 from utilities.plex_removal_cache import cache_plex_removal
+from utilities.deletion_manager import builtin_mount_file, is_on_debrid_mount
 from ._common import debug_bp
 
 @debug_bp.route('/rescrape_item', methods=['POST'])
@@ -43,12 +44,14 @@ def rescrape_item():
         
         # Handle file deletion based on management type
         if file_management == 'Plex' and (item['state'] == 'Collected' or item['state'] == 'Upgrading'):
-            if mounted_location and item.get('location_on_disk'):
+            mount_file = builtin_mount_file(item.get('location_on_disk'))
+            if (mounted_location or mount_file) and item.get('location_on_disk'):
                 if not limited_env:
                     try:
-                        if os.path.exists(item['location_on_disk']):
-                            os.remove(item['location_on_disk'])
-                            logging.info(f"Rescrape: Deleted file {item['location_on_disk']} for item {item_id} (Direct Mount).")
+                        file_to_remove = mount_file or item['location_on_disk']
+                        if os.path.exists(file_to_remove):
+                            os.remove(file_to_remove)
+                            logging.info(f"Rescrape: Deleted file {file_to_remove} for item {item_id} (Direct Mount).")
                     except Exception as e:
                         logging.error(f"Error deleting file at {item['location_on_disk']}: {str(e)}")
                 else:
@@ -87,7 +90,9 @@ def rescrape_item():
 
             # Handle original file removal - only delete original files if not in limited environment mode
             if item.get('original_path_for_symlink'):
-                if not limited_env:
+                if is_on_debrid_mount(item['original_path_for_symlink']):
+                    logging.info(f"Rescrape: Left {item['original_path_for_symlink']} on the debrid mount (not deleted from the mount).")
+                elif not limited_env:
                     try:
                         if os.path.exists(item['original_path_for_symlink']):
                             os.remove(item['original_path_for_symlink'])
@@ -171,14 +176,8 @@ def move_item_to_wanted(item_id, current_original_scraped_title=None):
         cursor.execute(f'''
             UPDATE media_items
             SET state = 'Wanted',
-                filled_by_file = NULL,
-                filled_by_title = NULL,
-                filled_by_magnet = NULL,
-                filled_by_torrent_id = NULL,
-                {RESET_COLLECTION_STATE_SQL},
+                {CLEAR_RELEASE_SQL},
                 last_updated = ?,
-                location_on_disk = NULL,
-                original_path_for_symlink = NULL,
                 rescrape_original_torrent_title = ?,
                 original_scraped_torrent_title = NULL,
                 upgrading_from = NULL,
@@ -188,6 +187,8 @@ def move_item_to_wanted(item_id, current_original_scraped_title=None):
                 upgraded = NULL
             WHERE id = ?
         ''', (datetime.now(), current_original_scraped_title, item_id))
+        from database.state_history import set_reason
+        set_reason(conn, item_id, 'Wanted', 'moved to Wanted from the debug page')
         conn.commit()
     except Exception as e:
         conn.rollback()

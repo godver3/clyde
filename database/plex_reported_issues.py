@@ -38,6 +38,7 @@ def create_plex_reported_issues_table() -> None:
                 status       TEXT NOT NULL,
                 detail       TEXT,
                 item_ids     TEXT,
+                old_releases TEXT,
                 triggered    INTEGER NOT NULL DEFAULT 0,
                 handled_at   TIMESTAMP,
                 done_at      TIMESTAMP
@@ -45,6 +46,9 @@ def create_plex_reported_issues_table() -> None:
             CREATE INDEX IF NOT EXISTS idx_plex_reported_issues_status
                 ON plex_reported_issues (status);
         """)
+        columns = {r[1] for r in conn.execute("PRAGMA table_info(plex_reported_issues)")}
+        if 'old_releases' not in columns:
+            conn.execute("ALTER TABLE plex_reported_issues ADD COLUMN old_releases TEXT")
         conn.commit()
     except Exception as e:
         logger.warning(f"[PLEX_REPORTS] Could not create plex_reported_issues table: {e}")
@@ -58,6 +62,10 @@ def _row_to_dict(row) -> Dict[str, Any]:
         d['item_ids'] = json.loads(d.get('item_ids') or '[]')
     except (TypeError, ValueError):
         d['item_ids'] = []
+    try:
+        d['old_releases'] = json.loads(d.get('old_releases') or '[]')
+    except (TypeError, ValueError):
+        d['old_releases'] = []
     return d
 
 
@@ -88,24 +96,28 @@ def mark_initialized() -> None:
 
 
 def save_report(report: Dict[str, Any], status: str, detail: str = '', title: str = '',
-                item_ids: Optional[List[int]] = None, triggered: bool = False) -> None:
+                item_ids: Optional[List[int]] = None, triggered: bool = False,
+                old_releases: Optional[List[str]] = None) -> None:
     """Insert or update one report's row. report is the parsed Plex report (see
     utilities.plex_reported_issues.parse_report); triggered marks a report that sent its
-    items back to Wanted (rather than finding them already on the way)."""
+    items back to Wanted (rather than finding them already on the way); old_releases are
+    the names of the release being replaced, so "replaced" can be checked."""
     conn = get_db_connection()
     try:
         conn.execute(
             """INSERT INTO plex_reported_issues
                    (report_id, rating_key, server_id, message, reporter, reported_at,
-                    title, status, detail, item_ids, triggered, handled_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    title, status, detail, item_ids, triggered, handled_at, old_releases)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                ON CONFLICT(report_id) DO UPDATE SET
                    title = excluded.title, status = excluded.status, detail = excluded.detail,
                    item_ids = excluded.item_ids, triggered = excluded.triggered,
-                   handled_at = excluded.handled_at""",
+                   handled_at = excluded.handled_at,
+                   old_releases = COALESCE(excluded.old_releases, plex_reported_issues.old_releases)""",
             (report['id'], report.get('rating_key'), report.get('server_id'), report.get('message'),
              report.get('reporter'), report.get('date'), title, status, detail,
-             json.dumps(item_ids or []), int(triggered), datetime.now()),
+             json.dumps(item_ids or []), int(triggered), datetime.now(),
+             json.dumps(old_releases) if old_releases else None),
         )
         conn.commit()
     finally:

@@ -16,6 +16,7 @@ from routes.api_tracker import api
 from utilities.settings import get_setting
 from PTT import parse_title as ptt_parse
 from scraper.functions.ptt_parser import progressive_resolution
+from scraper.functions import fallback_queries as fq
 from rapidfuzz import fuzz as _fuzz
 from scraper.request_dedup import SingleFlightGuard
 from usenet import indexer_quota
@@ -209,7 +210,11 @@ def _text_search_title(title: str) -> str:
     the country out ("The.Traitors.India.S02..."). Codes releases use as-is
     (UK, US, AU...) and titles without a tag are unchanged."""
     from scraper.functions.filter_results import _COUNTRY_NAMES, _TRAILING_COUNTRY_TAG
-    m = _TRAILING_COUNTRY_TAG.search(title or '')
+    from scraper.functions.similarity_checks import _DASHES
+    # Release names use '-': "Terrace House Tokyo 2019–2020" (en dash) found
+    # nothing on indexers that match words literally.
+    title = (title or '').translate(_DASHES)
+    m = _TRAILING_COUNTRY_TAG.search(title)
     if not m:
         return title
     code = m.group(1).upper()
@@ -282,6 +287,31 @@ def _build_params_list(
     return params_list
 
 
+def _fallback_params(api_key: str, title: str, content_type: str, season: Optional[int],
+                     episode: Optional[int], multi: bool, episode_formats: Optional[Dict[str, str]],
+                     results: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Extra text searches for what the normal searches missed (issue #632), run
+    only when the results so far hold nothing of the kind:
+    - a pack search with no pack of the season: "<title> Season N"
+      ("[Arukoru] Show Season 1 [1080p BD]" never matches "Show S01");
+    - an anime episode with no result for it: "<title> 07", its absolute number
+      ("[Grp] Show - 07 [1080p]" has no SxxEyy to match).
+    """
+    if content_type.lower() != 'episode' or season is None:
+        return []
+    out = []
+    if episode is None or multi:
+        if not fq.has_season_pack(results, season):
+            q = _SANITIZE_RE.sub('', fq.season_pack_query(_text_search_title(title), season)).strip()
+            out.append({'apikey': api_key, 't': 'search', 'q': q, 'cat': _CAT_TV, 'limit': 100})
+        return out
+    absolute = fq.absolute_number(episode_formats)
+    if absolute is not None and not fq.has_episode(results, season, episode, absolute):
+        q = _SANITIZE_RE.sub('', fq.absolute_query(_text_search_title(title), absolute)).strip()
+        out.append({'apikey': api_key, 't': 'search', 'q': q, 'cat': _CAT_TV, 'limit': 100})
+    return out
+
+
 def scrape_newznab_instance(
     instance: str,
     settings: Dict[str, Any],
@@ -293,8 +323,11 @@ def scrape_newznab_instance(
     episode: Optional[int] = None,
     multi: bool = False,
     tmdb_id: Optional[str] = None,
+    episode_formats: Optional[Dict[str, str]] = None,
     **kwargs
 ) -> List[Dict[str, Any]]:
+    """episode_formats: set for anime episodes (scraper.convert_anime_episode_format);
+    its 'absolute' number allows a "<title> 07" search (see _fallback_params)."""
     logging.info(f"Scraping Newznab instance: {instance} for '{title}' ({year})")
 
     url = settings.get('url', '').rstrip('/')
@@ -402,17 +435,24 @@ def scrape_newznab_instance(
             results = _drop_other_titles(results, params['imdbid'], instance)
         return results
 
-    # Run both queries in parallel if there are 2, otherwise just run one
-    all_results: List[Dict[str, Any]] = []
-    if _served is not None:
-        all_results = _served
-    elif len(params_list) == 1:
-        all_results = _fetch_coalesced(params_list[0])
-    else:
-        with ContextThreadPoolExecutor(max_workers=2) as ex:
-            futures = [ex.submit(_fetch_coalesced, p) for p in params_list]
-            for f in as_completed(futures):
-                all_results.extend(f.result())
+    # Run the queries in parallel (one thread each), or just the one
+    def _run_all(plist):
+        out: List[Dict[str, Any]] = []
+        if len(plist) == 1:
+            out.extend(_fetch_coalesced(plist[0]))
+        elif plist:
+            with ContextThreadPoolExecutor(max_workers=len(plist)) as ex:
+                futures = [ex.submit(_fetch_coalesced, p) for p in plist]
+                for f in as_completed(futures):
+                    out.extend(f.result())
+        return out
+
+    all_results: List[Dict[str, Any]] = list(_served) if _served is not None else _run_all(params_list)
+    extra = _fallback_params(api_key, title, content_type, season, episode, multi, episode_formats, all_results)
+    if extra:
+        logging.info(f"Newznab '{instance}': nothing for this {'season pack' if (episode is None or multi) else 'episode'} "
+                     f"yet; also searching {', '.join(repr(p['q']) for p in extra)}")
+        all_results.extend(_run_all(extra))
 
     # For movie searches that return nothing, retry across TV categories too.
     # Some content (UFC/WWE/boxing PPVs, sports events) is typed as movie in
@@ -626,6 +666,32 @@ def _season_cached_episode(endpoint: str, clean_imdb: str, season: int,
         if episode in eps and len(eps) <= _SEASON_MAX_EPISODES:
             matches.append(r)
     return copy.deepcopy(matches) if matches else None
+
+
+def season_prefetch_episodes(imdb_id: Optional[str], season: Optional[int], title: str = '') -> set:
+    """Episode numbers of `season` that any fresh season prefetch (any indexer)
+    found a release for. A sibling of a failed old episode with releases here
+    has something to search for, so it isn't blacklisted with it (issue #632:
+    E01 had only 720p, and all of E02-E24 were blacklisted though the prefetch
+    had just found 1080p releases for every one)."""
+    if season is None:
+        return set()
+    clean_imdb = (imdb_id or '').replace('tt', '')
+    show = clean_imdb or ('title:' + re.sub(r'\s+', ' ', (title or '').lower()).strip())
+    now = time.monotonic()
+    with _SEASON_CACHE_LOCK:
+        entries = [v for k, v in _SEASON_CACHE.items()
+                   if k[1] == show and k[2] == int(season) and now - v[0] <= _SEASON_CACHE_TTL]
+    seen = set()
+    for _, results, _complete in entries:
+        for r in results:
+            pi = r.get('parsed_info') or {}
+            if list(pi.get('seasons') or []) != [int(season)]:
+                continue
+            eps = pi.get('episodes') or []
+            if 0 < len(eps) <= _SEASON_MAX_EPISODES:
+                seen.update(int(e) for e in eps)
+    return seen
 
 
 def clear_season_cache() -> None:

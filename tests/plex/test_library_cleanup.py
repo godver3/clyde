@@ -704,3 +704,95 @@ class SeerrReRequestTests(unittest.TestCase):
 
     def test_items_without_request_date_stay_blocked(self):
         self.assertFalse(self.wi._lift_for_new_request('tt1', {}))
+
+
+# ── Opt-in Plex watchlist protection ─────────────────────────────────────────
+
+def wl_entry(imdb, mt='movie', days=0, tmdb=None):
+    data = {'imdb_id': imdb, 'media_type': mt}
+    if tmdb:
+        data['tmdb_id'] = tmdb
+    return {'timestamp': NOW - timedelta(days=days), 'data': data}
+
+
+class WatchlistIndexTests(unittest.TestCase):
+    def build(self, sources, caches):
+        return lc.build_watchlist_index(sources, caches, NOW)
+
+    def test_fresh_entry_protects_old_entry_does_not(self):
+        idx = self.build({'My Plex Watchlist_1': {'enabled': True}},
+                         {'My Plex Watchlist_1': {'a': wl_entry('tt1'), 'b': wl_entry('tt2', days=5)}})
+        self.assertEqual(idx.sources_for(movie()), ['My Plex Watchlist_1'])
+        self.assertEqual(idx.sources_for(movie(imdb='tt2', tmdb='2')), [])
+        self.assertEqual(idx.warnings, [])
+
+    def test_only_enabled_plex_watchlist_sources_count(self):
+        caches = {sid: {'a': wl_entry('tt1')} for sid in
+                  ('Overseerr_1', 'Trakt Watchlist_1', 'Plex Friends Watchlist_1', 'Other Plex Watchlist_2')}
+        idx = self.build({'Overseerr_1': {'enabled': True}, 'Trakt Watchlist_1': {'enabled': True},
+                          'Plex Friends Watchlist_1': {'enabled': 'false'},
+                          'Other Plex Watchlist_2': {'enabled': 'True', 'display_name': 'Sam'}}, caches)
+        self.assertEqual(idx.sources_for(movie()), ['Sam'])
+
+    def test_media_type_must_match(self):
+        idx = self.build({'My Plex Watchlist_1': {'enabled': True}},
+                         {'My Plex Watchlist_1': {'a': wl_entry('tt1', mt='tv')}})
+        self.assertEqual(idx.sources_for(movie()), [])
+        self.assertEqual(idx.sources_for(show(imdb='tt1')), ['My Plex Watchlist_1'])
+
+    def test_tmdb_only_and_key_fallback(self):
+        idx = self.build({'My Plex Watchlist_1': {'enabled': True}},
+                         {'My Plex Watchlist_1': {'tmdb_77_movie_My Plex Watchlist_1':
+                                                  {'timestamp': NOW, 'data': {}}}})
+        self.assertEqual(idx.sources_for(movie(imdb=None, tmdb='77')), ['My Plex Watchlist_1'])
+
+    def test_stale_source_keeps_everything_it_listed(self):
+        idx = self.build({'My Plex Watchlist_1': {'enabled': True}},
+                         {'My Plex Watchlist_1': {'a': wl_entry('tt1', days=10), 'b': wl_entry('tt2', days=40)}})
+        self.assertEqual(idx.sources_for(movie(imdb='tt2', tmdb='2')), ['My Plex Watchlist_1'])
+        self.assertEqual(len(idx.warnings), 1)
+
+    def test_never_checked_source_warns_and_protects_nothing(self):
+        idx = self.build({'My Plex Watchlist_1': {'enabled': True}}, {'My Plex Watchlist_1': None})
+        self.assertEqual(idx.sources_for(movie()), [])
+        self.assertEqual(len(idx.warnings), 1)
+
+
+class WatchlistRunTests(_Env):
+    def setUp(self):
+        super().setUp()
+        self.m = movie(added=300)
+        self.candidates = [self.m]
+        self.rows = {self.m['key']: [11]}
+        self.wl = lc.WatchlistIndex()
+        p = mock.patch.object(lc, '_load_watchlist_index', side_effect=lambda now: self.wl)
+        self.load_wl = p.start()
+        self.addCleanup(p.stop)
+
+    def test_off_by_default_ignores_watchlists(self):
+        self.wl.add('movie', 'tt1', None, 'My Plex Watchlist_1')
+        out = self.run_at(0)
+        self.load_wl.assert_not_called()
+        self.assertEqual([f['action'] for f in out['flagged']], ['leaving'])
+        self.assertFalse(out['watchlist_protection'])
+
+    def test_on_keeps_watchlisted_title_and_resets_its_timer(self):
+        self.run_at(0)
+        self.assertIn(self.m['key'], lc._load_state()['flagged'])
+        self.config['protect_plex_watchlist'] = True
+        self.wl.add('movie', 'tt1', None, 'My Plex Watchlist_1')
+        out = self.run_at(20)
+        self.manager.delete_multiple_items.assert_not_called()
+        self.assertEqual(out['flagged'], [])
+        self.assertEqual(out['skipped'], {'excluded': 0, 'watchlist': 1})
+        self.assertEqual(out['on_watchlist'][0]['sources'], ['My Plex Watchlist_1'])
+        self.assertEqual(lc._load_state()['flagged'], {})
+
+    def test_on_still_deletes_titles_not_on_a_watchlist(self):
+        self.config['protect_plex_watchlist'] = True
+        self.wl.add('movie', 'tt999', None, 'My Plex Watchlist_1')
+        self.wl.warnings.append('a warning')
+        self.run_at(0)
+        out = self.run_at(14)
+        self.assertEqual(len(out['deleted']), 1)
+        self.assertEqual(lc._load_state()['last_summary']['warnings'], ['a warning'])

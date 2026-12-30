@@ -231,7 +231,14 @@ class TaskControlMixin:
             logging.error(f"Error loading custom task intervals from {path}: {e}")
             return
         applied = 0
-        for task_name, seconds in (saved or {}).items():
+        # A renamed task keeps the interval saved under its old name (task_registry.RENAMED_TASKS)
+        from queues.runner.task_registry import RENAMED_TASKS
+        saved = dict(saved or {})
+        for new_name, (old_name, _dropped) in RENAMED_TASKS.items():
+            if old_name in saved:
+                value = saved.pop(old_name)
+                saved.setdefault(new_name, value)
+        for task_name, seconds in saved.items():
             name = self._normalize_task_name(task_name)
             if name not in self.task_intervals or seconds is None:
                 continue

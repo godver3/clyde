@@ -1,0 +1,39 @@
+{
+  "why": "A film with 3D in its title isn't a 3D release; its real 3D release is.",
+  "item": {
+    "imdb_id": "tt1193631",
+    "tmdb_id": "1",
+    "title": "Step Up 3D",
+    "year": 2010,
+    "type": "movie",
+    "genres": [
+      "Drama"
+    ]
+  },
+  "metadata": {
+    "title": "Step Up 3D",
+    "year": 2010,
+    "runtime": 107
+  },
+  "version_preset": "1080p BEST",
+  "releases": [
+    {
+      "title": "Step.Up.3D.2010.1080p.BluRay.x264-SPARKS",
+      "size": 8,
+      "seeders": 50
+    },
+    {
+      "title": "Step.Up.3D.2010.3D.1080p.BluRay.Half-SBS.DTS-GRP",
+      "size": 9,
+      "seeders": 50
+    }
+  ],
+  "expect": {
+    "accepted": [
+      "Step.Up.3D.2010.1080p.BluRay.x264-SPARKS"
+    ],
+    "rejected": {
+      "Step.Up.3D.2010.3D.1080p.BluRay.Half-SBS.DTS-GRP": "filter_out"
+    }
+  }
+}

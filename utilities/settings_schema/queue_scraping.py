@@ -176,9 +176,19 @@ SECTIONS = {
             "description": "For anime, prefer the release SeaDex (releases.moe) has confirmed as best for that title over Clyde's own scoring. Only applies to items detected as anime, and only within versions whose Anime Filter Mode is not 'Non-Anime Only'. Requires an internet connection to releases.moe and api.ani.zip during scraping.",
             "default": False
         },
+        "search_debrid_account": {
+            "type": "boolean",
+            "description": "Also look through the torrents already in your debrid account(s) when scraping, and score the ones that match alongside the scraper results. Catches releases you uploaded yourself (e.g. from a private tracker) or added through DMM, which public scrapers never return. Matches go through the same title, version and score filters as any other result; if one wins, Clyde reuses the copy already in your account instead of adding another. The account list is fetched at most every 5 minutes.",
+            "default": False
+        },
         "trakt_early_releases": {
             "type": "boolean",
             "description": "Check Trakt for early releases",
+            "default": False
+        },
+        "predb_early_releases": {
+            "type": "boolean",
+            "description": "Check predb.net for early releases: when a scene release of a movie or episode that is still waiting for its release date shows up on predb.net, scrape it right away. Only WEB, BluRay, HDTV and DVD releases count, never CAM, telesync or screener copies. Checks every 15 minutes.",
             "default": False
         },
         "trakt_rate_limit_enabled": {

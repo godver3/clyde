@@ -165,6 +165,8 @@ def _title(s: dict) -> tuple:
         if s.get('parentIndex') is not None and s.get('index') is not None:
             se = f"S{int(s['parentIndex']):02d}E{int(s['index']):02d}"
         return s.get('grandparentTitle') or s.get('title', ''), ' · '.join(x for x in (se, s.get('title', '')) if x)
+    if s.get('type') in ('track', 'audio'):  # originalTitle: the song's artist on a compilation
+        return s.get('title', ''), ' · '.join(x for x in (s.get('originalTitle') or s.get('grandparentTitle'), s.get('parentTitle')) if x)
     year = f" ({s['year']})" if s.get('year') else ''
     return f"{s.get('title', '')}{year}", ''
 
@@ -187,15 +189,25 @@ def _session_key(s: dict) -> str:
 
 
 def now_playing(sessions: List[dict], streams: List[dict], mount_path: str,
-                lookup: Optional[Callable] = None) -> List[dict]:
+                lookup: Optional[Callable] = None, music: bool = False) -> List[dict]:
+    """music: show songs too (Music is switched on)."""
     out = []
     live_keys = set()
     for s in sessions:
         key = _session_key(s)
         if key:
             live_keys.add(key)
-        st = next((m for m in (match_stream(f, streams, mount_path) for f in _session_files(s, lookup)) if m), None)
+        song = s.get('type') in ('track', 'audio')
+        if song and not music:
+            continue
+        files = _session_files(s, lookup)
+        st = next((m for m in (match_stream(f, streams, mount_path) for f in files) if m), None)
         buffered = False
+        if song:  # never remembered: the next song has the same session key
+            if st is None:
+                from music import playing
+                st, buffered = next((m for m in (playing.stream(f, mount_path) for f in files) if m), None), True
+            key = ''
         with _remembered_lock:
             if st is not None and key:
                 _remembered[key] = dict(st)
@@ -218,7 +230,8 @@ def now_playing(sessions: List[dict], streams: List[dict], mount_path: str,
             'progress': round(100 * off / dur, 1) if dur else None,
             'position_ms': off,
             'duration_ms': dur,
-            'decision': (ts.get('videoDecision') or 'direct play') if ts else 'direct play',
+            'decision': (ts.get('videoDecision') or ts.get('audioDecision') or 'direct play') if ts else 'direct play',
+            'music': song,
             'protocol': st.get('protocol') or 'usenet',
             'source': st.get('folder', ''),
             'file': st.get('file', ''),

@@ -298,3 +298,23 @@ def test_plex_state_is_forgotten_when_the_job_leaves_checking(env):
                   queue._plex_scan_tried_at, queue._plex_scan_no_library,
                   queue._nzb_plex_scan_triggered):
         assert JOB not in state
+
+
+def test_period_counts_from_finish_not_from_entering_checking(env):
+    # Found live 12-13 (Symlinked/Local): a 68 GB Debrid-Link remux spent 7.5 h in
+    # Checking downloading, and was deleted one second after it reached 100% because
+    # the period was counted from when it entered Checking.
+    queue, _, _ = env
+    queue._finished_at = {}
+    queue._plex_stall_held_at = {}
+    queue.checking_queue_times = {1: NOW - 7.5 * HOUR}  # entered Checking long ago
+    assert queue._waited_since_finished("DLTORRENT", NOW) == (NOW, 0)
+    assert queue._waited_since_finished("DLTORRENT", NOW + 1) == (NOW, 1)
+    assert queue._waited_since_finished("DLTORRENT", NOW + HOUR + 1)[1] > HOUR
+
+
+def test_a_hold_restarts_the_period(env):
+    queue, _, _ = env
+    queue._finished_at = {JOB: NOW - 2 * HOUR}
+    queue._plex_stall_held_at = {JOB: NOW - 600}
+    assert queue._waited_since_finished(JOB, NOW) == (NOW - 2 * HOUR, 600)

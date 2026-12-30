@@ -195,6 +195,16 @@ def _sync_library_keys_for_new_items(plex_url: str, plex_token: str,
                     title   = (row['title'] or '').lower()
                     year    = str(row['year'] or '')
 
+                    # A Plex edition file ({edition-4k}) is its own Plex item, but until
+                    # Plex has scanned it the IMDb/TMDB/title keys only find the other
+                    # version's item. Match it by file path only, so its badge never
+                    # lands on the first version's poster.
+                    if '{edition-' in os.path.basename(loc):
+                        new_rk = file_map.get(loc)
+                        if new_rk:
+                            resolved.append((db_id, new_rk, old_rk))
+                        continue
+
                     new_rk = (
                         file_map.get(loc)
                         or (imdb_map.get(imdb_id) if imdb_id else None)

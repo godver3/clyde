@@ -70,7 +70,8 @@ _SECTION_RULES = {
         'include_content_source_in_nzb_naming', 'disable_nzb_season_packs', 'ffprobe_all_nzbs'}},
     'File Management': {'group': 'library', 'only': {
         'symlink_organize_by_type', 'symlink_organize_by_resolution',
-        'symlink_organize_by_version', 'symlink_folder_order'}},
+        'symlink_organize_by_version', 'symlink_folder_order',
+        'separate_versions_as_editions'}},
     'Debug': {'group': 'library', 'only': {
         'symlink_movie_template', 'symlink_episode_template', 'filename_filter_out_list',
         'enable_separate_anime_folders', 'enable_separate_documentary_folders',
@@ -78,7 +79,7 @@ _SECTION_RULES = {
         'anime_tv_shows_folder_name', 'documentary_movies_folder_name',
         'documentary_tv_shows_folder_name'}},
     'Built-in Mount': {'group': 'streaming', 'drop': {
-        'enabled', 'cache_size_gb', 'virtual_folders', 'primary_load_mode',
+        'enabled', 'cache_size_gb', 'usenet_in_memory', 'virtual_folders', 'primary_load_mode',
         'debug_logging', 'debrid_user_agent', 'plex_playback_protection', 'plex_prewarm',
         'allow_other', 'run_alongside', 'webdav_enabled', 'webdav_port'}},
     'Subtitle Settings': {'group': 'subtitles', 'drop': {

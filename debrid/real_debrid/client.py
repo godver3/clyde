@@ -15,6 +15,7 @@ from ..base import DebridProvider, TooManyDownloadsError, ProviderUnavailableErr
 from ..common import (
     extract_hash_from_magnet,
     timed_lru_cache,
+    is_audio_file,
     is_video_file,
     is_unwanted_file,
 )
@@ -49,6 +50,34 @@ def _write_size_cache(size_str: str):
         logging.debug(f"Successfully wrote library size '{size_str}' to cache file: {SIZE_CACHE_FILE}")
     except Exception as e:
         logging.error(f"Failed to write library size cache to {SIZE_CACHE_FILE}: {e}")
+
+# /torrents/info answers for repair checks (mount_check), per (key, torrent id).
+# The check itself (/unrestrict/check per file) is never cached; a torrent's file
+# list and links don't change within minutes, and a file that went missing is
+# still caught on the next check after the TTL.
+MOUNT_INFO_TTL = 300
+_MOUNT_INFO_MAX = 256
+_mount_info_cache: Dict[Tuple[str, str], Tuple[float, Any]] = {}
+_mount_info_lock = __import__('threading').Lock()
+
+
+def _mount_torrent_info(api_key: str, torrent_id: str):
+    key = (api_key or '', str(torrent_id))
+    now = time.monotonic()
+    with _mount_info_lock:
+        hit = _mount_info_cache.get(key)
+        if hit and now - hit[0] < MOUNT_INFO_TTL:
+            return hit[1]
+    info = make_request('GET', f'/torrents/info/{torrent_id}', api_key)
+    if info:
+        with _mount_info_lock:
+            if len(_mount_info_cache) >= _MOUNT_INFO_MAX:
+                for k in [k for k, (at, _) in _mount_info_cache.items() if now - at >= MOUNT_INFO_TTL] \
+                        or list(_mount_info_cache)[:_MOUNT_INFO_MAX // 4]:
+                    _mount_info_cache.pop(k, None)
+            _mount_info_cache[key] = (now, info)
+    return info
+
 
 class RealDebridProvider(DebridProvider):
     """Real-Debrid implementation of the DebridProvider interface"""
@@ -881,6 +910,55 @@ class RealDebridProvider(DebridProvider):
                 self.update_status(torrent_id, TorrentStatus.ERROR)
             return None
 
+    def add_music(self, magnet_link: str, on_added, wanted=None) -> Optional[str]:
+        """Add a torrent for its audio files, only if RD has them cached (add_torrent
+        selects video files only). wanted(paths) narrows that to some of the audio files (one
+        song of a discography); nothing wanted inside: not kept. on_added(torrent_id) runs before the files are
+        selected, so the mount sync already knows the torrent is music."""
+        hash_value = extract_hash_from_magnet(magnet_link)
+        if not hash_value or rd_blocked_hashes.is_blocked(hash_value):
+            return None
+        try:
+            result = make_request('POST', '/torrents/addMagnet', self.api_key, data={'magnet': magnet_link})
+        except ProviderUnavailableError as exc:
+            if '451' in str(exc):
+                rd_blocked_hashes.mark_blocked(hash_value)
+                return None
+            raise
+        torrent_id = (result or {}).get('id')
+        if not torrent_id:
+            return None
+        done = False
+        try:
+            on_added(torrent_id)
+            selected = False
+            for _ in range(20):
+                info = make_request('GET', f'/torrents/info/{torrent_id}', self.api_key) or {}
+                status = info.get('status')
+                if status == 'downloaded':
+                    done = True
+                    return torrent_id
+                if status == 'waiting_files_selection' and not selected:
+                    audio = [f for f in info.get('files') or [] if is_audio_file(f.get('path', ''))]
+                    if wanted:
+                        keep = set(wanted([f['path'] for f in audio]))
+                        audio = [f for f in audio if f['path'] in keep]
+                    elif any(f.get('path', '').lower().endswith('.flac') for f in audio):
+                        # A disc image's cue sheet: the mount cuts the image into its tracks.
+                        audio += [f for f in info.get('files') or [] if f.get('path', '').lower().endswith('.cue')]
+                    ids = [str(f['id']) for f in audio]
+                    if not ids:
+                        return None
+                    make_request('POST', f'/torrents/selectFiles/{torrent_id}', self.api_key, data={'files': ','.join(ids)})
+                    selected = True
+                elif status not in ('magnet_conversion', 'waiting_files_selection', 'queued'):
+                    return None  # downloading: not cached
+                time.sleep(1)
+            return None
+        finally:
+            if not done:
+                self.remove_torrent(torrent_id, 'Music: not cached', skip_hash_tracking=True)
+
     # ---- built-in mount ---------------------------------------------------
 
     supports_mount_links = True
@@ -900,11 +978,13 @@ class RealDebridProvider(DebridProvider):
         return info.get('filename') or info.get('original_filename') or str(torrent_id), [
             {'name': f.get('path', ''), 'size': int(f.get('bytes') or 0), 'file_id': str(f.get('id'))} for f in sel]
 
-    def _mount_rd_link(self, torrent_id: str, file_id: str) -> str:
+    def _mount_rd_link(self, torrent_id: str, file_id: str, cached: bool = False) -> str:
         """The file's RD hoster link. MountFileGone(missing_provider_link)
-        when the torrent no longer has the file; other errors prove nothing."""
+        when the torrent no longer has the file; other errors prove nothing.
+        cached: reuse the torrent's info for MOUNT_INFO_TTL (repair checks)."""
         from debrid.mount_proof import MountFileGone, MISSING_PROVIDER_LINK
-        info = make_request('GET', f'/torrents/info/{torrent_id}', self.api_key)
+        info = _mount_torrent_info(self.api_key, torrent_id) if cached else \
+            make_request('GET', f'/torrents/info/{torrent_id}', self.api_key)
         sel, links = self._mount_selected(info or {}), (info or {}).get('links') or []
         ids = [str(f.get('id')) for f in sel]
         if info and str(file_id) not in ids:
@@ -987,7 +1067,10 @@ class RealDebridProvider(DebridProvider):
         """cli_mount's RD CheckFile: /unrestrict/check answering 404 = gone."""
         from debrid.mount_proof import MountFileGone, BROKEN, HEALTHY, UNKNOWN, HOSTER_UNAVAILABLE
         try:
-            link = self._mount_rd_link(torrent_id, file_id)
+            # A repair scan checks a pack file by file: without the cache every
+            # file re-downloaded the whole torrent's info (a complete-series pack
+            # was fetched 4,466 times in one repair window)
+            link = self._mount_rd_link(torrent_id, file_id, cached=True)
         except MountFileGone as gone:
             return BROKEN, gone.reason
         except Exception as exc:

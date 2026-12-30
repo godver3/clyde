@@ -18,7 +18,8 @@ def _settings_payload() -> dict:
     from database.library_cleanup import load_config
     cfg = load_config()
     out = {'enabled': cfg['enabled'], 'viewer_mode': cfg['viewer_mode'], 'grace_days': cfg['grace_days'],
-           'max_deletes_per_run': cfg['max_deletes_per_run']}
+           'max_deletes_per_run': cfg['max_deletes_per_run'],
+           'protect_plex_watchlist': cfg['protect_plex_watchlist']}
     for name, rule in cfg['rules'].items():
         out[f'{name}_enabled'] = rule['enabled']
         out[f'{name}_days'] = rule['days']
@@ -28,8 +29,9 @@ def _settings_payload() -> dict:
 def _valid_settings(data: dict) -> dict:
     from database.library_cleanup import RULES, VIEWER_MODES
     clean = {}
-    if 'enabled' in data:
-        clean['enabled'] = bool(data['enabled'])
+    for key in ('enabled', 'protect_plex_watchlist'):
+        if key in data:
+            clean[key] = bool(data[key])
     if data.get('viewer_mode') in VIEWER_MODES:
         clean['viewer_mode'] = data['viewer_mode']
     for key, minimum in (('grace_days', 1), ('max_deletes_per_run', 0)):

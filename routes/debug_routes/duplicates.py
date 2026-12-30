@@ -8,7 +8,7 @@ from datetime import datetime
 from debrid import get_debrid_provider
 from utilities.deletion_manager import DeletionManager
 from routes.program_operation_routes import get_program_runner
-from database.database_writing import RESET_COLLECTION_STATE_SQL
+from database.database_writing import CLEAR_RELEASE_SQL
 from ._common import debug_bp
 
 def async_run_bulk_subs():
@@ -192,15 +192,9 @@ def rescrape_duplicate_symlinks():
             cursor.execute(f'''
                 UPDATE media_items
                 SET state = 'Wanted',
-                    filled_by_file = NULL,
-                    filled_by_title = NULL,
-                    filled_by_magnet = NULL,
-                    filled_by_torrent_id = NULL,
-                    {RESET_COLLECTION_STATE_SQL},
+                    {CLEAR_RELEASE_SQL},
                     last_updated = ?,
                     disable_not_wanted_check = TRUE,
-                    location_on_disk = NULL,
-                    original_path_for_symlink = NULL,
                     original_scraped_torrent_title = NULL,
                     upgrading_from = NULL,
                     version = TRIM(version, '*'),
@@ -209,6 +203,8 @@ def rescrape_duplicate_symlinks():
                 AND state NOT IN ('Wanted', 'Scraping', 'Adding')
             ''', (now, item_id))
             moved += cursor.rowcount
+            from database.state_history import set_reason
+            set_reason(conn, item_id, 'Wanted', 'duplicate symlinks: rescrape')
         conn.commit()
         conn.close()
         return jsonify({'success': True, 'moved': moved})

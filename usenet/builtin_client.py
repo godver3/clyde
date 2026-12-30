@@ -19,13 +19,14 @@ import os
 import re
 import time
 from typing import Any, Dict, Iterator, List, Optional, Tuple
+from urllib.parse import quote
 
 import requests
 
 from utilities.settings import get_setting
 from usenet.base import (
     UnsupportedFeaturesMixin, RENAME, TAGS, CLI_IDS, EXACT_REMOVE, QUEUE,
-    REPAIR_API, STATS, SYNC_FEED, LOGS,
+    REPAIR_API, STATS, SYNC_FEED, LOGS, VOLUME_ORDER,
 )
 
 _VIDEO_EXTS = {'.mkv', '.mp4', '.avi', '.mov', '.wmv', '.m4v', '.ts'}
@@ -99,7 +100,8 @@ def _folder(job: dict) -> str:
 
 class BuiltinClient(UnsupportedFeaturesMixin):
     PROVIDER_NAME = "Built-in mount (Usenet)"
-    CAPABILITIES = frozenset({RENAME, TAGS, CLI_IDS, EXACT_REMOVE, QUEUE, REPAIR_API, STATS, SYNC_FEED, LOGS})
+    CAPABILITIES = frozenset({RENAME, TAGS, CLI_IDS, EXACT_REMOVE, QUEUE, REPAIR_API, STATS, SYNC_FEED, LOGS,
+                              VOLUME_ORDER})
 
     def __init__(self):
         up = get_setting('Usenet Provider') or {}
@@ -535,7 +537,10 @@ class BuiltinClient(UnsupportedFeaturesMixin):
         if not self.is_enabled():
             return []
         items = []
+        music = {j.get('id') for j in self._jobs() if j.get('category') == 'music'}  # no media_items row to repair
         for e in self._broken_entries():
+            if e.get('job_id') in music:
+                continue
             for f in e['broken_files'] or [{}]:
                 item = dict(e)
                 item['file_name'] = f.get('file_name', '')
@@ -617,7 +622,12 @@ class BuiltinClient(UnsupportedFeaturesMixin):
         return next((j for j in self._debrid_jobs() if (j.get('hash') or '').lower() == h or j.get('id') == info_hash),
                     None)
 
-    def iter_mount_torrents(self, page_size: int = 500, timeout: int = 30):
+    def missing_mount_torrents(self, names) -> set:
+        present = {e['name'] for e in self.iter_mount_torrents()}
+        # No jobs at all = the engine didn't answer: nothing counts as missing.
+        return {n for n in names if n and n not in present} if present else set()
+
+    def iter_mount_torrents(self, page_size: int = 100, timeout: int = 30):
         for j in self._debrid_jobs():
             if _folder(j):
                 yield {'name': _folder(j), 'hash': self._hash(j), 'is_dir': True}
@@ -719,6 +729,24 @@ class BuiltinClient(UnsupportedFeaturesMixin):
             return None
         code, body = self._call('GET', '/find', timeout=5, params={'name': names})
         return body if code == 200 and isinstance(body, dict) and body.get('job_id') else None
+
+    # ---- volume order of old imports (capability VOLUME_ORDER) --------------
+    # cli_mount could join a RAR set's volumes in the wrong order until October
+    # 2026. Each call returns (status, body); the bodies are the same for
+    # cli_mount and the built-in mount.
+
+    def volume_order_status(self, estimate: bool = False):
+        return self._call('GET', '/volume-order', timeout=60, params={'estimate': '1'} if estimate else None)
+
+    def volume_order_run(self, again: bool = False):
+        return self._call('POST', '/volume-order/run', timeout=60, params={'again': '1'} if again else None)
+
+    def volume_order_stop(self):
+        return self._call('POST', '/volume-order/stop')
+
+    def volume_order_action(self, action: str, job_id: str):
+        """action: fix, undo or replace (hand a file with missing data to repair)."""
+        return self._call('POST', f'/volume-order/{action}/{quote(job_id, safe="")}', timeout=60)
 
     # ---- logs (capability LOGS) -------------------------------------------
 
@@ -901,6 +929,28 @@ def get_builtin_client() -> BuiltinClient:
     return _client_instance
 
 
+_debrid_client_instance = None
+
+
+def get_builtin_debrid_client() -> BuiltinClient:
+    """A client for the engine's debrid jobs: on whenever the built-in mount
+    is in use, also when another provider (or none) handles usenet. Only
+    calls aimed at a torrent's job (tags, cli_ids, rename) use it; see
+    usenet.get_mount_client_for."""
+    global _debrid_client_instance
+    if _debrid_client_instance is None:
+        _debrid_client_instance = BuiltinClient()
+    c = _debrid_client_instance
+    try:  # read each time: turning the built-in mount on or off resets nothing here
+        from utilities.mount_debrid import engine_holds_debrid
+        c.enabled = engine_holds_debrid(get_setting)
+    except Exception as exc:
+        logging.debug(f'{_LOG} debrid client: could not read settings: {exc}')
+        c.enabled = False
+    return c
+
+
 def reset_builtin_client() -> None:
-    global _client_instance
+    global _client_instance, _debrid_client_instance
     _client_instance = None
+    _debrid_client_instance = None

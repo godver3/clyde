@@ -7,17 +7,18 @@ require (
 	github.com/Tensai75/rapidyenc v0.0.1
 	github.com/hanwen/go-fuse/v2 v2.8.0
 	github.com/javi11/sevenzip v1.6.2-0.20251026160715-ca961b7f1239
+	github.com/nwaples/rardecode/v2 v2.4.6
 	github.com/winfsp/cgofuse v1.6.0
 	golang.org/x/net v0.55.0
 )
 
 require (
 	github.com/Tensai75/subjectparser v0.1.0 // indirect
-	github.com/andybalholm/brotli v1.2.0 // indirect
+	github.com/andybalholm/brotli v1.2.7 // indirect
 	github.com/bodgit/plumbing v1.3.0 // indirect
 	github.com/bodgit/windows v1.0.1 // indirect
 	github.com/hashicorp/golang-lru/v2 v2.0.7 // indirect
-	github.com/klauspost/compress v1.18.7 // indirect
+	github.com/klauspost/compress v1.20.2 // indirect
 	github.com/pierrec/lz4/v4 v4.1.22 // indirect
 	github.com/spf13/afero v1.11.0 // indirect
 	github.com/ulikunitz/xz v0.5.15 // indirect

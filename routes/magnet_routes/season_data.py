@@ -21,6 +21,9 @@ def episode_orders():
         if not imdb_id:
             return jsonify({'success': False, 'error': 'No IMDb ID for this show'}), 404
         orders = list_episode_orders(imdb_id, tmdb_id)
+        if request.args.get('for') == 'request':  # the assign pages keep every order
+            from cli_battery.app.episode_order import orders_to_offer
+            orders = orders_to_offer(imdb_id, orders, _saved_episode_order(imdb_id))
         # Either NFO mode, read by Plex: picking any non-default order writes
         # NFO files Plex follows
         from utilities.nfo_writer import enabled as _nfo_on, plex_reads_nfos

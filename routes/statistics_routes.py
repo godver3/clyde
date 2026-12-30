@@ -1274,7 +1274,7 @@ def move_to_wanted():
             where = "(imdb_id = ? OR tmdb_id = ?) AND type = 'movie'"
             params = (imdb_id, tmdb_id)
 
-        updated = move_to_wanted_for_replacement(cursor, where, params)
+        updated = move_to_wanted_for_replacement(cursor, where, params, priority=True)
         conn.commit()
 
         if updated > 0:

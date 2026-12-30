@@ -8,7 +8,7 @@ import time
 import json
 import threading
 from utilities.local_library_scan import convert_item_to_symlink
-from database.database_writing import RESET_COLLECTION_STATE_SQL
+from database.database_writing import CLEAR_RELEASE_SQL
 from ._common import debug_bp, scan_progress
 from utilities.paths import safe_realpath
 
@@ -172,16 +172,13 @@ def convert_to_symlinks():
                                 cursor.execute(f"""
                                     UPDATE media_items
                                     SET state = 'Wanted',
-                                        filled_by_file = NULL,
-                                        filled_by_title = NULL,
-                                        filled_by_magnet = NULL,
-                                        filled_by_torrent_id = NULL,
-                                        {RESET_COLLECTION_STATE_SQL},
-                                        location_on_disk = NULL,
+                                        {CLEAR_RELEASE_SQL},
                                         last_updated = CURRENT_TIMESTAMP,
                                         version = TRIM(version, '*')
                                     WHERE id = ?
                                 """, (result['item_id'],))
+                                from database.state_history import set_reason
+                                set_reason(conn, result['item_id'], 'Wanted', 'symlink conversion: source file not found')
                                 wanted_count += 1
                                 logging.info(f"Moved item {item_dict['title']} to Wanted state")
                     

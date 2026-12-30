@@ -589,6 +589,7 @@ def get_column_values(column_name):
             if column_name == 'state':
                 values.append('ghostlisted')
                 values.append('all_blacklisted')
+                values.append('renumbered')
 
         elif column_name == 'version':
             cursor.execute(f"SELECT DISTINCT \"{column_name}\" FROM media_items")

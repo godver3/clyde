@@ -6,6 +6,8 @@ from database.database_reading import get_imdb_aliases
 import time
 import random
 from http.client import RemoteDisconnected
+from scraper.http_refusal import (refusal_status, pause_after_rate_limit, paused_seconds,
+                                   record_refusal, tracked_fetch, note_failure)
 import base64
 
 def scrape_aiostreams_instance(instance: str, settings: Dict[str, Any], imdb_id: str, title: str, year: int, content_type: str, season: int = None, episode: int = None, multi: bool = False, tmdb_id: Optional[str] = None) -> List[Dict[str, Any]]:
@@ -76,6 +78,7 @@ def scrape_aiostreams_instance(instance: str, settings: Dict[str, Any], imdb_id:
         return unique_results
     except Exception as e:
         logging.error(f"Error in scrape_aiostreams_instance for {instance}: {str(e)}", exc_info=True)
+        note_failure()
         return []
 
 def construct_url(base_url: str, media_id: str, content_type: str, season: Optional[int] = None, episode: Optional[int] = None) -> str:
@@ -106,12 +109,17 @@ def construct_url(base_url: str, media_id: str, content_type: str, season: Optio
         logging.error("Invalid content type provided. Must be 'movie' or 'episode'.")
         return ""
 
+@tracked_fetch
 def fetch_data(url: str) -> Dict:
     """
     Fetch data from AIOStreams API with retry logic and exponential backoff.
     """
     max_retries = 4
     base_backoff_seconds = 0.5
+    wait = paused_seconds(url)
+    if wait:
+        logging.debug(f"AIOStreams host paused (rate limited or blocked, {wait:.0f}s left); skipping {url}")
+        return {}
 
     try:
         headers = {
@@ -141,6 +149,16 @@ def fetch_data(url: str) -> Dict:
                 return {}
 
             except (api.exceptions.RequestException, RemoteDisconnected) as e:
+                # A 4xx is the server's answer, not a glitch: asking again
+                # within seconds will not change it, and repeating a 429 is
+                # how a public instance ends up banning the IP.
+                status = refusal_status(e)
+                if status is not None:
+                    if status == 429:
+                        pause_after_rate_limit(url, e.response, "AIOStreams")
+                    record_refusal(url, status, "AIOStreams")
+                    logging.error(f"Error fetching data: {str(e)}")
+                    return {}
                 if attempt < max_retries - 1:
                     sleep_seconds = base_backoff_seconds * (2 ** attempt) + random.uniform(0, 0.25)
                     logging.warning(
@@ -481,6 +499,7 @@ def scrape_aiostreams_api(instance: str, settings: Dict[str, Any], imdb_id: str,
         return unique_results
     except Exception as e:
         logging.error(f"Error in scrape_aiostreams_api for {instance}: {str(e)}", exc_info=True)
+        note_failure()
         return []
 
 
@@ -515,12 +534,18 @@ def construct_api_url(base_url: str, media_id: str, content_type: str, season: O
     return f"{base_url}/api/v1/search?type={api_type}&id={search_id}&{required_fields}"
 
 
+@tracked_fetch
 def fetch_api_data(url: str, uuid: str, password: str) -> Dict:
     """
     Fetch data from AIOStreams API with basic authentication and retry logic.
     """
     max_retries = 4
     base_backoff_seconds = 0.5
+
+    wait = paused_seconds(url)
+    if wait:
+        logging.debug(f"AIOStreams host paused (rate limited or blocked, {wait:.0f}s left); skipping {url}")
+        return {}
 
     try:
         # Create basic auth header
@@ -561,6 +586,16 @@ def fetch_api_data(url: str, uuid: str, password: str) -> Dict:
                 return {}
 
             except (api.exceptions.RequestException, RemoteDisconnected) as e:
+                # A 4xx is the server's answer, not a glitch: see fetch_data.
+                status = refusal_status(e)
+                if status is not None:
+                    if status == 429:
+                        pause_after_rate_limit(url, e.response, "AIOStreams")
+                    elif status == 401:
+                        logging.error("Authentication failed for AIOStreams API - check UUID and password")
+                    record_refusal(url, status, "AIOStreams")
+                    logging.error(f"Error fetching API data: {str(e)}")
+                    return {}
                 if attempt < max_retries - 1:
                     sleep_seconds = base_backoff_seconds * (2 ** attempt) + random.uniform(0, 0.25)
                     logging.warning(

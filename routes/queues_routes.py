@@ -127,21 +127,20 @@ def _get_provider_display(item: dict) -> str:
             pass
         return 'Usenet'
     elif torrent_id and torrent_id != 'Unknown':
-        # Debrid — return configured provider name
+        # Debrid — the provider that added this item (debrid_provider), not the
+        # primary: with a fallback chain the two differ. The primary is only a
+        # guess for items that never recorded one.
         try:
-            from debrid import get_debrid_provider
+            from debrid import get_debrid_provider, get_provider_by_name, _NAME_MAP
+            recorded = str(item.get('debrid_provider') or '').strip()
+            if recorded:
+                provider = get_provider_by_name(recorded)
+                if provider is not None:
+                    return provider.PROVIDER_NAME
+                return _NAME_MAP.get(recorded.lower(), recorded)
             provider = get_debrid_provider()
-            name = type(provider).__name__.replace('Provider', '').replace('Client', '')
-            # Map class name to friendly name
-            _names = {
-                'RealDebrid': 'Real-Debrid',
-                'AllDebrid': 'AllDebrid',
-                'Torbox': 'Torbox',
-                'Premiumize': 'Premiumize',
-                'DebridLink': 'Debrid-Link',
-                'Highway': 'HighWay',
-            }
-            return _names.get(name, name)
+            if provider is not None:
+                return provider.PROVIDER_NAME
         except Exception:
             pass
     return ''
@@ -1176,8 +1175,18 @@ def _build_queue_stream_payload(items_limit):
     if stats_time > 0.1:
         logging.debug(f"[QUEUE_STREAM] Statistics calculation took {stats_time:.3f}s")
 
+    music_queue = None
+    try:
+        import os
+        from music import store as music_store, worker as music_worker
+        if music_worker.enabled() and os.path.exists(music_store._path()):
+            music_queue = music_store.queue_view(time.time())
+    except Exception as e:
+        logging.debug(f"[QUEUE_STREAM] Music queue skipped: {e}")
+
     data_to_send = {
         "program_status": "Running",
+        "music": music_queue,  # Music's own list (music.db), shown as one more box
         "contents": final_contents,
         "queue_counts": queue_counts,
         "hidden_counts": hidden_counts,

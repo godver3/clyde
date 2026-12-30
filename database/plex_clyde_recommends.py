@@ -143,6 +143,7 @@ def fetch_friends(token: str) -> List[dict]:
     out = []
     for u in ET.fromstring(resp.content).iter('User'):
         out.append({'id': u.get('id'), 'name': u.get('title') or u.get('username'),
+                    'username': u.get('username') or '',
                     'restricted': u.get('restricted') == '1',
                     'profile': profiles.get(str(u.get('id')), ''),
                     'filterMovies': u.get('filterMovies') or '', 'filterTelevision': u.get('filterTelevision') or ''})
@@ -198,6 +199,30 @@ def apply_filters(state: dict, token: str, friends: List[dict], wanted_ids: List
     for uid in [u for u in tracked if u not in known]:
         tracked.pop(uid)
     return ok
+
+
+def protect_private_ids(extra_ids: List[str], timeout: float = 600) -> tuple:
+    """(ok, messages): give every friend a restriction hiding everyone else's private
+    label, for Recommends' ticked users plus extra_ids (per-friend watchlist collections).
+
+    Runs under Recommends' lock and on its state, so neither feature takes the other's
+    labels off. Raises when plex.tv or the ticked users can't be read: guessing a
+    smaller set would remove labels that still hide someone's collection.
+    """
+    if not cr._run_lock.acquire(timeout=timeout):
+        return False, ['Clyde Recommends is running; privacy filters will be checked next run']
+    try:
+        from database.plex_collections import _get_plex_credentials
+        _, token = _get_plex_credentials()
+        state = cr.load_state()
+        ids = [_uid(v) for v in cr.selected_viewers() if v.get('source') == 'plex']
+        ids += [str(i) for i in extra_ids if str(i) not in ids]
+        messages: List[str] = []
+        ok = apply_filters(state, token, fetch_friends(token), ids, messages)
+        cr.save_state(state)
+        return ok, messages
+    finally:
+        cr._run_lock.release()
 
 
 # ── Plex collections ─────────────────────────────────────────────────────────
@@ -309,6 +334,10 @@ def sync(state: dict, viewers: List[dict], now: datetime, users: dict, messages:
     plex_url, token = _get_plex_credentials()
     ctx = {'plex_url': plex_url, 'token': token, 'machine_id': None, 'sections': _get_library_sections(plex_url, token)}
     wanted_ids = [_uid(v) for v in viewers]
+    # Per-friend watchlist collections use the same private labels: keep theirs too,
+    # or this run would take them off every other friend's restriction.
+    from database.plex_collections import private_friend_uids
+    wanted_ids += [i for i in private_friend_uids() if i not in wanted_ids]
 
     # Every row (the owner's too) is visible to anyone without the label filters, so rows are
     # only made or refreshed once every friend is known to be filtered.

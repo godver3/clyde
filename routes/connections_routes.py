@@ -345,8 +345,11 @@ def _check_path_with_timeout(path, timeout_sec=5):
             if result['exists']:
                 result['accessible'] = os.access(path, os.R_OK)
                 if result['accessible']:
-                    # Quick listdir to verify mount is responsive
-                    os.listdir(path)
+                    # Read one entry to verify the mount is responsive. Not listdir():
+                    # it retakes the GIL for every entry, so with a large library and a
+                    # busy thread it ran past the timeout on a healthy mount.
+                    with os.scandir(path) as entries:
+                        next(entries, None)
                     result['listed'] = True
         except Exception as e:
             result['error'] = str(e)
@@ -381,6 +384,7 @@ def check_mounted_files_connection():
         check_result = _check_path_with_timeout(mount_path, timeout_sec=5)
 
         if check_result['error']:
+            logging.warning(f"Mounted Files check failed for {mount_path}: {check_result['error']}")
             return {
                 'name': 'Mounted Files',
                 'connected': False,
@@ -634,7 +638,19 @@ def check_scraper_connection(scraper_id, scraper_config):
     # Skip check if scraper is not enabled
     if not scraper_config.get('enabled', False):
         return None
-        
+
+    # A host that blocked us (or is rate limiting us) is down, and a test
+    # request would only add to what it already refuses.
+    try:
+        from scraper.http_refusal import blocked_status, describe_block, scraper_url
+        block = blocked_status(scraper_url(scraper_type, scraper_config))
+    except Exception:
+        block = None
+    if block:
+        base_response['error'] = describe_block(block)
+        base_response['details']['blocked'] = block
+        return base_response
+
     try:
         if scraper_type == 'Zilean':
             url = scraper_config.get('url', '').strip()

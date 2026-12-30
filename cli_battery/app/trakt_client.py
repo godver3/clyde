@@ -346,6 +346,11 @@ def get_movie_data(imdb_id: str) -> Optional[dict]:
     return data
 
 
+# Key in _fetch_tmdb_alternative_titles' result for TMDB working titles, which
+# _merge_tmdb_aliases removes instead of adding.
+WORKING_TITLES_KEY = '_working_titles'
+
+
 def _fetch_tmdb_alternative_titles(tmdb_id, media_type: str, trakt_title: str = '',
                                    *, seasons: Optional[dict] = None) -> dict:
     """Fetch English alternative titles from TMDB and return as {country: [titles]} dict.
@@ -354,6 +359,8 @@ def _fetch_tmdb_alternative_titles(tmdb_id, media_type: str, trakt_title: str = 
     (e.g. Trakt has "187" but TMDB has "One Eight Seven").
 
     When Trakt seasons are supplied, retain their TMDB names from the same response.
+
+    Working titles go under WORKING_TITLES_KEY, for _merge_tmdb_aliases to remove.
 
     Backwards-compatible: returns empty dict on any failure (missing API key,
     network error, TMDB unavailable). Never raises.
@@ -394,7 +401,12 @@ def _fetch_tmdb_alternative_titles(tmdb_id, media_type: str, trakt_title: str = 
         for item in items:
             iso = (item.get('iso_3166_1') or '').lower()
             title = item.get('title') or item.get('name') or ''
-            if title and iso:
+            if not title:
+                continue
+            if (item.get('type') or '').strip().lower() == 'working title':
+                # A working title often belongs to another film (Digger was "Judy").
+                result[WORKING_TITLES_KEY].append(title)
+            elif iso:
                 result[iso].append(title)
 
         return dict(result)
@@ -410,14 +422,20 @@ def _merge_tmdb_aliases(aliases: dict, tmdb_alts: dict) -> dict:
     """
     if not tmdb_alts:
         return aliases
-    merged: defaultdict = defaultdict(list, {k: list(v) for k, v in aliases.items()})
+    tmdb_alts = dict(tmdb_alts)
+    working = {t.lower() for t in tmdb_alts.pop(WORKING_TITLES_KEY, [])}
+    # Trakt copies TMDB's titles without their type, so drop working titles from its aliases too,
+    # unless TMDB also gives the title as a real one.
+    working -= {t.lower() for titles in tmdb_alts.values() for t in titles}
+    merged: defaultdict = defaultdict(list, {
+        k: [t for t in v if t.lower() not in working] for k, v in aliases.items()})
     for country, titles in tmdb_alts.items():
         existing_lower = {t.lower() for t in merged[country]}
         for title in titles:
             if title and title.lower() not in existing_lower:
                 merged[country].append(title)
                 existing_lower.add(title.lower())
-    return dict(merged)
+    return {k: v for k, v in merged.items() if v}
 
 
 def get_movie_aliases(slug: str) -> Optional[dict]:
