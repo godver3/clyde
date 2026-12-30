@@ -360,6 +360,7 @@
 
   const VOL_TEXT = {
     swapped: ['Parts in the wrong order', 'fix', 'Fix'],
+    cut_end: ['The very end is cut slightly short; it usually plays fine', 'fix', 'Fix'],
     incomplete: ['Part of the file is missing', 'replace', 'Replace'],
     replacing: ['Sent to repair for a replacement'],
     fixed: ['Fixed', 'undo', 'Undo'],
@@ -367,14 +368,14 @@
   };
   function volRows(files) {
     return files.map(f => {
-      const [text, action, label] = VOL_TEXT[f.status] || [f.status];
+      const [text, action, label] = VOL_TEXT[f.status === 'swapped' && f.cut_end ? 'cut_end' : f.status] || [f.status];
       return `<div class="vol-row"><div>${esc(f.file)}<div class="g-desc">${text}${f.reason ? ': ' + esc(f.reason) : ''}</div></div>
         ${action ? `<button class="btn" data-vol="${action}" data-id="${esc(f.job_id)}" ${volBusy ? 'disabled' : ''}>${label}</button>` : ''}</div>`;
     }).join('');
   }
 
   function volDialog(running) {
-    const left = vol.migrated - vol.checked, swapped = volOf('swapped'), missing = volOf('incomplete'), unknown = volOf('unknown'), body = $('volBody');
+    const left = vol.migrated - vol.checked, swapped = volOf('swapped'), cut = swapped.filter(f => f.cut_end), missing = volOf('incomplete'), unknown = volOf('unknown'), body = $('volBody');
     const top = $('volDialog').scrollTop, more = body.querySelector('details')?.open;
     let html = `<div class="g-name" id="volTitle">Old cli_mount imports: check for mixed-up parts</div>
       <p>Before October 2026, cli_mount could join the parts of a Usenet file in the wrong order. The video then freezes, jumps or
@@ -394,7 +395,8 @@
     if (swapped.length > 1) html += `<button class="btn" data-vol="fixall" ${volBusy ? 'disabled' : ''}>Fix all (${swapped.length})</button>`;
     if (missing.length > 1) html += `<button class="btn" data-vol="replaceall" ${volBusy ? 'disabled' : ''}>Replace all (${missing.length})</button>`;
     html += '<button class="btn" data-vol="close">Close</button></div>';
-    html += volRows([...swapped, ...missing, ...volOf('replacing', 'fixed')]);
+    if (cut.length) html += `<p>${plural(cut.length, 'file')} ${cut.length === 1 ? 'has' : 'have'} every part in the right order and only the very end cut slightly short. ${cut.length === 1 ? 'It usually plays' : 'They usually play'} fine; Fix puts the end back.</p>`;
+    html += volRows([...swapped.filter(f => !f.cut_end), ...missing, ...cut, ...volOf('replacing', 'fixed')]);
     if (unknown.length) html += `<details ${more ? 'open' : ''}><summary>${plural(unknown.length, 'file')} could not be checked</summary>${volRows(unknown)}</details>`;
     body.innerHTML = html;
     $('volDialog').scrollTop = top;
