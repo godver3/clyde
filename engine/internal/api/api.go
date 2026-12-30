@@ -8,6 +8,7 @@
 //	PATCH  /jobs/{id}              {"name": ..., "tags": [...], "cli_ids": {...}}
 //	DELETE /jobs/{id}
 //	POST   /jobs/{id}/retry        re-queue a failed job
+//	POST   /jobs/{id}/restore      files deleted from the mount come back
 //	GET    /changes?since=<unix ms>  jobs updated and deleted since
 //	GET    /stats                  connection pools and transfer counters
 //	GET    /health?status=broken   jobs with health records (filtered)
@@ -55,6 +56,7 @@ func Handler(e *engine.Engine) http.Handler {
 	mux.HandleFunc("DELETE /jobs/{id}", a.del)
 	mux.HandleFunc("GET /jobs/{id}/nzb", a.nzb)
 	mux.HandleFunc("POST /jobs/{id}/retry", a.retry)
+	mux.HandleFunc("POST /jobs/{id}/restore", a.restore)
 	mux.HandleFunc("GET /jobs/{id}/sidecars", a.sidecarList)
 	mux.HandleFunc("PUT /jobs/{id}/sidecars/{name}", a.sidecarPut)
 	mux.HandleFunc("DELETE /jobs/{id}/sidecars/{name}", a.sidecarDel)
@@ -417,6 +419,23 @@ func (a *api) del(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// restore puts files deleted from the mount back: {"files": [names]}.
+func (a *api) restore(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Files []string `json:"files"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&body); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	n, err := a.e.RestoreFiles(r.PathValue("id"), body.Files)
+	if err != nil {
+		storeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]int{"restored": n})
 }
 
 func (a *api) sidecarList(w http.ResponseWriter, r *http.Request) {

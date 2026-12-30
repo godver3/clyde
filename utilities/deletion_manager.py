@@ -103,6 +103,29 @@ def is_on_debrid_mount(path: str, mount_location: str = '') -> bool:
     return bool(path) and _under_any_root(path, debrid_mount_roots(mount_location))
 
 
+def builtin_mount_file(path: str) -> str:
+    """Where a Plex-mode item's file is on the built-in mount, '' when it isn't
+    there (or another mount is used). Plex can know the mount by another path
+    than Clyde, so a path outside it is looked up by its folder and file name.
+    Deleting it removes this one file; other episodes of a pack stay."""
+    if not path or get_setting('File Management', 'file_collection_management', 'Plex') != 'Plex':
+        return ''
+    try:
+        from utilities import builtin_engine, mount_debrid
+        if not mount_debrid.engine_holds_debrid(get_setting):
+            return ''
+        root = builtin_engine.mount_path(get_setting('Built-in Mount') or {})
+    except Exception as exc:
+        logging.debug(f"[DELETE] built-in mount lookup failed: {exc}")
+        return ''
+    if not _under_any_root(path, [os.path.normpath(root)]):
+        folder, name = path.replace('\\', '/').rstrip('/').split('/')[-2:] if '/' in path.replace('\\', '/') else ('', '')
+        if folder in ('', '.', '..') or name in ('', '.', '..'):
+            return ''
+        path = os.path.join(root, '__all__', folder, name)
+    return path if os.path.isfile(path) else ''
+
+
 def remove_sidecar_subtitles(video_path, check_show_nfo: bool = True):
     """Delete only the Clyde-written subtitle files that belong to a library
     file being removed (recorded in subtitle_history, regular files only).
@@ -2188,7 +2211,8 @@ class DeletionManager:
         if self.using_symlinks:
             path = item.get('original_path_for_symlink')
         else:
-            path = item.get('location_on_disk') if mount_location else None
+            path = (builtin_mount_file(item.get('location_on_disk'))
+                    or (item.get('location_on_disk') if mount_location else None))
         if not path:
             return None, None
         if self.using_symlinks and self._on_debrid_mount(path, mount_location):
@@ -2805,7 +2829,10 @@ class DeletionManager:
                                 logging.error(f"[DELETE_MULTIPLE] Error deleting original file {orig_path}: {e}")
                                 item_errors.append(err)
 
-                    if not self.using_symlinks and remove_original_files and delete_files:
+                    # On the built-in mount a delete takes just this file, so it always goes
+                    # (on cli_mount it would drop the whole release: only when asked).
+                    if not self.using_symlinks and delete_files and (
+                            remove_original_files or builtin_mount_file(item.get('location_on_disk'))):
                         removed, file_err = self._remove_original_file_for_batch(item, mount_location)
                         if removed:
                             item_deleted_files.append(removed)

@@ -1,7 +1,8 @@
 //go:build linux
 
 // Package mount serves the engine's folder tree as a FUSE filesystem,
-// read-only except for subtitle sidecars written into job folders:
+// read-only except for subtitle sidecars written into job folders (and
+// deletes, with engine.Config.AllowDelete):
 //
 //	<mount>/__all__/<job folder>/<file>
 //	<mount>/{nzbs,torrents,__bad__,<provider>}/<job folder>/<file>
@@ -12,6 +13,7 @@ package mount
 
 import (
 	"context"
+	"errors"
 	"hash/fnv"
 	"log/slog"
 	"sync"
@@ -24,6 +26,7 @@ import (
 
 	"github.com/godver3/cli_debrid/engine/internal/engine"
 	"github.com/godver3/cli_debrid/engine/internal/job"
+	"github.com/godver3/cli_debrid/engine/internal/store"
 )
 
 // Options for Mount.
@@ -53,7 +56,8 @@ func Mount(e *engine.Engine, dir string, opt Options, log *slog.Logger) (*fuse.S
 			FsName:     "clid-engine",
 			Name:       "clid",
 			// Not "ro": subtitle sidecars can be written into job folders.
-			// Every other write is refused per node with EROFS.
+			// Every other write is refused per node with EROFS, and so are
+			// deletes unless AllowDelete is set.
 			Debug: opt.Debug,
 			// Larger reads mean fewer round trips for players.
 			MaxReadAhead: 1 << 20,
@@ -248,13 +252,72 @@ func (d *folder) mustEntries() []job.Entry {
 	return nil
 }
 
-// Unlink deletes a sidecar; streamed files can't be deleted here.
+// Unlink deletes a sidecar, or a streamed file when the mount is the library
+// (Config.AllowDelete).
 func (d *folder) Unlink(ctx context.Context, name string) syscall.Errno {
 	if _, ok := d.e.Sidecar(d.jobID, name, false); !ok {
+		if f, ok := d.current(); ok {
+			for _, en := range f.Entries {
+				if en.Is(name) {
+					return d.removeErrno(d.jobID, name, d.e.RemoveFile(d.jobID, en))
+				}
+			}
+		}
+		if d.e.Config().AllowDelete {
+			return syscall.ENOENT
+		}
 		return syscall.EROFS
 	}
 	if err := d.e.DeleteSidecar(d.jobID, name); err != nil {
 		return syscall.EIO
+	}
+	return 0
+}
+
+func (n *node) removeErrno(job, name string, err error) syscall.Errno {
+	switch {
+	case err == nil:
+		return 0
+	case errors.Is(err, engine.ErrDeleteOff):
+		return syscall.EROFS
+	case errors.Is(err, store.ErrNotFound):
+		return syscall.ENOENT
+	}
+	n.log.Warn("file delete failed", "job", job, "file", name, "err", err)
+	return syscall.EIO
+}
+
+// Access: a media server running as another user may delete files too, so
+// its check whether it can must not go by the folder's owner.
+func (d *folder) Access(ctx context.Context, mask uint32) syscall.Errno {
+	if d.e.Config().AllowDelete {
+		return 0
+	}
+	c, ok := fuse.FromContext(ctx)
+	if !ok || c.Uid == 0 {
+		return 0
+	}
+	perm := uint32(0o755) &^ d.opt.Umask // folderAttr's mode
+	switch {
+	case c.Uid == d.opt.UID:
+		perm >>= 6
+	case c.Gid == d.opt.GID:
+		perm >>= 3
+	}
+	if perm&mask&7 != mask&7 {
+		return syscall.EACCES
+	}
+	return 0
+}
+
+// Rmdir: a job folder goes away with its last file, so removing one after
+// deleting its files (as Plex does) has nothing left to do.
+func (t *top) Rmdir(ctx context.Context, name string) syscall.Errno {
+	if !t.e.Config().AllowDelete {
+		return syscall.EROFS
+	}
+	if _, ok := t.e.Folder(t.name, name); ok {
+		return syscall.ENOTEMPTY
 	}
 	return 0
 }

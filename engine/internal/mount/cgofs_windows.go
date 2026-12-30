@@ -180,6 +180,17 @@ func (f *cgoFS) Flush(path string, fh uint64) int {
 
 func (f *cgoFS) Unlink(path string) int {
 	r := resolve(f.e, path)
+	if r.kind == kindFile {
+		switch err := f.e.RemoveFile(r.folder.JobID, r.entry); {
+		case err == nil:
+			return 0
+		case errors.Is(err, engine.ErrDeleteOff):
+			return -fuse.EROFS
+		default:
+			f.log.Warn("file delete failed", "job", r.folder.JobID, "file", r.entry.Name, "err", err)
+			return -fuse.EIO
+		}
+	}
 	if r.kind != kindSidecar {
 		return -fuse.EROFS
 	}
@@ -187,6 +198,20 @@ func (f *cgoFS) Unlink(path string) int {
 		return -fuse.EIO
 	}
 	return 0
+}
+
+// Rmdir: a job folder goes away with its last file; see top.Rmdir.
+func (f *cgoFS) Rmdir(path string) int {
+	if !f.e.Config().AllowDelete {
+		return -fuse.EROFS
+	}
+	switch resolve(f.e, path).kind {
+	case kindFolder:
+		return -fuse.ENOTEMPTY
+	case kindNone:
+		return 0
+	}
+	return -fuse.EROFS
 }
 
 func (f *cgoFS) Opendir(path string) (int, uint64) {

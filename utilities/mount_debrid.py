@@ -300,6 +300,28 @@ def folder_for(torrent_id, get_setting) -> Optional[str]:
     return None
 
 
+def restore_files(torrent_id, files, get_setting) -> int:
+    """Put files deleted from the built-in mount back, because Clyde picked them
+    again: the torrent never left the account, so nothing adds it a second time."""
+    names = sorted({os.path.basename(str(f).replace('\\', '/')) for f in files if f})
+    if not names or get_setting('File Management', 'file_collection_management', 'Plex') != 'Plex':
+        return 0
+    try:
+        if not engine_holds_debrid(get_setting):
+            return 0
+        from usenet.builtin_client import get_builtin_client
+        client = get_builtin_client()
+        for jid in _engine_job_id(torrent_id):
+            code, body = client._call('POST', f'/jobs/{jid}/restore', timeout=10, json={'files': names})
+            if code == 200 and isinstance(body, dict):
+                if body.get('restored'):
+                    logging.info(f"[mount debrid] {torrent_id}: {body['restored']} deleted file(s) back on the mount")
+                return int(body.get('restored') or 0)
+    except Exception as exc:
+        logging.debug(f'[mount debrid] restore for {torrent_id} failed: {exc}')
+    return 0
+
+
 engine_folder = folder_for  # the name c2b981cb introduced
 
 

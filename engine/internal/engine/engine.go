@@ -127,6 +127,10 @@ type Config struct {
 	// AllowedExt: file extensions the mount shows (empty = all). Other
 	// files stay in the job (health, repair) but are not listed.
 	AllowedExt []string `json:"allowed_extensions"`
+
+	// AllowDelete lets streamed files be deleted from the mount (Plex mode:
+	// the mount is the library). Off when the library is symlinks.
+	AllowDelete bool `json:"allow_delete"`
 	// DeobfuscateMode renames new imports' video files: "" off, "index",
 	// "season_ep" (cli_mount's modes).
 	DeobfuscateMode string `json:"deobfuscate_mode"`

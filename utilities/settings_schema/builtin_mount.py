@@ -152,7 +152,7 @@ SECTIONS = {
         },
         "webdav_enabled": {
             "type": "boolean",
-            "description": "Built-in mount only. Also share the mount over WebDAV (read-only), for a media server on another machine (mount it there with rclone) or Windows without WinFsp. Needs a username and password, and the port published in docker-compose.",
+            "description": "Built-in mount only. Also share the mount over WebDAV (read-only, except that in Plex mode files can be deleted), for a media server on another machine (mount it there with rclone) or Windows without WinFsp. Needs a username and password, and the port published in docker-compose.",
             "default": False
         },
         "webdav_port": {

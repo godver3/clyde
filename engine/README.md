@@ -2,8 +2,8 @@
 
 cli_debrid's built-in mount: imports NZBs, streams them and the user's
 debrid torrents (all six providers cli_debrid supports; cli_debrid hands
-out the links) over FUSE (WinFsp on Windows) and optionally a read-only
-WebDAV share, and exposes a localhost API. It is the `builtin` usenet
+out the links) over FUSE (WinFsp on Windows) and optionally a WebDAV
+share, and exposes a localhost API. It is the `builtin` usenet
 backend and can also run for debrid alone (no news server); it's the
 default for new installs. cli_mount, NzbDAV and Zurg stay available as
 external backends.
@@ -49,6 +49,8 @@ Mount layout (same as cli_mount): `<mount>/__all__/<job>/<file>`,
 `<mount>/__bad__/` and any virtual folders. The mount is read-only except
 for subtitle sidecars (`.srt`, `.ass`...) written into a job folder; they
 are stored under `<data_dir>/sidecars/<job id>/` and go with the job.
+With `allow_delete` (Clyde sets it in Plex mode) files can also be deleted,
+on the mount and over WebDAV.
 `providers` may be empty (debrid only): fetches then fail inconclusively,
 never as proof of a missing article.
 
