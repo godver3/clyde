@@ -131,6 +131,9 @@ def _search_refusal_seconds(status_code: int, headers, body: str) -> int:
 
 
 def _record_search_refusal(endpoint: str, instance: str, seconds: int, status_code) -> None:
+    # NZBgeek blocks this address for the full Retry-After, past _SEARCH_PAUSE_MAX.
+    from usenet.indexer_pacing import blocked_for
+    seconds = max(seconds, blocked_for(endpoint) or 0)
     with _SEARCH_COOLDOWN_LOCK:
         until = time.monotonic() + seconds
         if until > _SEARCH_COOLDOWN.get(endpoint, 0):

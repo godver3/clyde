@@ -231,10 +231,14 @@ class APITracker:
             self.current_url = url
             self._args = None
             kwargs.setdefault('timeout', DEFAULT_TIMEOUT)
+            # NZBgeek blocks fast bursts for 30 minutes: wait for a turn first.
+            from usenet import indexer_pacing
+            indexer_pacing.wait_turn(url, kwargs.get('params'))
             # Count requests to Newznab indexers against their daily API/grab limits.
             from usenet.indexer_quota import note_request
             note_request(url, kwargs.get('params'))
             response = self.session.get(url, **kwargs)
+            indexer_pacing.note_response(url, response)
             response.raise_for_status()
             return response
         except RequestException as e:

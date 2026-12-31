@@ -207,6 +207,10 @@ class CliMountClient:
                     return self.add_nzb_content(nzb_content=_r.text, title=title, category=category)
                 logging.warning(f'[cli_mount] Pre-fetch failed for {host} (status={_r.status_code}), falling through to URL submit')
         except Exception as _pfe:
+            if getattr(getattr(_pfe, 'response', None), 'status_code', None) == 429:
+                # cli_mount's own fetch leaves from the same address and would be refused too.
+                logging.warning(f'[cli_mount] Not submitting {title!r}: {host} is rate limiting downloads')
+                return None
             logging.warning(f'[cli_mount] Pre-fetch error: {_pfe}, falling through to URL submit')
 
         # cli_mount's /api/add uses ParseMultipartForm — must send as multipart/form-data
