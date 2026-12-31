@@ -3,6 +3,7 @@ import threading
 import time
 from unittest import mock
 
+import database  # noqa: F401  (app import order: avoids a debrid<->database import cycle)
 import pytest
 import requests
 
@@ -125,7 +126,13 @@ def test_grabs_go_before_waiting_searches(monkeypatch):
 
 
 def test_api_get_stops_sending_and_counting_after_a_429():
-    from routes import api_tracker
+    # Loaded by path: importing the routes package pulls in the whole app.
+    import importlib.util
+    from pathlib import Path
+    spec = importlib.util.spec_from_file_location(
+        '_api_tracker_pacing', Path(__file__).parents[2] / 'routes' / 'api_tracker.py')
+    api_tracker = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(api_tracker)
     from usenet import indexer_quota
     api = api_tracker.APITracker()
     with mock.patch.object(api_tracker, 'api_logger', mock.Mock(), create=True), \
@@ -154,9 +161,70 @@ def test_blocked_nzb_is_not_handed_to_cli_mount():
     from usenet import climount_client as cc
     client = cc.CliMountClient.__new__(cc.CliMountClient)
     client.base_url, client.download_folder = 'http://mount', ''
+    p.note_response(API, _resp(429, {'Retry-After': '1800'}))
     err = requests.HTTPError('429', response=_resp(429))
     with mock.patch.object(client, 'is_enabled', return_value=True), \
          mock.patch.object(cc, 'api') as api:
         api.get.side_effect = err
         assert client.add_nzb(API + '?t=get&id=1', 'X') is None
     api.post.assert_not_called()
+
+
+def test_blocked_nzb_is_not_handed_to_nzbdav():
+    from usenet import nzbdav_client as nd
+    client = nd.NzbdavClient.__new__(nd.NzbdavClient)
+    client.default_category = 'x'
+    p.note_response(API, _resp(429, {'Retry-After': '1800'}))
+    with mock.patch.object(client, 'is_enabled', return_value=True), mock.patch.object(nd, 'api') as api:
+        assert client.add_nzb(API + '?t=get&id=1', 'X', category='tv') is None
+    api.post.assert_not_called()
+
+
+def test_search_wait_applies_to_searches_only(monkeypatch):
+    monkeypatch.setattr(p, 'SECONDS_PER_REQUEST', 0.2)
+    for _ in range(p.BURST):
+        p.wait_turn(API, SEARCH)
+    with p.search_wait(0):
+        with pytest.raises(p.IndexerBusy):
+            p.wait_turn(API, SEARCH)
+        p.wait_turn(API, GRAB)
+    p.wait_turn(API, SEARCH)
+
+
+def test_untimed_requests_use_up_turns():
+    for _ in range(p.BURST):
+        p.note_sent(API)
+    with p.search_wait(0), pytest.raises(p.IndexerBusy):
+        p.wait_turn(API, SEARCH)
+
+
+def _busy_api(newznab, calls):
+    def get(url, params=None, **kw):
+        calls.append(url)
+        if p.is_paced(url):
+            raise p.IndexerBusy('busy')
+        return mock.Mock(status_code=200, text='<rss><channel></channel></rss>', headers={}, url='u')
+    return mock.patch.object(newznab.api, 'get', side_effect=get)
+
+
+def test_busy_scrape_sends_no_fallback_searches_and_caches_nothing():
+    from scraper import newznab
+    calls = []
+    cfg = {'url': 'https://api.nzbgeek.info', 'api_key': 'k'}
+    with _busy_api(newznab, calls), mock.patch.object(newznab, '_cache_set') as cached:
+        out = newznab.scrape_newznab_instance('NZBGeek_1', cfg, 'tt7654321', 'Busy Movie', 2020, 'movie')
+    assert out == []
+    assert 1 <= len(calls) <= 2      # the first pair only, not the cross-category retry
+    cached.assert_not_called()
+
+
+def test_busy_indexer_does_not_hold_up_a_season_search():
+    from scraper import newznab
+    calls = []
+    scrapers = [('NZBGeek_1', {'url': 'https://api.nzbgeek.info', 'api_key': 'k'}),
+                ('Other_1', {'url': 'https://other.test', 'api_key': 'k'})]
+    with _busy_api(newznab, calls), mock.patch.object(newznab, '_cache_get', return_value=None), \
+         mock.patch.object(newznab, '_cache_set'):
+        newznab.scrape_newznab_season_aggregate(scrapers, 'tt7654321', 'Busy Show', 2020, 1, episode_count=40)
+    assert sum('other.test' in u for u in calls) == 80
+    assert sum('nzbgeek' in u for u in calls) <= 16

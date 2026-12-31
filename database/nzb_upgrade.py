@@ -80,7 +80,7 @@ def _fetch_browse_page(url: str, api_key: str, cats: str, limit: int,
                         offset: int, timeout: int = 30) -> Tuple[List[ET.Element], int]:
     """Fetch one page of an indexer's latest releases. Returns (items, total)."""
     from routes.api_tracker import api as _api
-    from usenet import indexer_quota
+    from usenet import indexer_pacing, indexer_quota
     if not indexer_quota.allow_url(url, 'api'):
         return [], 0
     kind = _browse_kind(cats)
@@ -93,7 +93,9 @@ def _fetch_browse_page(url: str, api_key: str, cats: str, limit: int,
                   # extended=1: each release carries the indexer's own IMDb id
                   'extended': 1}
         try:
-            r = _api.get(f'{url}/api', params=params, timeout=timeout)
+            # A skipped page would be missing from the feed history for good.
+            with indexer_pacing.search_wait(indexer_pacing.PATIENT_WAIT):
+                r = _api.get(f'{url}/api', params=params, timeout=timeout)
             if r.status_code != 200:
                 # Rate limit / outage, not a refusal of this request: try later.
                 logger.warning(f'[NZB_UPGRADE] Browse {url}: HTTP {r.status_code}')

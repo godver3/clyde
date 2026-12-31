@@ -809,9 +809,9 @@ def api_nzb_reinsert():
         # ── Step 1: try stored NZB URL ──────────────────────────────────────
         if nzb_url:
             try:
-                import requests as _req
-                resp = _req.get(nzb_url, timeout=15, allow_redirects=True,
-                                headers={'User-Agent': 'Sabnzbd/3.0.0'})
+                from routes.api_tracker import api as _nzb_api
+                resp = _nzb_api.get(nzb_url, timeout=15, allow_redirects=True,
+                                    headers={'User-Agent': 'Sabnzbd/3.0.0'})
                 if resp.status_code == 200 and '<nzb' in resp.text.lower():
                     new_job_id = client.add_nzb_content(
                         nzb_content=resp.text,
@@ -822,6 +822,11 @@ def api_nzb_reinsert():
                         method = 'url'
                         logging.info(f"[ReNZB] item={item_id} re-submitted via stored URL, job={new_job_id}")
             except Exception as _e1:
+                if getattr(getattr(_e1, 'response', None), 'status_code', None) == 429:
+                    # A rate limit says nothing about the NZB: don't give the release up for it.
+                    logging.warning(f"[ReNZB] item={item_id}: the indexer is rate limiting downloads")
+                    return jsonify({'success': False, 'error': 'The indexer is rate limiting downloads right now. '
+                                                               'Nothing was changed; try again later'}), 503
                 logging.warning(f"[ReNZB] item={item_id} Step 1 failed: {_e1}")
 
         # ── Step 2: fallback — send it back to Wanted for a different release ─
