@@ -19,7 +19,7 @@ from scraper.functions.ptt_parser import progressive_resolution
 from scraper.functions import fallback_queries as fq
 from rapidfuzz import fuzz as _fuzz
 from scraper.request_dedup import SingleFlightGuard
-from usenet import indexer_quota
+from usenet import indexer_pacing, indexer_quota
 
 def _get_retention_days() -> int:
     """Get configured usenet retention days. 0 = disabled."""
@@ -131,6 +131,8 @@ def _search_refusal_seconds(status_code: int, headers, body: str) -> int:
 
 
 def _record_search_refusal(endpoint: str, instance: str, seconds: int, status_code) -> None:
+    # NZBgeek blocks this address for the full Retry-After, past _SEARCH_PAUSE_MAX.
+    seconds = max(seconds, indexer_pacing.blocked_for(endpoint) or 0)
     with _SEARCH_COOLDOWN_LOCK:
         until = time.monotonic() + seconds
         if until > _SEARCH_COOLDOWN.get(endpoint, 0):
@@ -357,6 +359,13 @@ def scrape_newznab_instance(
     # scraper_timeout's own setting description says "0 to disable" — requests
     # treats timeout=None (not 0) as no timeout, so 0/falsy must map to None.
     timeout = get_setting('Scraping', 'scraper_timeout', 30) or None
+    # NZBgeek searches wait for a turn. All of this scrape's waiting together
+    # stays inside the scraper timeout, or what was found would be dropped too.
+    _pace_budget = indexer_pacing.SEARCH_MAX_WAIT
+    if timeout:
+        _pace_budget = min(_pace_budget, timeout * 0.7)
+    _pace_deadline = time.monotonic() + _pace_budget
+    _busy = threading.Event()   # a search got no turn: don't queue more of them
 
     params_list = _build_params_list(
         api_key, clean_imdb, title, year, content_type, season, episode, multi
@@ -383,10 +392,11 @@ def scrape_newznab_instance(
             logging.info(f"Newznab '{instance}' skipped: searches paused for {int(_left // 60) + 1} more min "
                          f"after the indexer refused one")
             return []
-        if not indexer_quota.allow(instance, 'api'):
+        if _busy.is_set() or not indexer_quota.allow(instance, 'api'):
             return []
         try:
-            r = api.get(endpoint, params=params, timeout=timeout)
+            with indexer_pacing.search_wait(_pace_deadline - time.monotonic()):
+                r = api.get(endpoint, params=params, timeout=timeout)
             logging.info(f"Newznab '{instance}' full request URL: {r.url}")
             _refused = _search_refusal_seconds(r.status_code, getattr(r, 'headers', None), r.text)
             if _refused:
@@ -401,6 +411,10 @@ def scrape_newznab_instance(
             results = _parse_newznab_xml(r.text, instance)
             _cache_set(ck, results)  # Cache even empty results to avoid hammering indexer
             return results
+        except indexer_pacing.IndexerBusy:
+            _busy.set()
+            logging.info(f"Newznab '{instance}' search skipped: too many are waiting for it")
+            return []   # not cached: the next scrape asks again
         except Exception as exc:
             logging.error(f"Newznab '{instance}' request error: {exc}")
             # api.get raises on 4xx/5xx: the refusal arrives here with the response.
@@ -423,6 +437,8 @@ def scrape_newznab_instance(
     # every call through the single-flight guard so only the first one
     # actually hits the indexer; the rest reuse its result.
     _wait_timeout = (timeout + 5) if timeout else 35
+    if indexer_pacing.is_paced(endpoint):
+        _wait_timeout += _pace_budget   # the first caller may be waiting for a turn
 
     def _fetch_coalesced(params):
         results = _NZB_INFLIGHT.call(
@@ -552,7 +568,9 @@ def prefetch_season(
             return None
         calls += 1
         try:
-            r = api.get(endpoint, params=params, timeout=timeout)
+            # A page skipped here costs two searches per episode later: wait.
+            with indexer_pacing.search_wait(indexer_pacing.PATIENT_WAIT):
+                r = api.get(endpoint, params=params, timeout=timeout)
         except Exception as exc:
             logging.warning(f"[NZBSeason] '{instance}' season prefetch request error: {exc}")
             _resp = getattr(exc, 'response', None)
@@ -915,6 +933,10 @@ def scrape_newznab_season_aggregate(
     cats = _CAT_TV
     clean_imdb = imdb_id.replace('tt', '') if imdb_id else ''
 
+    # Indexers with too many searches waiting: their remaining episodes are
+    # skipped, or they would hold every worker while other indexers wait.
+    _busy = set()
+
     def _fetch_episode(ep_num: int, instance: str, cfg: dict) -> List[Dict[str, Any]]:
         url = cfg.get('url', '').rstrip('/')
         api_key = cfg.get('api_key', '').strip()
@@ -922,7 +944,7 @@ def scrape_newznab_season_aggregate(
             return []
         ep_endpoint = f'{url}/api'
         results = []
-        if not indexer_quota.allow(instance, 'api'):
+        if instance in _busy or indexer_pacing.blocked_for(ep_endpoint) or not indexer_quota.allow(instance, 'api'):
             return results
         # ID-based tvsearch first
         if clean_imdb:
@@ -944,6 +966,9 @@ def scrape_newznab_season_aggregate(
                         results.extend(_drop_other_titles(parsed, clean_imdb, instance))
                     elif r.status_code == 429:
                         _cache_set(ck, [])  # Cache 429 to avoid retry
+                except indexer_pacing.IndexerBusy:
+                    _busy.add(instance)
+                    return results
                 except Exception:
                     pass
         # Title text search
@@ -962,6 +987,8 @@ def scrape_newznab_season_aggregate(
                     results.extend(parsed)
                 elif r.status_code == 429:
                     _cache_set(ck, [])  # Cache 429 to avoid retry
+            except indexer_pacing.IndexerBusy:
+                _busy.add(instance)
             except Exception:
                 pass
         # Deduplicate by guid

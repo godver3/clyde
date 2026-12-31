@@ -209,6 +209,15 @@ class CliMountClient:
         except Exception as _pfe:
             logging.warning(f'[cli_mount] Pre-fetch error: {_pfe}, falling through to URL submit')
 
+        # cli_mount fetches the URL itself, usually from this same address: that request
+        # needs a turn too, and none is sent while the indexer is blocking us.
+        from usenet import indexer_pacing
+        try:
+            indexer_pacing.wait_turn(nzb_url)
+        except Exception as _busy:
+            logging.warning(f'[cli_mount] Not submitting {title!r}: {_busy}')
+            return None
+
         # cli_mount's /api/add uses ParseMultipartForm — must send as multipart/form-data
         fields = [('nzbURLs', nzb_url)]
         if category or self.download_folder:

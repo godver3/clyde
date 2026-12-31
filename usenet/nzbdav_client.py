@@ -439,6 +439,15 @@ class NzbdavClient(UnsupportedFeaturesMixin):
                                                tags=tags, tags_exclusive=tags_exclusive) or self.default_category
         nzbname = title or 'download'
 
+        # NzbDAV fetches the URL itself, usually from this same address: that request
+        # needs a turn too, and none is sent while the indexer is blocking us.
+        from usenet import indexer_pacing
+        try:
+            indexer_pacing.wait_turn(nzb_url)
+        except Exception as _busy:
+            logging.warning(f'[NzbDAV] Not submitting {title!r}: {_busy}')
+            return None
+
         try:
             r = api.post(
                 self._sab_url(),

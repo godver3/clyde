@@ -793,10 +793,16 @@ def check_scraper_connection(scraper_id, scraper_config):
                 return base_response
 
             try:
+                from usenet import indexer_pacing
                 params = {'t': 'caps'}
                 if api_key:
                     params['apikey'] = api_key
+                _blocked = indexer_pacing.blocked_for(url)
+                if _blocked:
+                    raise RuntimeError(f'Rate limited by the indexer, {_blocked // 60 + 1} min left')
+                indexer_pacing.note_sent(url)
                 response = requests.get(f"{url}/api", params=params, timeout=8)
+                indexer_pacing.note_response(url, response)
                 if response.status_code == 200 and '<caps' in response.text:
                     base_response['connected'] = True
                 elif response.status_code == 200:
