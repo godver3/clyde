@@ -675,7 +675,8 @@ def _collected_member_keys(source_id: str, ordered_pairs: list = None, keep: boo
 def _compute_fingerprint(source_id: str, ordered_imdb_ids: list = None, member_keys: list = None) -> str:
     """Hash of ordered imdb_ids plus the collected members. Uses live list when provided, else DB fallback."""
     if ordered_imdb_ids is not None:
-        raw = ','.join(ordered_imdb_ids)
+        # "order:" makes collections built before the source order was applied sync once more
+        raw = 'order:' + ','.join(ordered_imdb_ids)
         if member_keys is not None:
             raw += '|' + ','.join(member_keys)
         return hashlib.md5(raw.encode()).hexdigest()
@@ -1064,6 +1065,7 @@ def sync_collection_for_source(source_id: str, source_data: dict, ordered_imdb_i
                 local_rk = id_map.get(imdb) or id_map.get('tmdb:' + tmdb) if (imdb or tmdb) else None
                 if local_rk:
                     desired.append(local_rk)
+            desired = list(dict.fromkeys(desired))
             logger.info(f"[PlexCollections] {label} section={section_key}: resolved {len(desired)}/{len(items)} items to local ratingKeys")
             current_list = _get_collection_items(plex_url, plex_token, rk)
             if not current_list and rk:
@@ -1087,12 +1089,15 @@ def sync_collection_for_source(source_id: str, source_data: dict, ordered_imdb_i
                 _add_items_to_collection(plex_url, plex_token, machine_id, rk, to_add)
             for rk_item in to_remove:
                 _remove_item_from_collection(plex_url, plex_token, rk, rk_item)
-            if sort_option != 'default':
-                native_mode = _PLEX_NATIVE_SORT_MAP.get(sort_option)
-                if native_mode is not None:
-                    _set_collection_sort_mode(plex_url, plex_token, rk, native_mode)
-                else:
-                    _arrange_items_in_order(plex_url, plex_token, rk, desired)
+            native_mode = _PLEX_NATIVE_SORT_MAP.get(sort_option)
+            if native_mode is not None:
+                _set_collection_sort_mode(plex_url, plex_token, rk, native_mode)
+            else:
+                # 'default' too: it means the source's own order, and Plex puts every
+                # added item at the end. Custom mode first, or Plex ignores the moves
+                # (the sort was title/year before, or the collection isn't Clyde's own).
+                _set_collection_sort_mode(plex_url, plex_token, rk, 2)
+                _arrange_items_in_order(plex_url, plex_token, rk, desired)
             logger.info(f"[PlexCollections] {label} sync done for {source_id} section={section_key}: +{len(to_add)} -{len(to_remove)}")
         except Exception as e:
             logger.error(f"[PlexCollections] {label} sync failed for {source_id} section={section_key}: {e}", exc_info=True)

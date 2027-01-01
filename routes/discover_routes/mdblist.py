@@ -2,11 +2,11 @@
 
 import logging
 import requests
-from datetime import datetime
+from datetime import datetime, timedelta
 from flask import jsonify, request
 from utilities.tmdb_cache import get_cached_db_statuses
 from utilities.settings import get_setting
-from utilities.mdblist_api import is_mdblist_configured, fetch_mdblist_top_lists, fetch_list_items, get_user_lists as get_mdblist_user_lists, fetch_custom_list_items, test_api_connection as test_mdblist_connection
+from utilities.mdblist_api import is_mdblist_configured, get_mdblist_api_keys, fetch_mdblist_top_lists, fetch_list_items, get_user_lists as get_mdblist_user_lists, fetch_custom_list_items, test_api_connection as test_mdblist_connection
 from routes.models import user_required
 from ._common import _MDBLIST_PERSONAL_INDEX_TTL, _MDBLIST_PERSONAL_ITEMS_TTL, _mdblist_personal_cache, _mdblist_personal_cache_lock, _save_mdblist_personal_file_cache, discover_bp
 
@@ -194,31 +194,25 @@ def mdblist_list_items(list_key):
 def mdblist_personal_lists():
     """Return the user's personal MDBList lists, cached for 10 minutes."""
     try:
+        api_keys = get_mdblist_api_keys()
         with _mdblist_personal_cache_lock:
             entry = _mdblist_personal_cache.get('index')
-            if entry and datetime.now() < entry['expires']:
+            # Other keys than last time: an account was added or removed
+            if entry and datetime.now() < entry['expires'] and entry['keys'] == api_keys:
                 return jsonify({'success': True, 'lists': entry['data'], 'cached': True})
 
-        if not is_mdblist_configured():
+        if not api_keys:
             return jsonify({'success': False, 'lists': [], 'error': 'MDBList API key not configured'})
 
         result = get_mdblist_user_lists()
         if 'error' in result and not result.get('lists'):
             return jsonify({'success': False, 'lists': [], 'error': result['error']})
 
-        # MDBList returns a separate entry per mediatype for mixed lists — deduplicate by slug,
-        # keeping the entry with the highest item count (which covers both types).
-        seen_slugs = {}
-        for lst in result.get('lists', []):
-            slug = lst.get('slug', '')
-            if slug not in seen_slugs or lst.get('items_count', 0) > seen_slugs[slug].get('items_count', 0):
-                seen_slugs[slug] = lst
-        lists = list(seen_slugs.values())
+        lists = result['lists']
+        # One of two accounts could not be read: ask again on the next visit
+        ttl = timedelta(0) if 'error' in result else _MDBLIST_PERSONAL_INDEX_TTL
         with _mdblist_personal_cache_lock:
-            _mdblist_personal_cache['index'] = {
-                'data': lists,
-                'expires': datetime.now() + _MDBLIST_PERSONAL_INDEX_TTL,
-            }
+            _mdblist_personal_cache['index'] = {'data': lists, 'keys': api_keys, 'expires': datetime.now() + ttl}
         return jsonify({'success': True, 'lists': lists})
     except Exception as e:
         logging.error(f"[MDBList Personal] Failed to fetch personal lists: {e}")
