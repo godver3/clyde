@@ -8,6 +8,7 @@ import re
 
 from utilities.settings import get_setting
 from utilities.log_context import ContextThreadPoolExecutor, logs_for_item
+from queues import refusal_wait
 from queues.scrape_window import in_alternate_scrape_window
 from scraper.scraper import scrape
 from scraper.functions.rank_results import release_has_audio_language
@@ -1513,7 +1514,8 @@ class ScrapingQueue:
                 logging.error(f"Error processing item {item_identifier}: {str(e)}", exc_info=True)
                 try:
                     # Attempt to move to sleeping on error
-                    queue_manager.move_to_sleeping(item_to_process, "Scraping")
+                    if not self._back_to_kept_releases(item_to_process, queue_manager):
+                        queue_manager.move_to_sleeping(item_to_process, "Scraping")
                     processed_successfully_or_moved = True # Mark as handled (moved to sleeping)
                 except Exception as move_err:
                     logging.error(f"Failed to move item {item_identifier} to sleeping after error: {move_err}")
@@ -2142,8 +2144,24 @@ class ScrapingQueue:
         return individual_results, individual_filtered_out
      
     @logs_for_item
+    def _back_to_kept_releases(self, item: Dict[str, Any], queue_manager) -> bool:
+        """An item searched again because its indexer kept refusing goes back to Adding
+        with the releases it had, instead of being slept or blacklisted for no results."""
+        kept = refusal_wait.kept_results(item.get('id'))
+        if not kept:
+            return False
+        logging.info(f"{queue_manager.generate_identifier(item)}: nothing new found; back to Adding with the "
+                     f"{len(kept)} release(s) its indexer is refusing")
+        with state_change_reason("no other release found; waiting for its indexer again"):
+            queue_manager.move_to_adding(item, "Scraping", kept[0].get('title', ''), kept)
+        self.reset_not_wanted_check(item['id'])
+        return True
+
     def handle_no_results(self, item: Dict[str, Any], queue_manager):
         item_identifier = queue_manager.generate_identifier(item)
+        if self._back_to_kept_releases(item, queue_manager):
+            self._season_episodes_seen.pop(item.get('id'), None)
+            return
         season_episodes_seen = self._season_episodes_seen.pop(item.get('id'), set())
         if item.get('type') == 'episode':
             # Releases the NZB season prefetch found for the other episodes also

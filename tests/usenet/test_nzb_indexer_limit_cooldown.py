@@ -13,16 +13,32 @@ ffprobe failures and other errors must keep their existing handling.
 
 import os
 import tempfile
+import time
 import unittest
 from unittest import mock
 
 for _var in ('USER_CONFIG', 'USER_DB_CONTENT', 'USER_LOGS'):
     os.environ.setdefault(_var, tempfile.mkdtemp())
 
+from queues import refusal_wait
 from usenet import nzb_fetch_cooldown as cd
 
 LIMIT_XML = '<?xml version="1.0"?><error code="501" description="Download limit reached"/>'
 NZB_XML = '<?xml version="1.0"?><nzb xmlns="http://www.newzbin.com/DTD/2003/nzb"></nzb>'
+
+
+def _forget_waits():
+    if os.path.exists(refusal_wait._path()):
+        os.remove(refusal_wait._path())
+    refusal_wait.reset()
+
+
+def _waiting_since(item_id, seconds):
+    """The item has been waiting on refusals for this long."""
+    now = time.time()
+    with mock.patch.object(refusal_wait.time, 'time', return_value=now - seconds):
+        refusal_wait.note_refused(item_id)
+    refusal_wait._waits[str(item_id)]['seen'] = now
 
 
 class TestCooldownModule(unittest.TestCase):
@@ -315,8 +331,8 @@ class TestCooldownParksItemInAdding(unittest.TestCase):
         self.aq = aq
         aq._cooldown_wake.clear()
         aq._cooldown_notes.clear()
-        aq._cooldown_since.clear()
-        self.addCleanup(aq._cooldown_since.clear)
+        _forget_waits()
+        self.addCleanup(_forget_waits)
         cd.reset_fetch_cooldowns()
         self.addCleanup(aq._cooldown_wake.clear)
         self.addCleanup(aq._cooldown_notes.clear)
@@ -388,7 +404,8 @@ class TestCooldownParksItemInAdding(unittest.TestCase):
         cd.record_indexer_limit(self.URL, 1800, cd.refusal_why(429, ''))
         with mock.patch('usenet.indexer_quota.instance_for_url', return_value='NinjaCentral_1'):
             self._process(NZB_DEFERRED_INDEXER_COOLDOWN)
-        self.assertEqual(self.item[self.aq.NZB_COOLDOWN_NOTES_KEY], {'NinjaCentral': 'out of downloads'})
+        self.assertEqual(self.item[self.aq.NZB_COOLDOWN_NOTES_KEY],
+                         {'NinjaCentral': 'refused the download (HTTP 429)'})
 
     def test_note_falls_back_to_host_and_quota_reason(self):
         with mock.patch('usenet.indexer_quota.instance_for_url', return_value=None):
@@ -407,7 +424,13 @@ class TestCooldownParksItemInAdding(unittest.TestCase):
         self.assertNotIn(7, self.aq._cooldown_notes)
 
     def test_refusal_why(self):
-        self.assertEqual(cd.refusal_why(429, ''), 'out of downloads')
+        self.assertEqual(cd.refusal_why(429, ''), 'refused the download (HTTP 429)')
+        for body in ('Daily download limit exceeded', 'You have reached your grab limit', '{"message": "Too many downloads"}'):
+            self.assertEqual(cd.refusal_why(429, body), 'out of downloads', body)
+        self.assertEqual(cd.refusal_why(429, 'You already downloaded this NZB, limit is one per 5 minutes'),
+                         'refused the download (You already downloaded this NZB, limit is one per 5 minutes)')
+        self.assertEqual(cd.refusal_why(200, '<error code="500" description="Request limit reached"/>'),
+                         'refused the download (Request limit reached)')
         self.assertEqual(cd.refusal_why(200, '<error code="501" description="Download limit reached"/>'),
                          'out of downloads')
         self.assertEqual(cd.refusal_why(503, '<html>maintenance</html>'), 'unavailable (HTTP 503)')
@@ -444,8 +467,8 @@ class TestHybridModeWithCooledNzb(unittest.TestCase):
         self.aq = aq
         aq._cooldown_wake.clear()
         aq._cooldown_notes.clear()
-        aq._cooldown_since.clear()
-        self.addCleanup(aq._cooldown_since.clear)
+        _forget_waits()
+        self.addCleanup(_forget_waits)
         cd.reset_fetch_cooldowns()
         self.addCleanup(aq._cooldown_wake.clear)
         self.addCleanup(aq._cooldown_notes.clear)
@@ -621,40 +644,34 @@ class TestHybridModeWithCooledNzb(unittest.TestCase):
     def test_item_parked_for_hours_goes_to_sleeping_not_blacklist(self):
         """DMM answered 429 all day: its only-result items waited in Adding indefinitely."""
         item, effect = self._only_cooled(46)
-        with mock.patch.object(self.aq.time, 'monotonic', return_value=1000.0):
-            q, qm = self._run_with_qm(item, effect)
-        self.assertEqual(self.aq._cooldown_since.get(46), 1000.0)
+        q, qm = self._run_with_qm(item, effect)
         qm.move_to_sleeping.assert_not_called()
 
-        self.aq.unpark_item(46)
-        self.aq._cooldown_since[46] = 1000.0  # unbroken run continues
-        later = 1000.0 + self.aq.MAX_COOLDOWN_PARK_SECONDS + 1
-        with mock.patch.object(self.aq.time, 'monotonic', return_value=later):
-            q, qm = self._run_with_qm(item, effect)
+        self.aq._cooldown_wake.clear()
+        _waiting_since(46, self.aq.MAX_COOLDOWN_PARK_SECONDS + 1)  # unbroken run continues
+        q, qm = self._run_with_qm(item, effect)
         qm.move_to_sleeping.assert_called_once()
         qm.move_to_blacklisted.assert_not_called()
         q._handle_failed_item.assert_not_called()
-        self.assertNotIn(46, self.aq._cooldown_since)
+        self.assertNotIn('46', refusal_wait._load())
         self.assertFalse(self.aq.item_parked_for_cooldown(46))
 
     def test_parked_upgrade_is_restored_not_slept(self):
         item, effect = self._only_cooled(48)
         item['upgrading'] = True
         item['upgrading_from'] = 'Old.Release.1080p'
-        self.aq._cooldown_since[48] = 1000.0
-        later = 1000.0 + self.aq.MAX_COOLDOWN_PARK_SECONDS + 1
-        with mock.patch.object(self.aq.time, 'monotonic', return_value=later):
-            q, qm = self._run_with_qm(item, effect)
+        _waiting_since(48, self.aq.MAX_COOLDOWN_PARK_SECONDS + 1)
+        q, qm = self._run_with_qm(item, effect)
         qm.move_to_sleeping.assert_not_called()
         q._handle_failed_item.assert_called_once()
 
     def test_real_attempt_resets_the_parked_run(self):
-        self.aq._cooldown_since[47] = 1000.0
+        _waiting_since(47, 1000)
         item = {'id': 47, 'title': 'Show', 'type': 'movie', 'state': 'Adding',
                 'filled_by_torrent_id': None,
                 'scrape_results': [{'title': 'Show.NZB', 'nzb_url': self.URL, 'protocol': 'nzb'}]}
         q, qm = self._run_with_qm(item, lambda rs, au, it: (None, None, None))
-        self.assertNotIn(47, self.aq._cooldown_since)
+        self.assertNotIn('47', refusal_wait._load())
 
     def test_parked_items_skipped_before_per_tick_work_and_info_log(self):
         """Parked items are excluded by partition_adding_items and produce no INFO log or queue fetches."""

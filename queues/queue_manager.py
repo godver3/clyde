@@ -13,6 +13,7 @@ from database.core import get_db_connection
 from database.collected_items import add_to_collected_notifications
 from routes.notifications import send_queue_pause_notification, send_queue_resume_notification
 
+from queues import refusal_wait
 from queues.wanted_queue import WantedQueue
 from queues.scraping_queue import ScrapingQueue
 from queues.adding_queue import AddingQueue
@@ -521,7 +522,7 @@ class QueueManager:
 
 
     @logs_for_item
-    def move_to_scraping(self, item: Dict[str, Any], from_queue: str):
+    def move_to_scraping(self, item: Dict[str, Any], from_queue: str, notify: bool = True):
         item_identifier = self.generate_identifier(item)
 
         # GHOSTLIST CHECK: Prevent ghostlisted/blacklisted items from being moved to Scraping
@@ -541,6 +542,8 @@ class QueueManager:
 
         logging.debug(f"Moving item to Scraping: {item_identifier}")
         self._move_item_to_queue(item, from_queue, "Scraping", "Scraping")
+        if not notify:
+            return
 
         # Send notification for the state change
         from routes.notifications import send_notifications
@@ -589,6 +592,12 @@ class QueueManager:
 
         logging.debug(f"Moving item to Adding: {item_identifier}")
 
+        # Back from a search made because its indexer kept refusing: the releases it had
+        # before stay on the list, after the new ones.
+        searched_again = refusal_wait.is_searching(item['id'])
+        if searched_again:
+            scrape_results = refusal_wait.with_kept(scrape_results, refusal_wait.finish_search(item['id']))
+
         updated_item = self._move_item_to_queue(
             item,
             from_queue if from_queue != "Wanted" else None,  # Don't remove from Wanted queue
@@ -597,6 +606,8 @@ class QueueManager:
             filled_by_title=filled_by_title,
             scrape_results=scrape_results
         )
+        if searched_again:
+            return  # the user was told when it first got here
 
         # Send notification for the state change
         from routes.notifications import send_notifications

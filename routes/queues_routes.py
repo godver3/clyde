@@ -59,7 +59,7 @@ def _stream_item_copy(item: dict, queue_name: str) -> dict:
 
 
 def _add_waiting_note(item: dict) -> None:
-    """Say why an Adding item is sitting still (its NZB indexer is out of downloads)."""
+    """Say why an Adding item is sitting still (its NZB indexer refuses the download)."""
     try:
         from queues.adding_queue import cooldown_note
         note = cooldown_note(item.get('id'))

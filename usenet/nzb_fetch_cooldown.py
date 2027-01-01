@@ -15,6 +15,8 @@ and are never persisted — a refused download says nothing about whether the
 release is healthy, so this is not the not-wanted list.
 """
 
+import html
+import json
 import re
 import time
 from email.utils import parsedate_to_datetime
@@ -46,6 +48,17 @@ _LIMIT_PHRASE_RE = re.compile(
     r'|rate[- ]?limit(?:ed)?|maximum (?:number|grabs|downloads|api))\b',
     re.IGNORECASE,
 )
+# Wording that says the account is out of NZB downloads, rather than asking too fast
+# or asking for the same NZB again.
+_DOWNLOADS_USED_UP_RE = re.compile(
+    r'\b(?:downloads?|grabs?)\s+(?:limit|quota)\b'
+    r'|\b(?:limit|quota|maximum(?: number)?)\s+(?:of|for)\s+(?:\w+\s+){0,2}(?:downloads|grabs)\b'
+    r'|\b(?:too many|maximum|daily|no more|out of)\s+(?:nzb\s+)?(?:downloads|grabs)\b',
+    re.IGNORECASE,
+)
+_MESSAGE_MAX = 120
+# Keys in an echoed link or message must not reach the log or the Queue page.
+_SECRET_RE = re.compile(r'https?://\S+|\b[0-9a-f]{20,}\b|\b(?:api_?key|r|i|token)=[^&\s"\']+', re.IGNORECASE)
 # Statuses whose non-NZB body may carry limit wording. 404/410 and 5xx error
 # pages are left out: their HTML can mention "limit" for unrelated reasons.
 _BODY_PHRASE_STATUSES = (200, 402, 403)
@@ -119,15 +132,48 @@ def classify_refusal(status_code: int, headers: Optional[Mapping], body: str) ->
     return None
 
 
+def refusal_message(body: str) -> str:
+    """What the indexer said, as one short line without links or keys; '' when it said nothing."""
+    body = (body or '')[:2000].strip()
+    text = body
+    m = _NEWZNAB_ERROR_RE.search(body)
+    if m:
+        text = {k.lower(): v for k, v in _ATTR_RE.findall(m.group(1))}.get('description', '')
+    elif body.startswith('{'):
+        try:
+            data = json.loads(body)
+            text = next((data[k] for k in ('message', 'error', 'description', 'detail')
+                         if isinstance(data.get(k), str)), '')
+        except ValueError:
+            text = ''
+    elif re.search(r'<(?:!doctype|html|head|body)\b', body, re.IGNORECASE):
+        # A whole page: its title and first heading say what it is about.
+        m = re.search(r'<title[^>]*>(.*?)</title>', body, re.IGNORECASE | re.DOTALL)
+        h = re.search(r'<h1[^>]*>(.*?)</h1>', body, re.IGNORECASE | re.DOTALL)
+        text = (m or h).group(1) if (m or h) else re.sub(r'<[^>]*>', ' ', body)
+    text = re.sub(r'<[^>]*>', ' ', html.unescape(text))
+    text = ' '.join(_SECRET_RE.sub('...', text).split())
+    return text if len(text) <= _MESSAGE_MAX else text[:_MESSAGE_MAX - 3].rstrip() + '...'
+
+
 def refusal_why(status_code: int, body: str) -> str:
-    """Short reason for a refusal classify_refusal() put on cooldown."""
+    """Short reason for a refusal classify_refusal() put on cooldown.
+
+    'out of downloads' only when the indexer says so: a 429 is as often about speed or
+    about fetching the same NZB twice.
+    """
     body = (body or '')[:2000]
     if status_code == 503 and not _newznab_error_is_limit(body) and not _LIMIT_PHRASE_RE.search(body):
         return 'unavailable (HTTP 503)'
-    return 'out of downloads'
+    m = _NEWZNAB_ERROR_RE.search(body)
+    code = {k.lower(): v for k, v in _ATTR_RE.findall(m.group(1))}.get('code', '').strip() if m else ''
+    message = refusal_message(body)
+    if code == '501' or _DOWNLOADS_USED_UP_RE.search(message):
+        return 'out of downloads'
+    return f'refused the download ({message or f"HTTP {status_code}"})'
 
 
-def record_indexer_limit(url: str, seconds: int = COOLDOWN_SECONDS, why: str = 'out of downloads') -> None:
+def record_indexer_limit(url: str, seconds: int = COOLDOWN_SECONDS, why: str = 'refused the download') -> None:
     """Put the indexer serving this NZB URL on cooldown for `seconds`."""
     key = _indexer_key(url)
     if key:

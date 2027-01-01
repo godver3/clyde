@@ -1447,7 +1447,7 @@ class TorrentProcessor:
         # Only a fresh submission (below) is blocked.
         from usenet.nzb_fetch_cooldown import (
             classify_refusal, cooldown_reason, first_skip_this_window, record_indexer_limit,
-            refusal_why,
+            refusal_message, refusal_why,
         )
 
         def _check_refusal_response(resp) -> Optional[str]:
@@ -1461,7 +1461,11 @@ class TorrentProcessor:
             if not cooldown_s:
                 return None
             record_indexer_limit(nzb_url, cooldown_s, refusal_why(resp.status_code, body))
-            return (f'indexer refused the download (HTTP {resp.status_code}); '
+            _said = refusal_message(body)
+            _retry_after = (getattr(resp, 'headers', None) or {}).get('Retry-After')
+            _details = (f'HTTP {resp.status_code}' + (f', "{_said}"' if _said else ', no message')
+                        + (f', Retry-After: {_retry_after}' if _retry_after else ''))
+            return (f'indexer refused the download ({_details}); '
                     f'skipping its NZBs for {max(1, cooldown_s // 60)} min')
 
         _indexer_refusal = cooldown_reason(nzb_url)

@@ -21,6 +21,7 @@ from .torrent_processor import (
     NZB_ATTEMPT_MADE_KEY,
 )
 from .media_matcher import MediaMatcher
+from queues import refusal_wait
 from database.state_history import state_change_reason
 from database.torrent_tracking import update_adding_error
 from database.scraper_grabs import record_grab, mark_current_grab, queue_grab_trigger
@@ -267,11 +268,10 @@ def partition_adding_items(items, downloading_job_ids=None, upgrade_locks=None, 
 _cooldown_wake: Dict[Any, float] = {}
 # item id -> {indexer name: reason} for the Queue page.
 _cooldown_notes: Dict[Any, Dict[str, str]] = {}
-# item id -> time.monotonic() when it first parked in its current unbroken run of
-# cooldown-only ticks. An indexer that answers 429 all day (DMM out of grabs) used to
-# hold its only-result items in Adding indefinitely; after MAX_COOLDOWN_PARK_SECONDS
-# the item takes the normal "no usable result" path instead (Sleeping, rescraped later).
-_cooldown_since: Dict[Any, float] = {}
+# How long an item has done nothing but wait is kept by queues.refusal_wait, across
+# restarts. An indexer that answers 429 all day (DMM out of grabs) used to hold its
+# only-result items in Adding indefinitely: they are searched again after a while, and
+# after MAX_COOLDOWN_PARK_SECONDS go to Sleeping.
 MAX_COOLDOWN_PARK_SECONDS = 12 * 60 * 60
 
 
@@ -281,15 +281,23 @@ def park_for_indexer_cooldown(item_id, wait_seconds: float, notes: Optional[Dict
 
 
 def unpark_item(item_id) -> None:
+    """The item left Adding: forget its cooldown, and its wait unless it is out for a new search."""
     _cooldown_wake.pop(item_id, None)
     _cooldown_notes.pop(item_id, None)
-    _cooldown_since.pop(item_id, None)
+    refusal_wait.clear(item_id)
 
 
-def cooldown_parked_too_long(item_id) -> bool:
-    """True once the item has done nothing but wait on indexer cooldowns for too long."""
-    since = _cooldown_since.setdefault(item_id, time.monotonic())
-    return time.monotonic() - since >= MAX_COOLDOWN_PARK_SECONDS
+def can_search_again(item: Dict, queue_manager) -> bool:
+    """Whether Scraping would search for this waiting item now and may replace its releases."""
+    if item.get('upgrading') or item.get('upgrading_from') is not None:
+        return False  # the Upgrading queue does its own searches
+    if item.get('content_source') == 'Magnet_Assigner' or item.get('manual_replace'):
+        return False  # the user picked this release
+    scraping = queue_manager.queues.get('Scraping')
+    if scraping is None:
+        return False
+    # Outside the alternate scrape window Scraping sends the item to Wanted, maybe for a day.
+    return bool(scraping._is_within_alternate_scrape_window(item))
 
 
 def cooldown_note(item_id) -> Optional[str]:
@@ -444,7 +452,9 @@ class AddingQueue:
             else:
                 logging.info(f"Adding item {item_id} to queue")
                 self.items.append(item)
-                unpark_item(item_id)
+                # Try it at once. Its wait is kept: it may be back from a new search.
+                _cooldown_wake.pop(item_id, None)
+                _cooldown_notes.pop(item_id, None)
         else:
             logging.error("Attempted to add item without ID to queue")
         
@@ -795,7 +805,7 @@ class AddingQueue:
                 _cooldown_notes_found = item.pop(NZB_COOLDOWN_NOTES_KEY, None)
                 if _cooldown_wait is None:
                     # Not only waiting on a cooldown this tick: the unbroken run is over.
-                    _cooldown_since.pop(item_id, None)
+                    refusal_wait.clear(item_id)
 
                 updated_item = get_media_item_by_id(item['id']) # Check state after processing
                 if updated_item and updated_item.get('state') == 'Pending Uncached':
@@ -829,7 +839,8 @@ class AddingQueue:
                         (r.get('protocol') == 'nzb' or r.get('nzb_url'))
                         for r in _remaining_sr
                     ) if _remaining_sr else False
-                    if _is_nzb_item and _cooldown_wait is not None and cooldown_parked_too_long(item_id):
+                    _only_waiting = _is_nzb_item and _cooldown_wait is not None
+                    if _only_waiting and refusal_wait.note_refused(item_id) >= MAX_COOLDOWN_PARK_SECONDS:
                         _hours = MAX_COOLDOWN_PARK_SECONDS // 3600
                         logging.warning(f"[AddingQueue] {item_identifier}: its only usable NZBs come from indexers that "
                                         f"have refused downloads for {_hours} h; giving up on them for now "
@@ -843,7 +854,17 @@ class AddingQueue:
                         with state_change_reason(_why):
                             queue_manager.move_to_sleeping(item, "Adding")
                         continue
-                    if _is_nzb_item and _cooldown_wait is not None:
+                    if _only_waiting and refusal_wait.search_due(item_id) and can_search_again(item, queue_manager):
+                        # Another indexer may have it by now. The releases here come back
+                        # with the item, whatever the search finds (see move_to_adding and
+                        # ScrapingQueue.handle_no_results).
+                        logging.info(f"[AddingQueue] {item_identifier}: still refused by its indexer; searching again "
+                                     f"and keeping its {len(_remaining_sr)} release(s) as a backup")
+                        refusal_wait.start_search(item_id, _remaining_sr)
+                        with state_change_reason("its indexer keeps refusing the download; searching for another release"):
+                            queue_manager.move_to_scraping(item, "Adding", notify=False)
+                        continue
+                    if _only_waiting:
                         # Nothing failed: the NZB(s) are only held back by their indexer's
                         # cooldown. Keep every result, don't touch state, and skip the item
                         # (and let its siblings scrape) until the cooldown ends.
