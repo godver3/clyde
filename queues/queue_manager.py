@@ -769,11 +769,7 @@ class QueueManager:
             logging.warning(f"⛔ BLOCKED: Attempted to move {'ghostlisted' if is_ghostlisted else 'blacklisted'} item {item_identifier} to Unreleased from {from_queue} - operation blocked")
             return  # Block the move to Unreleased
 
-        from queues import failed_pick
-        failed = failed_pick.reason(item.get('id'))
-        with state_change_reason(f"{failed}; not released yet, so it waits for its release date"
-                                 if failed else current_reason()):
-            self._move_item_to_queue(item, from_queue, "Unreleased", "Unreleased")
+        self._move_item_to_queue(item, from_queue, "Unreleased", "Unreleased")
 
     @logs_for_item
     def move_to_blacklisted(self, item: Dict[str, Any], from_queue: str):

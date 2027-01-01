@@ -1,8 +1,7 @@
 """Tells the user why a release they picked by hand didn't work out.
 
-A failed pick goes back to Wanted, and from there to Unreleased when the movie has no
-release date yet, which looked as if the pick was never tried. The reason is now in
-the item's state history and in a notification.
+A failed pick goes back to Wanted, which looked as if it was never tried. The reason
+is now in the item's state history and in a notification.
 """
 import logging
 from typing import Any, Dict, Optional

@@ -48,7 +48,7 @@ def test_other_grabs_say_nothing(grabs, trigger, outcome):
     store.assert_not_called()
 
 
-def test_history_rows_carry_the_reason(grabs, monkeypatch):
+def test_history_row_carries_the_reason(grabs, monkeypatch):
     from database.state_history import current_reason
     grabs('manual', 'failed', 'failed in cli_mount')
     monkeypatch.setattr('database.get_wake_count', lambda _id: 0)
@@ -57,11 +57,7 @@ def test_history_rows_carry_the_reason(grabs, monkeypatch):
     qm._move_item_to_queue = lambda *a, **k: seen.append((a[2], current_reason()))
     with mock.patch('routes.notifications.store_notification'):
         qm.move_to_wanted({'id': 7, 'title': 'Movie', 'type': 'movie'}, 'Adding')
-        qm.move_to_unreleased({'id': 7, 'title': 'Movie', 'type': 'movie'}, 'Wanted')
-    assert seen == [
-        ('Wanted', 'the release you picked failed: the mount could not download it'),
-        ('Unreleased', 'the release you picked failed: the mount could not download it; '
-                       'not released yet, so it waits for its release date')]
+    assert seen == [('Wanted', 'the release you picked failed: the mount could not download it')]
 
 
 def test_picking_a_marked_nzb_again_takes_the_mark_off(tmp_path, monkeypatch):
