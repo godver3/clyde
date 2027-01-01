@@ -334,6 +334,9 @@ class PlexTasks:
             if _verify_file_readable(actual_file_path):
                 logging.info(f"[ffprobe] Playability check passed for '{actual_file_path}'")
                 return True
+            from usenet import mount_cache_problem
+            if mount_cache_problem.hold_failed_check(torrent_id):
+                return False
 
             logging.warning(f"[ffprobe] Playability check FAILED for '{actual_file_path}' — rejecting and reverting item {item.get('id')} to Wanted")
             from utilities.local_library_scan import _reject_unplayable_source

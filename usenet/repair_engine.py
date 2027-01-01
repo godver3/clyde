@@ -1605,6 +1605,11 @@ def run_repair(triggered_by: str = 'scheduled', broken_entries=None) -> dict:
     One run at a time: the health-check tick, the repair task and the Repairs
     page can all start one.
     """
+    from usenet import mount_cache_problem
+    problem = mount_cache_problem.check()
+    if problem:
+        logger.warning(f'[Repair] {problem}: what looks broken may be fine. Nothing is repaired until it works')
+        return {'skipped': 'cache_problem'}
     if not _repair_lock.acquire(blocking=False):
         logger.info(f'[NZBRepair] Repair already in progress — skipping {triggered_by!r} trigger')
         return {'skipped': 'already_running'}

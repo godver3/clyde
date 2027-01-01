@@ -59,10 +59,16 @@ def _stream_item_copy(item: dict, queue_name: str) -> dict:
 
 
 def _add_waiting_note(item: dict) -> None:
-    """Say why an Adding item is sitting still (its NZB indexer refuses the download)."""
+    """Say why an Adding item is sitting still (its NZB indexer refuses the
+    download, or cli_mount can't write to its cache)."""
     try:
         from queues.adding_queue import cooldown_note
+        from usenet import mount_cache_problem
         note = cooldown_note(item.get('id'))
+        if not note and mount_cache_problem.current():
+            torrent_id = str(item.get('filled_by_torrent_id') or '')
+            if not torrent_id or torrent_id.startswith('nzb:'):
+                note = mount_cache_problem.current()
     except Exception:
         note = None
     if note:

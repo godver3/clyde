@@ -268,6 +268,12 @@ function setupTaskStream() {
                             pauseReasonTextElement.textContent = displayMessage;
                             pauseBannerElement.classList.remove('hidden');
                         }
+                    } else if (data.cache_problem) {
+                        if (Date.now() - pauseBannerDismissedAt > PAUSE_BANNER_DEBOUNCE_MS) {
+                            pauseReasonTextElement.textContent = `NZB downloads paused: ${data.cache_problem}. ` +
+                                'No release is marked broken for it, and downloads resume by themselves once it is fixed.';
+                            pauseBannerElement.classList.remove('hidden');
+                        }
                     } else {
                         pauseBannerElement.classList.add('hidden');
                     }

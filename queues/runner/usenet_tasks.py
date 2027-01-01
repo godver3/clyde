@@ -4,6 +4,7 @@ Methods of ProgramRunner (queues/run_program.py), kept here to keep that file ma
 """
 from datetime import datetime
 import logging
+import re
 from threading import Lock, Thread
 from time import time
 
@@ -15,6 +16,59 @@ from usenet.repair_window import (
 
 class UsenetTasks:
     _rolling_repair_scan_lock = Lock()
+
+    def _hold_for_mount_cache(self, adding_queue, item, torrent_id):
+        """Put a job that failed on cli_mount's broken cache back to waiting in Adding
+        with its release, to be submitted again once the cache works."""
+        import json
+        from database.database_writing import update_media_item
+        from database.state_history import state_change_reason
+        from usenet import mount_cache_problem
+        from usenet.repair_engine import _delete_from_provider
+
+        item_id = item['id']
+        job_id = torrent_id[4:]
+        problem = mount_cache_problem.current()
+        results = item.get('scrape_results') or []
+        if isinstance(results, str):
+            try:
+                results = json.loads(results)
+            except ValueError:
+                results = []
+        url = item.get('filled_by_magnet') or ''
+        if url and not any((r.get('nzb_url') or r.get('magnet')) == url for r in results):
+            # Picked by hand: the item has no search results of its own.
+            title = item.get('original_scraped_torrent_title') or item.get('filled_by_file') or item.get('title') or ''
+            named = re.search(r' - \((.+)\)$', title)  # "Title (Year) - 1080p - (Release.Name)"
+            title = named.group(1) if named else title
+            results = [{'title': title, 'original_title': title, 'nzb_url': url, 'protocol': 'nzb'}] + results
+
+        try:
+            from database import get_db_connection
+            conn = get_db_connection()
+            try:
+                in_use = conn.execute(
+                    "SELECT COUNT(*) FROM media_items WHERE filled_by_torrent_id = ? "
+                    "AND state IN ('Collected','Upgrading','Checking') AND id != ?", (torrent_id, item_id)).fetchone()[0]
+            finally:
+                conn.close()
+            if not in_use:
+                _delete_from_provider(job_id, item.get('filled_by_file') or '')
+        except Exception as e:
+            logging.debug(f'[NZB] Could not remove failed job {job_id}: {e}')
+
+        cleared = dict.fromkeys(('filled_by_torrent_id', 'filled_by_file', 'filled_by_title', 'filled_by_magnet'))
+        if results:
+            logging.warning(f'[NZB] {torrent_id} failed, but {problem}; keeping its release and waiting in Adding')
+            update_media_item(item_id, scrape_results=json.dumps(results), **cleared)
+            item.update(cleared, scrape_results=results)
+        else:
+            # An uploaded NZB file: there is no link to fetch it from again.
+            logging.warning(f'[NZB] {torrent_id} failed, but {problem}; moving the item to Wanted')
+            with state_change_reason(f'{problem}; the release is not marked broken, pick it again once that is fixed'):
+                self.queue_manager.move_to_wanted(item, 'Adding')
+        adding_queue._nzb_submitted_ids.discard(item_id)
+        adding_queue._nzb_downloading_job_ids.discard(job_id)
 
     def _retry_inconclusive_nzb_job(
         self,
@@ -128,6 +182,8 @@ class UsenetTasks:
 
             if not self.queue_manager:
                 return
+            from usenet import mount_cache_problem
+            mount_cache_problem.watch()
             adding_queue = self.queue_manager.queues.get('Adding')
             if not adding_queue:
                 return
@@ -520,6 +576,11 @@ class UsenetTasks:
                     if progress is None:
                         logging.debug(f'[NZB] {torrent_id} still queued/unknown — waiting')
                         continue
+                    elif progress in (-1, -2) and mount_cache_problem.check():
+                        # Its download failed because cli_mount can't write to its
+                        # cache: that says nothing about the release.
+                        self._hold_for_mount_cache(adding_queue, item, torrent_id)
+                        continue
                     elif progress == -2:
                         # Ghost job — never existed in cli_mount or already purged.
                         # Move primary item AND all siblings to Wanted (not retry in Adding)
@@ -741,6 +802,8 @@ class UsenetTasks:
                                 _idle_hours = (datetime.now() - _last_provider_progress).total_seconds() / 3600.0
                                 if _idle_hours <= _download_timeout_hours:
                                     _timed_out_dl = False
+                        if _timed_out_dl and mount_cache_problem.current():
+                            _timed_out_dl = False  # nothing can finish until the disk is fixed
                         if _timed_out_dl and _is_builtin:
                             # The built-in engine owns its jobs: it fails them with proof
                             # (status 'failed', non-retryable), retries inconclusive ones and

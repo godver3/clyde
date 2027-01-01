@@ -436,6 +436,7 @@ _task_stream_build_lock = threading.Lock()
 def _build_task_stream_payload():
     """Build the JSON string the task stream sends: running state, pause info,
     the visible running tasks and the scheduled (>= 150 s interval) jobs."""
+    from usenet import mount_cache_problem
     program_runner = get_program_runner()
     # Safely get timezone with proper None checks
     if program_runner and hasattr(program_runner, 'scheduler') and program_runner.scheduler:
@@ -536,6 +537,7 @@ def _build_task_stream_payload():
         'tasks': tasks_info,
         'paused': is_paused,
         'pause_info': pause_info_to_send,
+        'cache_problem': mount_cache_problem.current(),
         'running_tasks_list': ui_visible_running_tasks_list  # Use the filtered list
     }, default=str)
 

@@ -253,6 +253,7 @@ function _rpSummaryText(summary) {
     for (const [protocol, s] of Object.entries(summary || {})) {
         if (!s) continue;
         if (s.skipped === 'already_running') { busy = true; continue; }
+        if (s.skipped === 'cache_problem') return "Nothing repaired: cli_mount can't write to its cache, so good files can look broken.";
         const bits = [];
         if (s.sent_to_wanted) bits.push(`${s.sent_to_wanted} sent to Wanted`);
         if (s.reinserted) bits.push(`${s.reinserted} re-added`);

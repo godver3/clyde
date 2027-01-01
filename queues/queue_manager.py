@@ -10,6 +10,7 @@ import time
 from database.database_writing import update_media_item_state, add_media_item
 from database.database_reading import get_media_item_by_id
 from database.core import get_db_connection
+from database.state_history import current_reason, state_change_reason
 from database.collected_items import add_to_collected_notifications
 from routes.notifications import send_queue_pause_notification, send_queue_resume_notification
 
@@ -495,10 +496,13 @@ class QueueManager:
         wake_count = get_wake_count(item['id'])
         logging.debug(f"Wake count before moving to Wanted: {wake_count}")
 
-        updated_item = self._move_item_to_queue(item, from_queue, "Wanted", "Wanted", new_version=new_version,
-                                                filled_by_title=None, filled_by_magnet=None,
-                                                filled_by_torrent_id=None, filled_by_file=None,
-                                                debrid_folder_name=None)
+        from queues import failed_pick
+        why = failed_pick.report(item, item_identifier) if from_queue in ('Adding', 'Checking') else None
+        with state_change_reason(why or current_reason()):
+            updated_item = self._move_item_to_queue(item, from_queue, "Wanted", "Wanted", new_version=new_version,
+                                                    filled_by_title=None, filled_by_magnet=None,
+                                                    filled_by_torrent_id=None, filled_by_file=None,
+                                                    debrid_folder_name=None)
         
         if updated_item:
             # No additional processing needed for Wanted queue itself
@@ -765,7 +769,11 @@ class QueueManager:
             logging.warning(f"⛔ BLOCKED: Attempted to move {'ghostlisted' if is_ghostlisted else 'blacklisted'} item {item_identifier} to Unreleased from {from_queue} - operation blocked")
             return  # Block the move to Unreleased
 
-        self._move_item_to_queue(item, from_queue, "Unreleased", "Unreleased")
+        from queues import failed_pick
+        failed = failed_pick.reason(item.get('id'))
+        with state_change_reason(f"{failed}; not released yet, so it waits for its release date"
+                                 if failed else current_reason()):
+            self._move_item_to_queue(item, from_queue, "Unreleased", "Unreleased")
 
     @logs_for_item
     def move_to_blacklisted(self, item: Dict[str, Any], from_queue: str):

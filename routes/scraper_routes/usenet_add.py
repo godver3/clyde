@@ -7,6 +7,15 @@ from utilities.local_library_scan import extract_resolution_from_filename
 import json
 from ._common import _record_manual_grab
 
+def _cache_problem_response():
+    """The error for a pick made while cli_mount can't write to its cache, or None."""
+    from usenet import mount_cache_problem
+    problem = mount_cache_problem.check()
+    if not problem:
+        return None
+    return jsonify({'error': f'{problem}. NZB downloads are paused until that is fixed; '
+                             f'this release was not added or marked broken.'}), 503
+
 def _get_content_source_display_name(content_source_id):
     """Resolve content source ID to its display_name from settings config."""
     if not content_source_id:
@@ -351,6 +360,9 @@ def _add_nzb_pack_to_usenet(episode_nzb_urls, fallback_nzb_urls, title, year, me
     client = get_usenet_client()
     if not client.is_enabled():
         return jsonify({'error': f'Usenet provider ({_usenet_pname()}) is not enabled.'}), 503
+    _paused = _cache_problem_response()
+    if _paused:
+        return _paused
 
     # Resolve metadata once
     imdb_id = None
@@ -595,13 +607,16 @@ def _add_nzb_to_usenet(nzb_url, title, year, media_type, season, episode, versio
 
     if not client.is_enabled():
         return jsonify({'error': f'Usenet provider ({_usenet_pname()}) is not enabled. Configure it in Required Settings.'}), 503
+    _paused = _cache_problem_response()
+    if _paused:
+        return _paused
 
     if not nzb_url and not nzb_content:
         return jsonify({'error': 'No NZB URL provided'}), 400
 
     # Pre-fetch NZB XML to check not-wanted list before submitting
     from routes.api_tracker import api as _nzb_api
-    from database.not_wanted_magnets import is_nzb_segment_not_wanted as _is_not_wanted
+    from database.not_wanted_magnets import allow_nzb_again, is_nzb_segment_not_wanted as _is_not_wanted
     _nzb_xml = nzb_content or None
     if _nzb_xml is None:
         try:
@@ -612,8 +627,9 @@ def _add_nzb_to_usenet(nzb_url, title, year, media_type, season, episode, versio
             pass
 
     if _nzb_xml and _is_not_wanted(_nzb_xml):
-        logging.info(f'[NZB] Skipping {title!r} — segment ID in not-wanted list (previously broken)')
-        return jsonify({'error': f'This NZB is known broken and has been blacklisted: {title}'}), 400
+        # Only the user's own pick gets here, and the mark can be wrong: try it again.
+        logging.info(f'[NZB] {title!r} failed before and was marked broken; trying it again because it was picked by hand')
+        allow_nzb_again(_nzb_xml, nzb_url or '')
 
     logging.info(f'[NZB] Submitting to {_usenet_pname()}: {title} ({year})')
 
@@ -655,7 +671,7 @@ def _add_nzb_to_usenet(nzb_url, title, year, media_type, season, episode, versio
                                 tags=selected_tags, tags_exclusive=False)
 
     if not job_id:
-        return jsonify({'error': f'Failed to submit NZB to {_usenet_pname()}'}), 500
+        return _cache_problem_response() or (jsonify({'error': f'Failed to submit NZB to {_usenet_pname()}'}), 500)
 
     logging.info(f'[NZB] Submitted successfully, job_id={job_id}')
 

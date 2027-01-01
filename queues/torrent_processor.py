@@ -1038,6 +1038,10 @@ class TorrentProcessor:
             logging.debug('[NZB] Usenet provider not enabled, skipping NZB result')
             return None
 
+        from usenet import mount_cache_problem
+        if mount_cache_problem.current():
+            return NZB_DEFERRED_INDEXER_COOLDOWN  # keep it for when cli_mount's cache works again
+
         nzb_url = result.get('nzb_url') or result.get('magnet') or ''
         title = result.get('title', '')
         item_identifier = item.get('title', 'Unknown') if item else 'Unknown'
@@ -1586,6 +1590,8 @@ class TorrentProcessor:
                 return NZB_DEFERRED_INDEXER_COOLDOWN
 
         if not job_id:
+            if mount_cache_problem.check():
+                return NZB_DEFERRED_INDEXER_COOLDOWN
             logging.warning(f'[{item_identifier}] cli_mount rejected NZB: {title}')
             return None
 
@@ -1593,6 +1599,9 @@ class TorrentProcessor:
         time.sleep(1)
         status = client.get_job_status(job_id)
         if status and status.get('state') == 'failed':
+            if mount_cache_problem.check():
+                client.remove_nzb(job_id)
+                return NZB_DEFERRED_INDEXER_COOLDOWN
             logging.warning(f'[{item_identifier}] cli_mount failed NZB immediately after submission: {title} (job_id={job_id})')
             return None
 

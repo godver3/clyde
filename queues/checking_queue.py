@@ -1727,6 +1727,12 @@ class CheckingQueue:
             from utilities.acquisition_health import provider_available, usenet_available
             backend_ok = (usenet_available() if str(torrent_id).startswith('nzb:')
                           else provider_available(self._provider_for_torrent(torrent_id)))
+            from usenet import mount_cache_problem
+            if mount_cache_problem.is_held(torrent_id):
+                backend_ok = False  # failed its playability check because of cli_mount's cache
+            if not backend_ok and mount_cache_problem.current() and torrent_id in self._finished_at:
+                # A full Checking period again once the disk works
+                self._finished_at[torrent_id] = current_time
             if not backend_ok:
                 # Connectivity is not a missing/stalled torrent. Keep the job,
                 # strikes and request intact, and do not age its progress timer

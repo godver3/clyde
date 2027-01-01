@@ -1287,6 +1287,11 @@ def run_repair(triggered_by: str = 'scheduled') -> dict:
       file's item back to Wanted if it breaks again within REINSERT_ONCE_DAYS
     - Other reasons → replace_entry (send the broken file's item back to Wanted)
     """
+    from usenet import mount_cache_problem
+    problem = mount_cache_problem.check()
+    if problem:
+        logger.warning(f'[Repair] {problem}: what looks broken may be fine. Nothing is repaired until it works')
+        return {'skipped': 'cache_problem'}
     if not _repair_lock.acquire(blocking=False):
         logger.info('[DebridRepair] Repair already in progress — skipping')
         return {'skipped': 'already_running'}

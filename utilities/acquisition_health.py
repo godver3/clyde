@@ -43,6 +43,9 @@ def provider_available(provider):
 
 
 def usenet_available():
+    from usenet import mount_cache_problem
+    if mount_cache_problem.current():
+        return False  # every download would fail until the disk is fixed
     with _lock:
         return _availability.get('usenet', True)
 

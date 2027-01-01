@@ -1556,7 +1556,13 @@ def _reject_unplayable_source(item: Dict[str, Any], is_nzb: bool) -> None:
         logging.warning(f"[ffprobe] Failed to enable single scraper fallback: {e}")
 
     try:
-        update_media_item_state(item.get('id'), 'Wanted')
+        from database.scraper_grabs import mark_current_grab
+        from database.state_history import state_change_reason
+        from queues import failed_pick
+        mark_current_grab(item.get('id'), 'failed', 'ffprobe playability check failed',
+                          only_trigger='manual')
+        with state_change_reason(failed_pick.reason(item.get('id')) or 'the file failed its playability check'):
+            update_media_item_state(item.get('id'), 'Wanted')
     except Exception as e:
         logging.error(f"[ffprobe] Failed to revert item {item.get('id')} to Wanted after failed playability check: {e}")
 
@@ -2093,9 +2099,12 @@ def check_local_file_for_item(item: Dict[str, Any], is_webhook: bool = False, ex
             _probe_key = 'ffprobe_all_nzbs' if _is_nzb_for_probe else 'ffprobe_all_debrid_additions'
             if get_setting(_probe_section, _probe_key, False):
                 logging.info(f"[ffprobe] Running playability check ({_probe_key}) on '{source_file}'")
+                from usenet import mount_cache_problem
                 from usenet.repair_engine import _verify_file_readable
                 if _verify_file_readable(source_file):
                     logging.info(f"[ffprobe] Playability check passed for '{source_file}'")
+                elif mount_cache_problem.hold_failed_check(_torrent_id_for_probe):
+                    return False
                 else:
                     logging.warning(f"[ffprobe] Playability check FAILED for '{source_file}' — rejecting and reverting to Wanted")
                     _reject_unplayable_source(item, _is_nzb_for_probe)

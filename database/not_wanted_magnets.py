@@ -102,6 +102,22 @@ def _add_to_set(path, value, create_if_missing=False):
         return True
 
 
+def _remove_from_set(path, value):
+    """Remove one entry under the lock. Returns False if it wasn't there."""
+    with _store_lock:
+        raw, _ = _cached_set(path)
+        if not value or value not in raw:
+            return False
+        _write_pickled_set(path, raw - {value})
+        return True
+
+
+def allow_nzb_again(nzb_xml: str, url: str = '') -> None:
+    """Take an NZB off the not-wanted lists: the user picked it by hand."""
+    _remove_from_set(NOT_WANTED_NZB_SEGMENTS_FILE, extract_nzb_segment_id(nzb_xml))
+    _remove_from_set(NOT_WANTED_NZB_GUIDS_FILE, extract_nzb_guid(url))
+
+
 def extract_nzb_segment_id(nzb_xml: str) -> str:
     """Extract the first segment Message-ID from NZB XML — identical across all indexers."""
     try:
