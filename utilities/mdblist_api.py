@@ -535,11 +535,11 @@ def get_mdblist_username(api_key=None):
         data = response.json()
         return data.get('username') or data.get('name')
     except Exception as e:
-        logging.error(f"MDBList get username error: {_hide_keys(e)}")
+        logging.error(f"MDBList get username error: {hide_keys(e)}")
         return None
 
 
-def _hide_keys(error):
+def hide_keys(error):
     """The error's text without API keys: request errors quote the whole URL."""
     return re.sub(r'(apikey=)[^&\s]+', r'\1REDACTED', str(error))
 
@@ -586,8 +586,8 @@ def get_user_lists():
         try:
             result['lists'] += _fetch_user_lists(api_key)
         except (requests.exceptions.RequestException, ValueError) as e:
-            logging.error(f"MDBList user lists error (account {number}): {_hide_keys(e)}")
-            result['error'] = f'Failed to fetch user lists: {_hide_keys(e)}'
+            logging.error(f"MDBList user lists error (account {number}): {hide_keys(e)}")
+            result['error'] = f'Failed to fetch user lists: {hide_keys(e)}'
     return result
 
 
@@ -653,8 +653,8 @@ def fetch_custom_list_items(list_id, limit=100, username=None, slug=None):
         return result
 
     except requests.exceptions.RequestException as e:
-        logging.error(f"MDBList custom list error for {list_id}: {_hide_keys(e)}")
-        return {'error': f'Failed to fetch list: {_hide_keys(e)}', 'items': []}
+        logging.error(f"MDBList custom list error for {list_id}: {hide_keys(e)}")
+        return {'error': f'Failed to fetch list: {hide_keys(e)}', 'items': []}
 
 
 def test_api_connection():

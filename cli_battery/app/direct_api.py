@@ -1373,61 +1373,25 @@ class DirectAPI:
         Returns:
             IMDb ID if found, None otherwise
         """
+        import requests
+        from utilities.mdblist_api import get_mdblist_api_key, hide_keys
+        # The type is part of the address: a movie and a show can share a TMDB ID
+        kind = 'movie' if media_type == 'movie' else ('show' if media_type else 'any')
         try:
-            import requests
-            from utilities.mdblist_api import get_mdblist_api_key, MDBLIST_API_BASE
-
-            api_key = get_mdblist_api_key()
-
-            # MDBList API endpoint for TMDB lookup
-            # Include media type to avoid collisions when the same TMDB ID exists for both a movie and a show
-            type_param = ''
-            if media_type in ('movie',):
-                type_param = '&type=movie'
-            elif media_type in ('show', 'tv'):
-                type_param = '&type=show'
-            url = f"{MDBLIST_API_BASE}/?apikey={api_key}&tm={tmdb_id}{type_param}"
-
-            logger.debug(f"MDBList API call: {url.replace(api_key, 'REDACTED')}")
-            resp = requests.get(url, timeout=10)
-            logger.debug(f"MDBList API response status: {resp.status_code}")
-
+            resp = requests.get(f'https://api.mdblist.com/tmdb/{kind}/{tmdb_id}/',
+                                params={'apikey': get_mdblist_api_key()}, timeout=10)
             if resp.status_code == 200:
-                data = resp.json()
-
-                # MDBList API returns single item or list
-                if isinstance(data, dict):
-                    imdb_id = data.get('imdb_id') or data.get('imdbid')
-                    if imdb_id and imdb_id.startswith('tt'):
-                        return imdb_id
-                elif isinstance(data, list) and len(data) > 0:
-                    # Use first result if it matches media_type
-                    for item in data:
-                        item_type = item.get('mediatype', '').lower()
-                        # Match media_type if specified
-                        if media_type:
-                            if (media_type in ('tv', 'show') and item_type in ('show', 'tv')) or \
-                               (media_type == 'movie' and item_type == 'movie'):
-                                imdb_id = item.get('imdb_id') or item.get('imdbid')
-                                if imdb_id and imdb_id.startswith('tt'):
-                                    return imdb_id
-                        else:
-                            # No media_type filter, use first result
-                            imdb_id = item.get('imdb_id') or item.get('imdbid')
-                            if imdb_id and imdb_id.startswith('tt'):
-                                return imdb_id
-            elif resp.status_code == 401:
-                logger.warning(f"MDBList API: Invalid API key")
+                imdb_id = (resp.json() or {}).get('imdb_id')
+                return imdb_id if str(imdb_id or '').startswith('tt') else None
+            if resp.status_code == 401:
+                logger.warning("MDBList API: Invalid API key")
             elif resp.status_code == 429:
-                logger.warning(f"MDBList API: Rate limit exceeded")
+                logger.warning("MDBList API: Rate limit exceeded")
             else:
-                logger.warning(f"MDBList API: HTTP {resp.status_code}")
-
-            return None
-
+                logger.warning(f"MDBList API: HTTP {resp.status_code} for TMDB {kind} {tmdb_id}")
         except Exception as e:
-            logger.error(f"MDBList TMDB lookup error: {e}")
-            return None
+            logger.error(f"MDBList TMDB lookup error: {hide_keys(e)}")
+        return None
 
     @staticmethod
     def tmdb_to_imdb(tmdb_id: str, media_type: str = None,
