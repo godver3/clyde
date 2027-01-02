@@ -24,8 +24,8 @@ import threading as _threading
 import time
 
 from utilities.repair import (
-    added_by_clyde, log_once, logged_recently, note_waiting_given_up, only_clydes, rows_waiting_on,
-    send_broken_to_wanted,
+    added_by_clyde, log_once, logged_recently, note_waiting_given_up, only_clydes, plays_from_folder,
+    rows_waiting_on, send_broken_to_wanted,
 )
 
 # A torrent is re-added to the debrid once; if it breaks again within this many
@@ -311,6 +311,40 @@ def _find_db_items_by_entry_name(entry_name: str, info_hash: str = ''):
         return []
 
 
+def _rows_in_folder(conn, entry_name: str) -> list:
+    """Live torrent rows whose file is in this folder on the mount, by its path."""
+    name = _strip_media_ext((entry_name or '').strip())
+    if not name:
+        return []
+    pattern = '%/' + name.replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_') + '%'
+    rows = conn.execute(
+        f"SELECT * FROM media_items WHERE state IN {_LIVE_STATES!r} "
+        "AND (original_path_for_symlink LIKE ? ESCAPE '\\' OR location_on_disk LIKE ? ESCAPE '\\')",
+        (pattern, pattern),
+    ).fetchall()
+    return [r for r in map(dict, rows) if plays_from_folder(r, name)]
+
+
+def library_rows(entry_name: str, info_hash: str = ''):
+    """_find_db_items_by_entry_name plus the rows whose file is in the entry's folder
+    on the mount. Those are sure, so they also settle an AMBIGUOUS match."""
+    found = _find_db_items_by_entry_name(entry_name, info_hash)
+    try:
+        from database.core import get_db_connection
+        conn = get_db_connection()
+        try:
+            in_folder = _rows_in_folder(conn, entry_name)
+        finally:
+            conn.close()
+    except Exception as e:
+        logger.debug(f'[DebridRepair] folder lookup failed for {entry_name!r}: {e}')
+        return found
+    if found is AMBIGUOUS:
+        return in_folder or AMBIGUOUS
+    have = {r.get('id') for r in found or []}
+    return list(found or []) + [r for r in in_folder if r.get('id') not in have]
+
+
 # ---------------------------------------------------------------------------
 # cli_mount delete (torrent entries use DELETE /api/browse/torrents/{hash})
 # ---------------------------------------------------------------------------
@@ -447,7 +481,7 @@ def _is_orphan_entry(db_item: dict, info_hash: str) -> bool:
 
 def _not_clydes(entry_name: str, info_hash: str, broken_files) -> dict:
     """A broken torrent Clyde never added (another app on the same account): list it, touch nothing."""
-    if added_by_clyde(info_hash, 'debrid', {'broken_files': broken_files or []}):
+    if added_by_clyde(info_hash, 'debrid', {'entry_name': entry_name, 'broken_files': broken_files or []}):
         return None
     logger.info(f'[DebridRepair] {entry_name!r} was not added by Clyde — leaving it alone')
     log_once(broken_id=f'debrid:{info_hash}' if info_hash else entry_name, outcome='not_clyde',
@@ -481,7 +515,7 @@ def reinsert_entry(entry_name: str, info_hash: str, force: bool = False, broken_
     try:
         from database.nzb_repair_activity import log_repair_activity
 
-        db_items = _find_db_items_by_entry_name(entry_name, info_hash)
+        db_items = library_rows(entry_name, info_hash)
         if db_items is AMBIGUOUS:
             logger.warning(f'[DebridRepair] reinsert_entry {entry_name!r}: ambiguous multi-version match, skipping without deleting')
             log_once(
@@ -525,6 +559,12 @@ def reinsert_entry(entry_name: str, info_hash: str, force: bool = False, broken_
                      broken_nzb_title=entry_name, triggered_by='debrid_repair')
             return {'outcome': 'not_found', 'message': f'No library item uses {entry_name!r}; left on the mount'}
 
+        # Only the broken files' rows are read, not every episode of a pack.
+        names = [b.get('file_name') or b.get('name') or '' for b in broken_files or [] if isinstance(b, dict)]
+        broken_rows = [r for r in db_items if any(n and plays_from_folder(r, entry_name, n) for n in names)]
+        if broken_rows and all(_playing_another_torrent([r], info_hash) for r in broken_rows):
+            logger.info(f'[DebridRepair] {entry_name!r}: {_STILL_PLAYS["message"]}')
+            return dict(_STILL_PLAYS)
         db_item = next((i for i in db_items if not _is_orphan_entry(i, info_hash)), {})
         return _readd_torrent(entry_name, info_hash, db_item)
     except Exception as e:
@@ -728,7 +768,7 @@ def _magnet_allows(magnet, info_hash) -> bool:
     return info_hash.lower() in magnet.lower()
 
 
-def select_broken_db_items(db_items, broken_files, info_hash='', fetch_by_id=None):
+def select_broken_db_items(db_items, broken_files, info_hash='', fetch_by_id=None, entry_name=''):
     """Narrow a torrent's DB rows to the files cli_mount flagged.
 
     Returns (items, status) where status is 'ok', 'partial', or 'unresolved'.
@@ -736,6 +776,8 @@ def select_broken_db_items(db_items, broken_files, info_hash='', fetch_by_id=Non
     could not be identified — callers must not guess and must not delete it.
     'partial' means some flagged files matched and some did not; repair the
     matches, but keep the torrent.
+    With entry_name, rows whose path is the broken file in that folder on the mount
+    match whatever hash they were filled by.
     """
     db_items = [i for i in (db_items or []) if isinstance(i, dict)]
     broken_files = [b for b in (broken_files or []) if isinstance(b, dict)]
@@ -775,6 +817,12 @@ def select_broken_db_items(db_items, broken_files, info_hash='', fetch_by_id=Non
                 item = None
         if item is None:
             file_name = broken.get('file_name') or broken.get('filename') or broken.get('name') or ''
+            on_path = [r for r in db_items if file_name and entry_name
+                       and plays_from_folder(r, entry_name, file_name)]
+            if on_path:
+                for row in on_path:
+                    _add(row)
+                continue
             episode_key = _episode_from_text(file_name)
             matches = []
             if episode_key:
@@ -859,12 +907,16 @@ def _torrent_sibling_count(info_hash: str, entry_name: str, exclude_ids) -> int:
         conn = get_db_connection()
         try:
             live = count_torrent_siblings(conn, info_hash, entry_name, exclude_ids)
+            if not live:
+                # Rows filled by another torrent of the same name play from this folder too.
+                excluded = {_as_int(i) for i in exclude_ids or []}
+                live = len([r for r in _rows_in_folder(conn, entry_name) if r.get('id') not in excluded])
         finally:
             conn.close()
         # Items already sent back to Wanted off this torrent still play their old
         # file from it until their replacement is collected.
         exclude = {_as_int(i) for i in exclude_ids or []}
-        waiting = [i for i in rows_waiting_on(info_hash) if i not in exclude]
+        waiting = [i for i in rows_waiting_on(info_hash, folder=entry_name) if i not in exclude]
         return live + len(waiting)
     except Exception as e:
         # Fail closed. A lookup error must not be treated as "no siblings".
@@ -915,6 +967,34 @@ def _delete_torrent_if_unshared(info_hash: str, entry_name: str, exclude_ids, fo
 _unused_reported = set()
 
 
+def _still_plays(row: dict) -> bool:
+    """Read the row's file. Anything but a clear failure counts as playing, and so
+    does a missing file while the mount itself isn't there."""
+    path = row.get('location_on_disk') or row.get('original_path_for_symlink') or ''
+    if not path:
+        return True
+    if not os.path.exists(path):
+        try:
+            source = os.readlink(path) if os.path.islink(path) else row.get('original_path_for_symlink') or path
+            return not os.listdir(os.path.dirname(os.path.dirname(source)))
+        except OSError:
+            return True
+    from usenet.repair_engine import _verify_file_readable
+    return _verify_file_readable(path)
+
+
+def _playing_another_torrent(rows, info_hash: str) -> set:
+    """Ids of the rows filled by another torrent of the same name whose file still
+    plays. The mount keeps one folder and one broken record per name, so the record
+    may be from before that torrent took the folder over."""
+    return {r.get('id') for r in rows
+            if not _magnet_allows(r.get('filled_by_magnet'), info_hash) and _still_plays(r)}
+
+
+_STILL_PLAYS = {'outcome': 'still_plays', 'torrent_deleted': False,
+                'message': 'Another torrent of the same name is used here and its file still reads; left alone'}
+
+
 def _basename(path) -> str:
     return str(path or '').replace('\\', '/').rsplit('/', 1)[-1].strip().lower()
 
@@ -937,7 +1017,7 @@ def _file_played_anywhere(conn, base: str, info_hash: str) -> bool:
     ).fetchone() is not None
 
 
-def split_unused_broken_files(conn, info_hash: str, broken_files):
+def split_unused_broken_files(conn, info_hash: str, broken_files, entry_name: str = ''):
     """Split a torrent's flagged files into (unused, rest).
 
     unused: no live row of this torrent plays the file, and no live row
@@ -972,6 +1052,10 @@ def split_unused_broken_files(conn, info_hash: str, broken_files):
         for v in names:
             if v:
                 played.add(_basename(v))
+    if entry_name:
+        # Rows filled by another torrent of the same name play from this folder too.
+        for r in _rows_in_folder(conn, entry_name):
+            played.update(_basename(r.get(k)) for k in ('filled_by_file', 'original_path_for_symlink') if r.get(k))
     unused, rest = [], []
     for b in broken_files:
         base = _basename(b.get('file_name') or b.get('filename') or b.get('name'))
@@ -1015,7 +1099,7 @@ def _handle_unused_files(entry_name: str, info_hash: str, job_id: str, broken_fi
         from database.core import get_db_connection
         conn = get_db_connection()
         try:
-            unused, rest = split_unused_broken_files(conn, info_hash, broken_files)
+            unused, rest = split_unused_broken_files(conn, info_hash, broken_files, entry_name)
             live_id = None
             if unused:
                 row = conn.execute(
@@ -1078,10 +1162,10 @@ def replace_entry(entry_name: str, info_hash: str, broken_files=None, job_id: st
         # cleanup removes them. Touching the torrent now would delete what still
         # plays until then.
         def _waiting(name=''):
-            if not rows_waiting_on(info_hash, name):
+            if not rows_waiting_on(info_hash, name, entry_name):
                 return False
             note_waiting_given_up(info_hash, name, broken_id=f'debrid:{info_hash}', broken_title=entry_name,
-                                  triggered_by='debrid_repair')
+                                  triggered_by='debrid_repair', folder=entry_name)
             return True
 
         if broken_files:
@@ -1099,7 +1183,7 @@ def replace_entry(entry_name: str, info_hash: str, broken_files=None, job_id: st
             if done:
                 return done
 
-        db_items = _find_db_items_by_entry_name(entry_name, info_hash)
+        db_items = library_rows(entry_name, info_hash)
         def _registered_rows_play_this():
             # The mount still links a copy (e.g. "Name (2)") to items that have
             # since been collected from another torrent: that copy is a leftover.
@@ -1130,11 +1214,12 @@ def replace_entry(entry_name: str, info_hash: str, broken_files=None, job_id: st
             db_items = []
 
         if whole_torrent:
-            targets = [r for r in db_items if _magnet_allows(r.get('filled_by_magnet'), info_hash)]
+            targets = [r for r in db_items if _magnet_allows(r.get('filled_by_magnet'), info_hash)
+                       or plays_from_folder(r, entry_name)]
             status = 'ok' if targets else 'unresolved'
         else:
             targets, status = select_broken_db_items(
-                db_items, broken_files or [], info_hash, fetch_by_id=_fetch_media_item,
+                db_items, broken_files or [], info_hash, fetch_by_id=_fetch_media_item, entry_name=entry_name,
             )
         if status == 'unresolved':
             logger.warning(
@@ -1160,6 +1245,12 @@ def replace_entry(entry_name: str, info_hash: str, broken_files=None, job_id: st
             and _basename(r.get('filled_by_file')) in picked
             and _magnet_allows(r.get('filled_by_magnet'), info_hash)
         ]
+        playing = _playing_another_torrent(targets, info_hash)
+        if playing:
+            targets = [t for t in targets if t.get('id') not in playing]
+            if not targets:
+                logger.info(f'[DebridRepair] {entry_name!r}: {_STILL_PLAYS["message"]}')
+                return dict(_STILL_PLAYS)
         live = [i for i in targets if i.get('state') in _LIVE_STATES]
         keep_torrent = status == 'partial'
 
@@ -1300,6 +1391,7 @@ def run_repair(triggered_by: str = 'scheduled') -> dict:
             'unused_files': 0,
             'not_found': 0,
             'not_clyde': 0,
+            'still_plays': 0,
             'orphan_removed': 0,
             'skipped_junk_source': 0,
             'ambiguous': 0,

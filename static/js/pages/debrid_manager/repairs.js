@@ -153,6 +153,7 @@ const _RP_RESULT_TEXT = {
     ambiguous: 'Could not tell which item plays this; left alone',
     kept_shared: 'Left alone: other episodes still use this torrent',
     skipped_junk_source: 'Junk file (sample or wrong size); not repaired',
+    still_plays: 'The file still plays; left alone',
     not_clyde: "Not added by Clyde (another app uses it); left alone",
 };
 

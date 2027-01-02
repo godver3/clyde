@@ -49,9 +49,9 @@ class _DB:
         conn = sqlite3.connect(self.path)
         conn.execute("CREATE TABLE media_items (id INTEGER PRIMARY KEY, state TEXT, season_number INT, "
                      "episode_number INT, filled_by_magnet TEXT, filled_by_file TEXT, original_filename TEXT, "
-                     "original_path_for_symlink TEXT, filled_by_torrent_id TEXT)")
-        conn.executemany("INSERT INTO media_items VALUES (?,?,?,?,?,?,?,?,?)",
-                         [tuple(r) + (None,) * (9 - len(r)) for r in rows])
+                     "original_path_for_symlink TEXT, filled_by_torrent_id TEXT, location_on_disk TEXT)")
+        conn.executemany("INSERT INTO media_items VALUES (?,?,?,?,?,?,?,?,?,?)",
+                         [tuple(r) + (None,) * (10 - len(r)) for r in rows])
         conn.commit()
         conn.close()
 
@@ -103,7 +103,6 @@ class TestSplitUnused(unittest.TestCase):
         self.addCleanup(os.remove, db.path)
         conn = db.connect()
         self.addCleanup(conn.close)
-        conn.execute("ALTER TABLE media_items ADD COLUMN location_on_disk TEXT")
         conn.execute("UPDATE media_items SET location_on_disk = ?", (link,))
         unused, rest = eng.split_unused_broken_files(conn, HASH, _broken(S22E01))
         self.assertEqual((unused, len(rest)), ([], 1))

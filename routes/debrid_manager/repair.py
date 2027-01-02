@@ -72,7 +72,7 @@ def _only_unused_files(protocol, entry):
         from usenet.debrid_repair_engine import split_unused_broken_files
         conn = get_db_connection()
         try:
-            unused, rest = split_unused_broken_files(conn, info_hash, files)
+            unused, rest = split_unused_broken_files(conn, info_hash, files, entry.get('entry_name') or '')
         finally:
             conn.close()
         return bool(unused) and not rest
@@ -107,11 +107,11 @@ def _only_junk(protocol, entry):
                 rows = [single] if single else []
         else:
             from usenet.debrid_repair_engine import (
-                _fetch_media_item, _find_db_items_by_entry_name, select_broken_db_items, AMBIGUOUS,
+                _fetch_media_item, library_rows, select_broken_db_items, AMBIGUOUS,
             )
-            found = _find_db_items_by_entry_name(entry.get('entry_name') or '', info_hash)
+            found = library_rows(entry.get('entry_name') or '', info_hash)
             rows, status = ([], 'unresolved') if found is AMBIGUOUS or not found else select_broken_db_items(
-                found, files, info_hash, fetch_by_id=_fetch_media_item)
+                found, files, info_hash, fetch_by_id=_fetch_media_item, entry_name=entry.get('entry_name') or '')
             if status == 'unresolved':
                 rows = []
         return bool(rows) and all(_junk_nzb_source_reason(r, r.get('location_on_disk') or '') for r in rows)
@@ -338,7 +338,7 @@ def _delete_unused(protocol, entry_name, info_hash):
     debrid, the account). Re-checked here, never trusted from the page."""
     from utilities.repair import added_by_clyde
     from database.nzb_repair_activity import log_repair_activity
-    if not info_hash or not added_by_clyde(info_hash, protocol):
+    if not info_hash or not added_by_clyde(info_hash, protocol, {'entry_name': entry_name}):
         return False, 'not one of Clyde\'s releases'
     if _in_library(protocol, info_hash, entry_name):
         return False, 'a library item still uses it'

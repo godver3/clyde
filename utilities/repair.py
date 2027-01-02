@@ -58,14 +58,46 @@ def _same_name(a, b) -> bool:
     return bool(a and b) and os.path.basename(str(a)).strip().lower() == os.path.basename(str(b)).strip().lower()
 
 
-def rows_waiting_on(release_id: str, file_name: str = '') -> list:
+def _folder_key(name) -> str:
+    """A release folder name to compare by: cli_mount names single-file releases
+    without the extension."""
+    name = str(name or '').strip().lower()
+    stem, ext = os.path.splitext(name)
+    return stem if ext in ('.mkv', '.mp4', '.avi', '.m4v', '.ts', '.m2ts', '.wmv', '.mov') else name
+
+
+def plays_from_folder(row: dict, folder: str, file_name: str = '') -> bool:
+    """Whether a torrent row's file is in this folder on the mount (and is this file).
+    The mount keeps one folder per release name, so this holds even when the torrent
+    there has another hash than the one the row was filled by. A symlink that can be
+    read decides; otherwise the recorded paths do."""
+    folder = _folder_key(folder)
+    if not folder or protocol_of(row) == 'usenet':
+        return False
+    location = row.get('location_on_disk')
+    paths = [row.get('original_path_for_symlink'), location]
+    try:
+        if location and os.path.islink(location):
+            paths = [os.readlink(location)]
+    except OSError:
+        pass
+    for path in paths:
+        parent, name = os.path.split(str(path or '').replace('\\', '/'))
+        if _folder_key(os.path.basename(parent)) == folder and (not file_name or _same_name(name, file_name)):
+            return True
+    return False
+
+
+def rows_waiting_on(release_id: str, file_name: str = '', folder: str = '') -> list:
     """Ids of rows already sent back to Wanted off this release that are still
     waiting for a replacement (the release is in their replaced_files). The
     mount keeps reporting a broken release until the replacement's cleanup
     removes it; those reports need nothing more. With file_name, only rows that
     played that file count, so another broken file of the same pack is still
-    repaired."""
+    repaired. With folder (a torrent's folder on the mount), rows whose old file is
+    in it count too, whatever hash they were filled by."""
     release_id = _bare_release_id(release_id)
+    folder = (folder or '').strip()
     if not release_id:
         return []
     from database.core import get_db_connection
@@ -77,8 +109,8 @@ def rows_waiting_on(release_id: str, file_name: str = '') -> list:
     try:
         rows = conn.execute(
             "SELECT id, replaced_files FROM media_items "
-            "WHERE replaced_files IS NOT NULL AND replaced_files LIKE ?",
-            (f'%{release_id}%',),
+            "WHERE replaced_files IS NOT NULL AND (replaced_files LIKE ? OR (? != '' AND instr(replaced_files, ?) > 0))",
+            (f'%{release_id}%', folder, json.dumps(folder[:len(_folder_key(folder))])[1:-1]),
         ).fetchall()
     except Exception as e:
         logger.debug(f'[Repair] waiting-rows lookup failed for {release_id!r}: {e}')
@@ -92,6 +124,9 @@ def rows_waiting_on(release_id: str, file_name: str = '') -> list:
         except (TypeError, ValueError):
             continue
         for old in saved:
+            if folder and plays_from_folder(old, folder, file_name):
+                waiting.append(row_id)
+                break
             if (_bare_release_id(old.get('filled_by_torrent_id')) != release_id
                     and release_id not in str(old.get('filled_by_magnet') or '').lower()):
                 continue
@@ -271,12 +306,12 @@ def log_once(*, broken_id: str, outcome: str, **fields) -> bool:
 
 
 def note_waiting_given_up(release_id: str, file_name: str = '', *, broken_id: str, broken_title: str,
-                          triggered_by: str) -> int:
+                          triggered_by: str, folder: str = '') -> int:
     """For a broken release whose rows were sent back to Wanted and wait for a
     replacement: log (once a day) the ones that gave up and were Blacklisted. Their
     old file stays (nothing better was found), so the release stays "waiting" and
     is otherwise never reported again. Returns how many rows gave up."""
-    ids = rows_waiting_on(release_id, file_name)
+    ids = rows_waiting_on(release_id, file_name, folder)
     if not ids:
         return 0
     from database.core import get_db_connection
