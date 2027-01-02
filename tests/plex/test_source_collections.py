@@ -94,7 +94,6 @@ def _run_sync(source_data, ordered_pairs):
         mock.patch.object(pc, '_save_sync_state'),
         mock.patch.object(pc, '_get_source_state', return_value={}),
         mock.patch.object(pc.requests, 'get', side_effect=RuntimeError('no network')),
-        mock.patch.object(pc.requests, 'put', return_value=mock.Mock(status_code=200)),
     ]
     for p in patches:
         p.start()
