@@ -5,6 +5,7 @@ Uses caching to minimize API calls (1000 free requests/day limit).
 """
 
 import logging
+import re
 import requests
 from datetime import datetime, timedelta
 from utilities.settings import get_setting
@@ -384,6 +385,12 @@ def get_mdblist_api_key():
     return get_setting('MDBList', 'api_key', '')
 
 
+def get_mdblist_api_keys():
+    """The keys of the configured MDBList accounts (one or two), first account first."""
+    keys = [(get_setting('MDBList', name, '') or '').strip() for name in ('api_key', 'api_key_2')]
+    return list(dict.fromkeys(k for k in keys if k))
+
+
 def get_cache_duration():
     """Get cache duration in hours from settings"""
     return get_setting('MDBList', 'cache_duration', 24)
@@ -517,9 +524,9 @@ def fetch_list_items(list_key, limit=20):
         return {'error': f'Error processing list: {str(e)}', 'items': []}
 
 
-def get_mdblist_username():
-    """Fetch the MDBList username for the current API key via api.mdblist.com."""
-    api_key = get_mdblist_api_key()
+def get_mdblist_username(api_key=None):
+    """Fetch the MDBList username for an API key (default: the first one) via api.mdblist.com."""
+    api_key = api_key or get_mdblist_api_key()
     if not api_key:
         return None
     try:
@@ -528,71 +535,69 @@ def get_mdblist_username():
         data = response.json()
         return data.get('username') or data.get('name')
     except Exception as e:
-        logging.error(f"MDBList get username error: {e}")
+        logging.error(f"MDBList get username error: {hide_keys(e)}")
         return None
 
 
-def get_user_lists(username=None):
-    """
-    Fetch user's custom MDBList lists
+def hide_keys(error):
+    """The error's text without API keys: request errors quote the whole URL."""
+    return re.sub(r'(apikey=)[^&\s]+', r'\1REDACTED', str(error))
 
-    Args:
-        username: MDBList username (optional, uses API key owner if not provided)
+
+def _fetch_user_lists(api_key):
+    """One account's lists. Raises on a failed request."""
+    response = requests.get(f"{MDBLIST_API_BASE}/lists/user/?apikey={api_key}", timeout=15)
+    response.raise_for_status()
+    data = response.json()
+    username = get_mdblist_username(api_key)
+
+    # Deduplicate by slug — API returns one entry per mediatype for mixed lists.
+    # Merge them: keep the name/slug, sum item counts.
+    seen = {}
+    for lst in data if isinstance(data, list) else data.get('lists', []):
+        slug = lst.get('slug', '')
+        if slug not in seen:
+            seen[slug] = {
+                'id': lst.get('id'),
+                'name': lst.get('name'),
+                'slug': slug,
+                'items_count': lst.get('items', 0),
+                'description': lst.get('description', ''),
+                'username': username,
+            }
+        else:
+            seen[slug]['items_count'] += lst.get('items', 0)
+    return list(seen.values())
+
+
+def get_user_lists():
+    """
+    Fetch the lists of every configured MDBList account
 
     Returns:
-        Dict with user's lists
+        Dict with the lists; 'error' is set when an account could not be read
     """
-    api_key = get_mdblist_api_key()
-    if not api_key:
+    api_keys = get_mdblist_api_keys()
+    if not api_keys:
         return {'error': 'MDBList API key not configured', 'lists': []}
 
-    try:
-        url = f"{MDBLIST_API_BASE}/lists/user/?apikey={api_key}"
-        if username:
-            url += f"&u={username}"
-
-        response = requests.get(url, timeout=15)
-        response.raise_for_status()
-
-        data = response.json()
-
-        # Resolve username once to build fetch URLs
-        mdb_username = username or get_mdblist_username()
-
-        # Deduplicate by slug — API returns one entry per mediatype for mixed lists.
-        # Merge them: keep the name/slug, sum item counts.
-        seen = {}
-        for lst in data if isinstance(data, list) else data.get('lists', []):
-            slug = lst.get('slug', '')
-            if slug not in seen:
-                seen[slug] = {
-                    'id': lst.get('id'),
-                    'name': lst.get('name'),
-                    'slug': slug,
-                    'items_count': lst.get('items', 0),
-                    'description': lst.get('description', ''),
-                    'username': mdb_username,
-                }
-            else:
-                seen[slug]['items_count'] += lst.get('items', 0)
-
-        return {
-            'success': True,
-            'lists': list(seen.values())
-        }
-
-    except requests.exceptions.RequestException as e:
-        logging.error(f"MDBList user lists error: {e}")
-        return {'error': f'Failed to fetch user lists: {str(e)}', 'lists': []}
+    result = {'success': True, 'lists': []}
+    for number, api_key in enumerate(api_keys, 1):
+        try:
+            result['lists'] += _fetch_user_lists(api_key)
+        except (requests.exceptions.RequestException, ValueError) as e:
+            logging.error(f"MDBList user lists error (account {number}): {hide_keys(e)}")
+            result['error'] = f'Failed to fetch user lists: {hide_keys(e)}'
+    return result
 
 
 def fetch_custom_list_items(list_id, limit=100, username=None, slug=None):
     """
     Fetch items from a personal MDBList list using mdblist.com/lists/{username}/{slug}/json.
-    Requires username and slug — both are stored in the index cache by get_user_lists().
+    Without them the list is looked up by ID in the configured accounts.
     """
-    api_key = get_mdblist_api_key()
-    if not api_key:
+    api_keys = get_mdblist_api_keys()
+    if not api_keys:
         return {'error': 'MDBList API key not configured', 'items': []}
 
     cache_key = _get_cache_key('custom_list', list_id=list_id, limit=limit)
@@ -600,18 +605,23 @@ def fetch_custom_list_items(list_id, limit=100, username=None, slug=None):
     if cached and cached.get('items'):
         return cached
 
-    if not username:
-        username = get_mdblist_username()
+    if not username or not slug:
+        owned = next((lst for lst in get_user_lists()['lists'] if str(lst['id']) == str(list_id)), {})
+        username = username or owned.get('username') or get_mdblist_username(api_keys[0])
+        slug = slug or owned.get('slug')
     if not username:
         return {'error': 'Could not determine MDBList username', 'items': []}
     if not slug:
         slug = str(list_id)
 
     try:
-        url = f"https://mdblist.com/lists/{username}/{slug}/json?apikey={api_key}"
+        url = f"https://mdblist.com/lists/{username}/{slug}/json"
         logging.info(f"MDBList personal list fetch: {url}")
-        response = requests.get(url, timeout=15)
-        logging.info(f"MDBList personal list {list_id}: HTTP {response.status_code}")
+        for api_key in api_keys:
+            response = requests.get(f"{url}?apikey={api_key}", timeout=15)
+            logging.info(f"MDBList personal list {list_id}: HTTP {response.status_code}")
+            if response.ok:
+                break  # a private list only opens with its own account's key
         response.raise_for_status()
         data = response.json()
         if isinstance(data, dict):
@@ -643,8 +653,8 @@ def fetch_custom_list_items(list_id, limit=100, username=None, slug=None):
         return result
 
     except requests.exceptions.RequestException as e:
-        logging.error(f"MDBList custom list error for {list_id}: {e}")
-        return {'error': f'Failed to fetch list: {str(e)}', 'items': []}
+        logging.error(f"MDBList custom list error for {list_id}: {hide_keys(e)}")
+        return {'error': f'Failed to fetch list: {hide_keys(e)}', 'items': []}
 
 
 def test_api_connection():

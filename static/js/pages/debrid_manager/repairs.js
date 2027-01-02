@@ -153,6 +153,7 @@ const _RP_RESULT_TEXT = {
     ambiguous: 'Could not tell which item plays this; left alone',
     kept_shared: 'Left alone: other episodes still use this torrent',
     skipped_junk_source: 'Junk file (sample or wrong size); not repaired',
+    still_plays: 'The file still plays; left alone',
     not_clyde: "Not added by Clyde (another app uses it); left alone",
 };
 
@@ -367,6 +368,7 @@ const _RP_OUTCOMES = {
     kept_shared:         ['Kept (shared)', '#888'],
     skipped_junk_source: ['Junk', '#888'],
     unused_file:         ['Unused file', '#888'],
+    still_plays:         ['Still plays', '#888'],
     // Rows from before repairs went through Wanted.
     replaced:            ['Replaced', '#00d4aa'],
     plex_deleted:        ['Sent to Wanted', '#ff6b35'],

@@ -33,6 +33,12 @@ SECTIONS = {
             "default": "",
             "sensitive": True
         },
+        "api_key_2": {
+            "type": "string",
+            "description": "API key of a second MDBList account (optional). Its lists are shown on the Discover page together with the first account's. Everything else keeps using the first key.",
+            "default": "",
+            "sensitive": True
+        },
         "cache_duration": {
             "type": "integer",
             "description": "How long to cache MDBList data (in hours). Lower values mean fresher data but more API calls.",
