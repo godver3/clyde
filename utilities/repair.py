@@ -356,20 +356,25 @@ def _sent_back_before(item_id, info_hash: str) -> bool:
         conn.close()
 
 
-def _block_release(row: dict) -> None:
+def _block_release(row: dict, broken_id: str = '') -> None:
     """Keep a broken NZB out of every later search. A torrent only skips the
     broken release on the next scrape (excluded_release_id): a debrid file that
     broke usually comes back once the release is re-cached. When the same item
     breaks on the same torrent a second time, that torrent is blocked too, so a
-    later scrape can't pick it again and loop broken -> Wanted -> same torrent."""
+    later scrape can't pick it again and loop broken -> Wanted -> same torrent.
+    broken_id: what the repair is logged under. The mount can hold another torrent
+    of the same name than the one the row was filled by; then both are blocked."""
     if protocol_of(row) != 'usenet':
         match = _BTIH.search(row.get('filled_by_magnet') or '')
-        if match and _sent_back_before(row.get('id'), match.group(1)):
+        on_mount = re.fullmatch(r'debrid:([0-9a-f]{40})', str(broken_id or '').lower())
+        hashes = {m.group(1).lower() for m in (match, on_mount) if m}
+        if match and any(_sent_back_before(row.get('id'), h) for h in hashes):
             try:
                 from database.not_wanted_magnets import add_to_not_wanted
-                add_to_not_wanted(match.group(1).lower())
-                logger.info(f'[Repair] Torrent {match.group(1).lower()} broke for item {row.get("id")} again; '
-                            f'blocked from later searches')
+                for torrent in sorted(hashes):
+                    add_to_not_wanted(torrent)
+                    logger.info(f'[Repair] Torrent {torrent} broke for item {row.get("id")} again; '
+                                f'blocked from later searches')
             except Exception as e:
                 logger.warning(f'[Repair] Could not block torrent for item {row.get("id")}: {e}')
         return
@@ -401,7 +406,7 @@ def send_broken_to_wanted(rows, *, broken_id: str, broken_title: str, reason: st
         return []
 
     for row in rows:
-        _block_release(row)
+        _block_release(row, broken_id)
         try:
             from database.scraper_grabs import mark_current_grab
             mark_current_grab(row['id'], 'repaired', f'repair: {reason}')

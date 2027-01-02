@@ -368,6 +368,7 @@ const _RP_OUTCOMES = {
     kept_shared:         ['Kept (shared)', '#888'],
     skipped_junk_source: ['Junk', '#888'],
     unused_file:         ['Unused file', '#888'],
+    still_plays:         ['Still plays', '#888'],
     // Rows from before repairs went through Wanted.
     replaced:            ['Replaced', '#00d4aa'],
     plex_deleted:        ['Sent to Wanted', '#ff6b35'],

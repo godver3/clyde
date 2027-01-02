@@ -2,6 +2,7 @@
 torrent of the same name (1.0.17 report: 222 of 274 skipped as "not added by Clyde",
 41 as unclear). The item is found by its path instead of its hash."""
 import os
+from types import SimpleNamespace
 
 import pytest
 
@@ -22,8 +23,11 @@ def eng(monkeypatch):
     eng.plays = False
     monkeypatch.setattr(eng, '_delete_from_climount', lambda h, n='': eng.deleted.append(h) or True)
     monkeypatch.setattr(eng, '_readd_torrent', lambda *a: eng.readded.append(a) or {'outcome': 'reinserted'})
-    monkeypatch.setattr('usenet.repair_engine._verify_file_readable',
+    monkeypatch.setattr('usenet.repair_engine.probe_file_playable',
                         lambda p, **k: eng.reads.append(p) or eng.plays)
+    monkeypatch.setattr(eng, '_played_at', {})
+    eng.rechecked = []
+    monkeypatch.setattr(eng, '_client', lambda: SimpleNamespace(recheck_entry_health=eng.rechecked.append))
     monkeypatch.setattr('usenet.repair_engine._junk_nzb_source_reason', lambda *a: None)
     return eng
 
@@ -133,3 +137,76 @@ def test_listed_release_can_be_deleted_when_nothing_uses_it(db, eng, add):  # no
     assert routes._delete_unused('debrid', NAME, ON_MOUNT) == (True, '')
     assert routes._delete_unused('debrid', 'Sonarr.Grab', ON_MOUNT)[0] is False
     assert eng.deleted == [ON_MOUNT]
+
+
+@pytest.mark.parametrize('magnet, added', [
+    (CLYDES, f'magnet:?xt=urn:btih:{ON_MOUNT}'), (ON_MOUNT, f'magnet:?xt=urn:btih:{ON_MOUNT}&dn=x')])
+def test_readd_adds_the_broken_torrent(db, monkeypatch, magnet, added):  # noqa: F811
+    """The mount is synced under the broken hash, so that torrent has to be the one added."""
+    from usenet import debrid_repair_engine as real
+    sent = []
+    monkeypatch.setattr('debrid.get_debrid_provider', lambda: SimpleNamespace(add_torrent=lambda m: sent.append(m) or 'RD9'))
+    monkeypatch.setattr(real, '_backend_enabled', lambda: False)
+    row = {'id': 1, 'filled_by_magnet': f'magnet:?xt=urn:btih:{magnet}&dn=x'}
+    assert real._readd_torrent(NAME, ON_MOUNT, row)['outcome'] == 'reinserted'
+    assert sent == [added]
+
+
+def test_missing_library_symlink_reads_the_file_itself(db, eng, add):  # noqa: F811
+    item = add(3)
+    os.remove(db.row(item)['location_on_disk'])
+    eng.plays = True
+    assert eng.replace_entry(NAME, ON_MOUNT, broken_files=_broken(f'{NAME}.mkv'))['outcome'] == 'still_plays'
+    assert eng.reads == [db.row(item)['original_path_for_symlink']]
+    eng.plays = False
+    assert eng.replace_entry(NAME, ON_MOUNT, broken_files=_broken(f'{NAME}.mkv'), fresh=True)['item_ids'] == [item]
+
+
+def test_same_torrent_breaking_twice_is_blocked(db, eng, add, monkeypatch):  # noqa: F811
+    from utilities import repair
+    blocked = []
+    monkeypatch.setattr('database.not_wanted_magnets.add_to_not_wanted', blocked.append)
+    row = db.row(add(3))
+    for expected in ([], [ON_MOUNT, CLYDES]):
+        repair._block_release(row, f'debrid:{ON_MOUNT}')
+        assert blocked == expected
+        eng.replace_entry(NAME, ON_MOUNT, broken_files=_broken(f'{NAME}.mkv'))
+        blocked.clear()
+
+
+@pytest.mark.parametrize('magnet, plays, outcome', [
+    (CLYDES, True, 'still_plays'), (CLYDES, False, 'reinserted'), (ON_MOUNT, True, 'reinserted')])
+def test_bad_flag_without_file_names_reads_first(db, eng, add, magnet, plays, outcome):  # noqa: F811
+    add(3, magnet=magnet)
+    eng.plays = plays
+    assert eng.reinsert_entry(NAME, ON_MOUNT)['outcome'] == outcome
+
+
+def test_dead_file_nobody_plays_in_another_torrents_pack(db, eng, add, monkeypatch):  # noqa: F811
+    pack, cleared = 'Bet.S01.1080p', []
+    ids = [add(n, folder=pack, file_name=f'Bet.S01E0{n}.mkv') for n in (1, 2)]
+    monkeypatch.setattr('usenet.repair_engine.acknowledge_stale_target', lambda t: cleared.append(t) or True)
+    res = eng.replace_entry(pack, ON_MOUNT, broken_files=_broken('Bet.S01E09.mkv', 'Bet.S01E02.mkv'))
+    assert res['item_ids'] == [ids[1]]
+    assert [(t['file_name'], t['cli_debrid_id']) for t in cleared] == [('Bet.S01E09.mkv', ids[0])]
+
+
+def test_playing_file_is_read_logged_and_rechecked_once(db, eng, add):  # noqa: F811
+    add(3)
+    eng.plays = True
+    files = _broken(f'{NAME}.mkv')
+    for _ in range(3):
+        assert eng.replace_entry(NAME, ON_MOUNT, broken_files=files)['outcome'] == 'still_plays'
+    assert (len(eng.reads), eng.rechecked) == (1, [NAME])
+    assert [a['outcome'] for a in db.activity()] == ['still_plays']
+    eng.replace_entry(NAME, ON_MOUNT, broken_files=files, fresh=True)  # a manual click reads again
+    assert len(eng.reads) == 2
+
+
+def test_inconclusive_read_is_not_logged_as_playing(db, eng, add):  # noqa: F811
+    item = add(3)
+    eng.plays = None
+    for _ in range(2):
+        assert eng.replace_entry(NAME, ON_MOUNT, broken_files=_broken(f'{NAME}.mkv'))['outcome'] == 'still_plays'
+    assert len(eng.reads) == 2 and eng.rechecked == [] and db.activity() == []
+    assert db.row(item)['state'] == 'Collected'

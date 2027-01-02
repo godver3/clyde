@@ -88,7 +88,7 @@ def log_repair_activity(
     next_repair_at=None,
 ) -> None:
     """outcome: 'sent_to_wanted' | 'reinserted' | 'waiting' | 'not_found' | 'orphan_removed' |
-                'ambiguous' | 'unused_file' | 'skipped_junk_source' | 'kept_shared' | 'error'.
+                'ambiguous' | 'unused_file' | 'still_plays' | 'skipped_junk_source' | 'kept_shared' | 'error'.
     Rows written before repairs went through Wanted can also hold 'replaced',
     'no_replacement', 'submission_failed', 'plex_deleted', 'skipped_max_attempts',
     'manual_retry' or 'cancelled'."""

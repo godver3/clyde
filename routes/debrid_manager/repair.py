@@ -324,7 +324,7 @@ def repairs_fix():
                 result = reinsert_entry(entry_name, info_hash, force=True, broken_files=broken_files)
             else:
                 result = replace_entry(entry_name, info_hash, broken_files=broken_files,
-                                       job_id=(body.get('job_id') or '').strip())
+                                       job_id=(body.get('job_id') or '').strip(), fresh=True)
         else:
             return jsonify(success=False, error='protocol must be usenet or debrid'), 400
         return jsonify(success=True, result=result)
